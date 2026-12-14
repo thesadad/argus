@@ -33,8 +33,8 @@ jobs:
           set -o pipefail
           python -m pytest -q -rfE tests 2>&1 | tee pytest.log || { grep -E "^(FAILED|ERROR) |Error|error" pytest.log | tail -n 60 | python packaging/ci_annotate.py "Tests failed"; exit 1; }
 
-  # Products that embed Argus can follow it automatically (docs/EMBEDDING.md, "Update events"): when main passes on
-  # every platform, send them `argus-updated` with the commit. Repositories come from the ARGUS_DOWNSTREAM_REPOS
+  # Repositories that pin Argus can follow it automatically: when main passes on every platform, send them
+  # `argus-updated` with the commit (repository_dispatch, client_payload {"sha": ...}). Repositories come from the ARGUS_DOWNSTREAM_REPOS
   # variable (comma-separated owner/name); the ARGUS_DOWNSTREAM_TOKEN secret must be allowed to dispatch to them.
   # With neither set, this does nothing.
   notify-downstream:

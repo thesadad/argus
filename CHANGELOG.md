@@ -11,9 +11,8 @@ include breaking changes.
   (dates, periods, amounts, invoice lines, names), runs what it is sure of through the usual approvals, answers
   offline when no AI can be reached, asks for anything missing, and learns phrasings the AI handled. Settings
   `understand`, `understand_learn`, `date_order`.
-- **Add Argus to your product** ([docs/EMBEDDING.md](docs/EMBEDDING.md)): apps can describe their MCP tools for the
-  offline engine with `_meta["argus/intent"]`, and subscribed repositories get an `argus-updated` event when `main`
-  passes its tests (`ARGUS_DOWNSTREAM_REPOS`, `ARGUS_DOWNSTREAM_TOKEN`).
+- Connected apps can describe their MCP tools for the offline engine with `_meta["argus/intent"]`.
+- CI can send an `argus-updated` event to the repositories in `ARGUS_DOWNSTREAM_REPOS` when `main` passes its tests.
 
 ## [0.5.0] - 2026-12-13
 

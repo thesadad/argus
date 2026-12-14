@@ -76,7 +76,6 @@
 - [Security and privacy](#security-and-privacy)
 - [Your data: where it lives, backups, wiping](#your-data-where-it-lives-backups-wiping)
 - [Running Argus elsewhere](#running-argus-elsewhere)
-- [Add Argus to your product](#add-argus-to-your-product)
 - [FAQ](#faq)
 - [Troubleshooting](#troubleshooting)
 - [Project layout](#project-layout)
@@ -714,8 +713,8 @@ asks ("Who is it for?"). It works for Argus's own tools and for any connected ap
 
 Commands go through the same approvals and audit log as the AI's tool calls. A request the AI answered with one tool
 is remembered and works offline next time (`understand_learn: false` to turn that off). Dates are day-first; set
-`date_order: mdy` for month-first. Apps can teach it their own phrases: see
-[Add Argus to your product](#add-argus-to-your-product).
+`date_order: mdy` for month-first. A connected app's MCP tools can teach it their own phrases with
+`_meta["argus/intent"]`: example sentences and the kind of each argument.
 
 ## A tour of the web app
 
@@ -903,21 +902,6 @@ Read [SECURITY.md](SECURITY.md) for the full threat model, the residual risks an
   units are in `deploy/`.
 - **Truly 24/7:** a Mac's 24/7 mode keeps it awake on power, but a closed lid on battery still sleeps. Missed slots run
   once when it wakes. For always-on, use a Mac mini or a server.
-
----
-
-## Add Argus to your product
-
-Make Argus the assistant inside your own product without forking it. Three hooks, all in your repository:
-
-- **Your product as an MCP server**, with a token per person, so Argus can do exactly what that person may and
-  nothing more, through your existing code paths and audit log.
-- **Offline command hints**: add `_meta["argus/intent"]` (example phrases in your users' languages and argument types)
-  to your tools, and your actions work from plain sentences with no AI at all.
-- **Update events**: when `main` passes its tests, Argus sends an `argus-updated` event to subscribed repositories,
-  so your pinned Argus moves forward by itself. Or poll; Argus is public.
-
-Details, a tool example and a receiving workflow: [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ---
 
