@@ -18,6 +18,7 @@ REST (JSON):
     POST /sessions/{id}/input {type: click|scroll|key|type|open|back, ...}   (only while taken over)
     POST /sessions/{id}/replay            GET  /sessions/{id}/element?x=&y= | ?focused=1
     GET  /profiles                        DELETE /profiles/{name}
+    GET  /sessions/{id}/devtools          -> {ws} for a session created with devtools=true (local only)
 WebSocket:
     /sessions/{id}/live?token=...        frames (binary JPEG) and status (JSON) ~5 per second; send the same input
                                           messages as POST /input
@@ -53,7 +54,8 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
         while True:
             await asyncio.sleep(30)
             live = any(s.status in ("active", "paused", "taken_over") for s in engine.sessions.values())
-            if not live and time.time() - state["last"] > idle_minutes * 60:
+            ready = engine._settings().get("prewarm")  # "keep a browser ready" also keeps the host up
+            if not live and not ready and time.time() - state["last"] > idle_minutes * 60:
                 await engine.stop()
                 os._exit(0)
             engine._save_usage()
@@ -61,6 +63,11 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
     @asynccontextmanager
     async def lifespan(app):
         await engine.start()
+        if engine._settings().get("prewarm"):  # keep a browser started, so the first session opens at once
+            try:
+                await engine._browser(engine._settings().get("channel") or engine.bcfg.get("engine") or "auto", True)
+            except Exception:
+                pass
         task = asyncio.create_task(idle_watch())
         yield
         task.cancel()
@@ -117,7 +124,8 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
         try:
             s = await engine.create(b.get("owner") or agent(request), name=str(b.get("name") or ""),
                                     profile=str(b.get("profile", "default") or ""), engine=str(b.get("engine") or ""),
-                                    headless=b.get("headless"), task=str(b.get("task") or ""))
+                                    headless=b.get("headless"), task=str(b.get("task") or ""),
+                                    devtools=bool(b.get("devtools")))
         except BipError as e:
             return err(e)
         return s.info()
@@ -202,6 +210,13 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
     async def ref_meta(sid: str, ref: int):
         s = engine.sessions.get(sid)
         return (s.refs.get(ref) if s else None) or None
+
+    @app.get("/sessions/{sid}/devtools")
+    async def devtools(sid: str):
+        try:
+            return {"ws": await engine.devtools_url(sid)}
+        except BipError as e:
+            return err(e)
 
     @app.get("/profiles")
     async def profiles():

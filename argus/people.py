@@ -280,7 +280,9 @@ VIEWER = [
     ("GET", rf"/api/pages/{_ID}/download"),
     ("POST", r"/api/(logout|me/password)"),
 ]
-OWNER_ONLY = [("POST", r"/api/password"), ("GET", r"/api/security/key"), ("POST", r"/api/security/key")]
+OWNER_ONLY = [("POST", r"/api/password"), ("GET", r"/api/security/key"), ("POST", r"/api/security/key"),
+              ("GET", r"/api/bip/keys"), ("POST", r"/api/bip/keys"), ("PATCH", r"/api/bip/keys/\w+"),
+              ("DELETE", r"/api/bip/keys/\w+")]  # keys reach your own browser and sign-ins
 
 
 def _match(rules, method: str, path: str) -> bool:

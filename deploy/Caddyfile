@@ -8,7 +8,10 @@
 
 argus.example.com {
 	# A second lock in front of Argus' own password. Generate the hash with: caddy hash-password
-	basic_auth {
+	# The Browser API, MCP and shared-browser links carry their own keys and tokens, so they skip it
+	# (basic auth would also take the Authorization header those keys use).
+	@locked not path /bip/v1/* /mcp /watch/*
+	basic_auth @locked {
 		owner $2a$14$REPLACE_WITH_OUTPUT_OF_caddy_hash-password
 	}
 	reverse_proxy 127.0.0.1:7860 {

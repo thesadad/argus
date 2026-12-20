@@ -111,3 +111,28 @@ DOM = r"""
   return html.length > maxChars ? html.slice(0, maxChars) + ' …(truncated)' : html;
 }
 """
+
+# The page's links, absolute and de-duplicated: [{url, text}]
+LINKS = r"""(max) => { const seen = new Set(), out = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    let u; try { u = new URL(a.getAttribute('href'), location.href); } catch (_) { continue; }
+    if (!/^https?:$/.test(u.protocol)) continue; u.hash = ''; const s = u.toString();
+    if (seen.has(s)) continue; seen.add(s);
+    out.push({url: s, text: (a.innerText || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 120)});
+    if (out.length >= max) break; }
+  return out; }"""
+
+# Which human checks (CAPTCHAs, bot walls) the page shows. Invisible reCAPTCHA badges don't count.
+HUMAN_CHECK = r"""() => {
+  const frames = [...document.querySelectorAll('iframe')].map(f => f.src || '');
+  const visible = (el) => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 20 && r.height > 20; };
+  const kinds = [];
+  const rc = [...document.querySelectorAll('iframe[src*="recaptcha/"]')].filter(f => /\/(anchor|bframe)/.test(f.src) && !/size=invisible/.test(f.src) && visible(f));
+  if (rc.length) kinds.push('reCAPTCHA');
+  if ([...document.querySelectorAll('iframe[src*="hcaptcha.com"]')].some(visible)) kinds.push('hCaptcha');
+  if (frames.some(u => /challenges\.cloudflare\.com/.test(u)) || document.querySelector('#challenge-form, #cf-challenge-running, .cf-turnstile, #challenge-stage')) kinds.push('Cloudflare check');
+  if (frames.some(u => /arkoselabs|funcaptcha/.test(u))) kinds.push('Arkose check');
+  if (/^(just a moment|attention required|are you a robot|access denied|pardon our interruption)/i.test(document.title || '')) kinds.push('bot check');
+  const t = document.body ? document.body.innerText : '';  // challenge pages are short; an article quoting these words isn't one
+  if (t.length < 2500 && /verify (that )?you are (a )?human|i'?m not a robot|press (&|and) hold|unusual traffic from your computer|complete the security check/i.test(t)) kinds.push('human check');
+  return [...new Set(kinds)]; }"""

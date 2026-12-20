@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Argus · shared browser</title>
+<link rel="icon" href="/favicon.svg?v=__V__">
+<meta name="theme-color" content="#0b0d12">
+<link rel="stylesheet" href="/static/app.css?v=__V__">
+<script src="/static/watch.js?v=__V__" defer></script>
+</head>
+<body class="watch-page">
+  <header class="watch-bar">
+    <img class="watch-eye" src="/favicon.svg?v=__V__" alt="">
+    <div class="watch-head">
+      <div class="watch-title" id="w-title">Connecting…</div>
+      <div class="watch-sub" id="w-sub"></div>
+    </div>
+    <span class="watch-badge" id="w-badge"></span>
+  </header>
+  <section class="watch-ask" id="w-ask" hidden>
+    <p id="w-ask-text"></p>
+    <div class="watch-actions">
+      <button class="btn primary" id="w-start">Take control</button>
+    </div>
+    <p class="watch-note">Whatever you type goes straight into the page. It isn't recorded, and the agent never sees it.</p>
+  </section>
+  <main class="watch-stage">
+    <img id="w-frame" alt="The shared browser" draggable="false">
+    <div class="watch-empty" id="w-empty">Waiting for the page…</div>
+  </main>
+  <footer class="watch-tools" id="w-tools" hidden>
+    <input id="w-type" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type into the page, then Enter">
+    <button class="btn" data-key="Tab">Tab</button>
+    <button class="btn" data-key="Enter">Enter</button>
+    <button class="btn" data-back="1">Back</button>
+    <button class="btn primary" id="w-done">Done, hand it back</button>
+  </footer>
+</body>
+</html>

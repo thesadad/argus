@@ -13,6 +13,20 @@ include breaking changes.
   `understand`, `understand_learn`, `date_order`.
 - Connected apps can describe their MCP tools for the offline engine with `_meta["argus/intent"]`.
 - CI can send an `argus-updated` event to the repositories in `ARGUS_DOWNSTREAM_REPOS` when `main` passes its tests.
+- **Browser API** (Settings > Browser API, docs/BROWSER_API.md): your own code and other AI tools can use Argus'
+  browsers through an MCP server at `/mcp` and a REST API at `/bip/v1`, with keys that have scopes (click and type;
+  buy/send/submit; links; DevTools), limits (browsers at once, hours a day) and allowed saved sign-ins. Includes
+  extract, scrape, crawl (follows robots.txt), search, file uploads and downloads. The same rules as Argus' own
+  browsing apply, and every key action is in the audit log.
+- **CAPTCHAs and bot checks go to a person:** Argus detects reCAPTCHA, hCaptcha, Cloudflare and other human checks,
+  pauses the session and notifies you. You (or someone you send a link to) take control, solve it and hand it back.
+  Argus never solves or works around these itself.
+- **Shared-browser links:** a link to watch a session live, or for someone to sign in or finish a step in it without
+  an Argus account. Links expire, are stored hashed and end when used. Live view has a new **Share** button.
+- **Pace per site and backoff** (Settings > Browser): one page load per site per second by default, and a pause when a
+  site answers 429 or 503, for as long as its Retry-After asks. No proxies.
+- **DevTools sessions:** keys with the DevTools scope can drive a session of their own with Playwright or raw CDP.
+- **Keep a browser ready** (Settings > Browser) and a Docker setup for servers (`deploy/docker/`).
 
 ## [0.5.0] - 2026-12-13
 

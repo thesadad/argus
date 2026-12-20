@@ -70,6 +70,7 @@
   - [Five ways to use Argus](#11-five-ways-to-use-argus)
   - [Working together: people on one Argus](#12-working-together-people-on-one-argus)
   - [Commands without an AI](#13-commands-without-an-ai)
+  - [Browser API for your code and AI tools](#14-browser-api-for-your-code-and-ai-tools)
 - [A tour of the web app](#a-tour-of-the-web-app)
 - [Terminal reference](#terminal-reference)
 - [Configuration](#configuration)
@@ -715,6 +716,22 @@ Commands go through the same approvals and audit log as the AI's tool calls. A r
 is remembered and works offline next time (`understand_learn: false` to turn that off). Dates are day-first; set
 `date_order: mdy` for month-first. A connected app's MCP tools can teach it their own phrases with
 `_meta["argus/intent"]`: example sentences and the kind of each argument.
+
+### 14. Browser API for your code and AI tools
+
+Your own scripts and other AI tools (Claude Code, Cursor, ChatGPT, any MCP client) can use Argus' browsers. Make a
+key in **Settings > Browser API**, then connect:
+
+```bash
+claude mcp add --transport http argus-browser http://127.0.0.1:7860/mcp --header "Authorization: Bearer YOUR_KEY"
+```
+
+They can open and read pages as Markdown, click and type, upload and download files, crawl a site and search, under
+the same rules as Argus: no passwords or card numbers typed, your blocked sites stay blocked, and buying, sending or
+submitting is refused unless you allow it for that key. CAPTCHAs and bot checks are never solved automatically: the
+session pauses, you're notified, and you (or someone you send a link to) solve it and hand it back. Argus uses your own
+connection, paces itself per site and backs off when a site asks. The REST API, DevTools (Playwright) sessions and
+running it on a server are in [docs/BROWSER_API.md](docs/BROWSER_API.md).
 
 ## A tour of the web app
 

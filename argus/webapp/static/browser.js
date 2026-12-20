@@ -13,7 +13,7 @@ const BR_ACT = { create: "Opened the session", open: "Opened a page", snapshot: 
   tabs: "Tabs", screenshot: "Screenshot", click_xy: "Clicked a point", handoff: "Handed over", lease: "Took the session", release: "Let go",
   suspend: "Suspended", close: "Closed", crash: "Browser crashed", download: "Download", pause: "You paused it", take_over: "You took over",
   resume: "Handed back", human_click: "You clicked", human_open: "You opened a page", human_type: "You typed", human_key: "You pressed a key",
-  human_scroll: "You scrolled", human_back: "You went back" };
+  human_scroll: "You scrolled", human_back: "You went back", human_check: "Stopped at a human check (CAPTCHA)" };
 function brSecs(s) { if (!s) return "0 min"; const m = Math.round(s / 60); return m < 60 ? `${m} min` : `${(m / 60).toFixed(1)} h`; }
 
 async function renderBrowser(soft) {
@@ -75,9 +75,11 @@ function brControls(info) {
   const b = (label, ic, op, primary, title) => h("button", { class: "btn small" + (primary ? " primary" : " ghost"), title: title || "", onclick: () => brOp(info.id, op) }, icon(ic, "sm"), label);
   const kids = [];
   if (st === "active") kids.push(b("Pause", "pause", "pause", false, "Stop the agent here; it waits until you resume"), b("Take over", "user", "takeover", true, "Drive this browser yourself"));
-  if (st === "paused") kids.push(b("Resume", "play", "handback", true), b("Take over", "user", "takeover"));
+  if (st === "paused" && info.waiting_for) kids.push(b("Solve it", "user", "takeover", true, "Take over, solve the check yourself, then hand it back"));
+  else if (st === "paused") kids.push(b("Resume", "play", "handback", true), b("Take over", "user", "takeover"));
   if (st === "taken_over") kids.push(b("Hand back", "play", "handback", true, "Let the agent continue from here"));
   if (st === "suspended" || st === "crashed") kids.push(b("Resume", "play", "resume", true));
+  if (st !== "closed") kids.push(h("button", { class: "btn small ghost", title: "A link for someone else to watch, or to sign in or solve a check", onclick: () => brShare(info.id) }, icon("share", "sm"), "Share"));
   if (st !== "closed") kids.push(b("Suspend", "moon", "suspend", false, "Free its memory; it resumes where it was"), b("Close", "x", "close"));
   kids.push(b("Replay", "clock", "replay", false, "Re-run its recording in a new session, stopping before anything that needs your OK"));
   kids.push(h("button", { class: "btn small ghost", title: "Turn this recording into a reusable skill (you approve it first)", onclick: async (e) => {
@@ -88,7 +90,25 @@ function brControls(info) {
   ctl.replaceChildren(...kids);
   const title = $("brTitle");
   if (title) title.replaceChildren(h("b", { text: info.task || info.name }),
-    h("small", { class: "muted", text: ` ${agentName(info.holder || info.owner)} · ${BR_STATUS[st] || st} · ${info.tabs} tab${info.tabs === 1 ? "" : "s"} · ${info.steps} steps${info.profile ? " · profile " + info.profile : ""}` }));
+    h("small", { class: "muted", text: ` ${agentName(info.holder || info.owner)} · ${info.waiting_for ? "Needs you: " + info.waiting_for : BR_STATUS[st] || st} · ${info.tabs} tab${info.tabs === 1 ? "" : "s"} · ${info.steps} steps${info.profile ? " · profile " + info.profile : ""}` }));
+}
+
+function brShare(id) {
+  modal((box, close) => {
+    const out = h("div", {});
+    const make = async (mode) => {
+      const r = await api(`/api/browser/${id}/link`, { method: "POST", body: { mode, minutes: 30 } });
+      if (r.error) return toast(r.error, true);
+      out.replaceChildren(h("div", { class: "key-box" }, h("code", { class: "mono key-once", text: r.url }),
+        h("button", { class: "btn small", onclick: () => { navigator.clipboard.writeText(r.url); toast("Copied"); } }, icon("copy", "sm"), "Copy")),
+        h("p", { class: "muted small", text: mode === "control" ? "Works for 30 minutes, until they press \"Done\". They can click and type in this page (no address bar); what they type isn't recorded." : "Works for 30 minutes. They see the page live and can't touch it." }));
+    };
+    box.append(h("h2", { text: "Share this browser" }),
+      h("p", { class: "sub", text: "Anyone with the link can open it, no Argus account needed. Send it only to someone you trust." }),
+      h("div", { class: "modal-actions", style: "justify-content:flex-start" }, h("button", { class: "btn", onclick: () => make("view") }, icon("play", "sm"), "Watch link"),
+        h("button", { class: "btn primary", onclick: () => make("control") }, icon("user", "sm"), "Sign-in / solve link")), out,
+      h("div", { class: "modal-actions" }, h("button", { class: "btn ghost", onclick: close }, "Close")));
+  });
 }
 
 async function brOp(id, op) {

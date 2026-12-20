@@ -119,9 +119,12 @@ class BIP:
         return self._req("GET", f"/sessions/{sid}")
 
     def create(self, name: str = "", profile: str = "default", engine: str = "", headless: bool | None = None,
-               task: str = "") -> dict:
+               task: str = "", devtools: bool = False) -> dict:
         return self._req("POST", "/sessions", {"owner": self.agent, "name": name, "profile": profile, "engine": engine,
-                                               "headless": headless, "task": task})
+                                               "headless": headless, "task": task, "devtools": devtools})
+
+    def devtools_url(self, sid: str) -> str:
+        return self._req("GET", f"/sessions/{sid}/devtools")["ws"]
 
     def mine(self, create: bool = True, task: str = "") -> dict | None:
         """This agent's current session: the one it holds or owns and used last; a new one if none."""

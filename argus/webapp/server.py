@@ -45,6 +45,15 @@ skills.configure(CFG)
 auth.setup_env(CFG)
 
 app = FastAPI(title="Argus", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _mount_gateway() -> None:
+    from ..bip import gateway
+
+    app.include_router(gateway.router)
+
+
+_mount_gateway()
 STATE = {"hosts": {"127.0.0.1:7860", "localhost:7860"}, "origins": {"http://127.0.0.1:7860", "http://localhost:7860"},
          "base": "http://127.0.0.1:7860", "secure": False}
 COOKIE = "argus_session"
@@ -135,10 +144,16 @@ async def guard(request: Request, call_next):
     if request.headers.get("host", "") not in STATE["hosts"]:
         return JSONResponse({"error": "host not allowed"}, status_code=421)
     path = request.url.path
+    if path.startswith("/bip/v1/") or path == "/mcp":  # API keys (Bearer), not cookies: no sign-in, no CSRF to guard
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "no-store"
+        for k, v in SEC_HEADERS.items():
+            resp.headers.setdefault(k, v)
+        return resp
     if request.method not in ("GET", "HEAD"):
         if request.headers.get("origin") not in STATE["origins"] or request.headers.get("x-argus") != "1":
             return JSONResponse({"error": "cross-site request blocked"}, status_code=403)
-    public = path in PUBLIC or path.startswith("/p/") or path.startswith("/static/login") or path.startswith("/static/vendor/") or path == "/static/app.css"
+    public = path in PUBLIC or path.startswith("/p/") or path.startswith("/watch/") or path == "/static/watch.js" or path.startswith("/static/login") or path.startswith("/static/vendor/") or path == "/static/app.css"
     user = None if public else session_user(request.cookies.get(COOKIE))
     if not public and not user:
         if path.startswith("/api/"):
@@ -1085,6 +1100,8 @@ def browser_frame_file(sid: str, name: str):
 async def browser_op(sid: str, op: str, request: Request):
     from ..bip.engine import BipError
 
+    if op == "link":  # this route would otherwise catch it
+        return await browser_link(sid, request)
     if not re.fullmatch(r"[a-f0-9]{12}", sid) or op not in ("pause", "takeover", "handback", "suspend", "resume",
                                                              "close", "replay", "input"):
         return JSONResponse({"error": "not found"}, status_code=404)
@@ -1100,6 +1117,168 @@ async def browser_op(sid: str, op: str, request: Request):
             return await asyncio.to_thread(lambda: bip.human_input(sid, **{k: v for k, v in body.items() if k in
                                                                             ("type", "x", "y", "dy", "key", "text", "url")}))
         return await asyncio.to_thread(fn, sid)
+    except BipError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+
+
+# --------------------------------------------------------------------------- browser API (keys, links, watch page)
+
+def _gateway_base() -> None:
+    from ..bip import gateway
+
+    gateway.BASE["url"] = STATE["base"]
+
+
+@app.get("/api/bip/keys")
+def bip_keys_list():
+    from ..bip import keys
+
+    return {"keys": keys.keys(), "base": STATE["base"], "profiles": [p["name"] for p in _bip_profiles()]}
+
+
+def _bip_profiles() -> list[dict]:
+    try:
+        return _bip(autostart=False).profiles()
+    except Exception:
+        return []
+
+
+@app.post("/api/bip/keys")
+async def bip_keys_create(request: Request):
+    from ..bip import keys
+
+    b = await request.json()
+    try:
+        token, k = keys.create(str(b.get("name") or ""), b.get("scopes"), b.get("limits"), b.get("profiles"),
+                               untrusted=b.get("untrusted", True) is not False)
+    except (TypeError, ValueError) as e:
+        return _err(e)
+    security.AuditLog(st()).record("browser_api_key_created", key=k["name"], key_id=k["id"],
+                                   by=request.state.user.get("name"), scopes=k["scopes"])
+    return {"token": token, "key": k}
+
+
+@app.patch("/api/bip/keys/{kid}")
+async def bip_keys_update(kid: str, request: Request):
+    from ..bip import keys
+
+    b = await request.json()
+    try:
+        k = keys.update(kid, **{f: b[f] for f in ("name", "scopes", "limits", "profiles", "disabled", "untrusted") if f in b})
+    except (TypeError, ValueError) as e:
+        return _err(e)
+    if not k:
+        return JSONResponse({"error": "No such key."}, status_code=404)
+    security.AuditLog(st()).record("browser_api_key_changed", key=k["name"], key_id=kid, by=request.state.user.get("name"))
+    return k
+
+
+@app.delete("/api/bip/keys/{kid}")
+def bip_keys_revoke(kid: str, request: Request):
+    from ..bip import keys
+
+    k = next((x for x in keys.keys() if x["id"] == kid), None)
+    if not k or not keys.revoke(kid):
+        return JSONResponse({"error": "No such key."}, status_code=404)
+    security.AuditLog(st()).record("browser_api_key_revoked", key=k.get("name"), key_id=kid,
+                                   by=request.state.user.get("name"))
+    for s in _bip(autostart=False).sessions() if _bip_running() else []:
+        if s["owner"] == keys.agent_of(k) and s["status"] != "closed":
+            try:
+                _bip(autostart=False).close(s["id"], save_profile=False)
+            except Exception:
+                pass
+    return {"ok": True}
+
+
+def _bip_running() -> bool:
+    try:
+        _bip(autostart=False).sessions()
+        return True
+    except Exception:
+        return False
+
+
+async def browser_link(sid: str, request: Request):  # POST /api/browser/{sid}/link, through browser_op
+    from ..bip import gateway
+
+    if not re.fullmatch(r"[a-f0-9]{12}", sid):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    b = await request.json()
+    mode = "control" if b.get("mode") == "control" else "view"
+    url = gateway.make_link(sid, mode, b.get("minutes") or 30, by=request.state.user.get("name") or "owner")
+    security.AuditLog(st()).record("browser_link_made", session=sid, mode=mode, by=request.state.user.get("name"))
+    return {"url": url, "mode": mode}
+
+
+@app.get("/watch/{token}")
+def watch_page(token: str):
+    from ..bip import gateway
+
+    info = gateway.link_info(token)
+    if not info:
+        return HTMLResponse("<!doctype html><meta name=viewport content='width=device-width'><title>Argus</title>"
+                            "<body style='font:16px system-ui;background:#0b0b0c;color:#ddd;display:grid;place-items:center;"
+                            "height:100vh;margin:0'><p>This link has expired or was used up.</p>", status_code=404)
+    return _page("watch.html")
+
+
+def _watch(token: str):
+    from ..bip import gateway
+
+    info = gateway.link_info(token)
+    if not info:
+        raise PermissionError("This link has expired.")
+    return info
+
+
+@app.get("/watch/{token}/frame")
+def watch_frame(token: str):
+    from ..bip.engine import BipError
+
+    try:
+        info = _watch(token)
+        data, s = _bip().frame(info["sid"])
+    except (PermissionError, BipError) as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+    meta = {"mode": info["mode"], "status": s.get("status"), "url": s.get("url"), "title": s.get("title"),
+            "waiting_for": s.get("waiting_for"), "purpose": info.get("purpose"), "by": info.get("by"),
+            "expires": int(info["exp"])}
+    headers = {"Cache-Control": "no-store", "X-Session": json.dumps(meta, default=str)[:3000]}
+    if data is None:
+        return Response(status_code=204, headers=headers)
+    return Response(data, media_type="image/jpeg", headers=headers)
+
+
+@app.post("/watch/{token}/{op}")
+async def watch_op(token: str, op: str, request: Request):
+    """A control link: the person takes the session over, uses it (no address bar: they stay on the page they
+    were sent to), and hands it back. Whatever they typed is never recorded or shown to the agent."""
+    from ..bip import gateway
+    from ..bip.engine import BipError
+
+    try:
+        info = _watch(token)
+    except PermissionError as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+    if info["mode"] != "control" or op not in ("start", "input", "done"):
+        return JSONResponse({"error": "This link is for watching only."}, status_code=403)
+    bip, sid = _bip(), info["sid"]
+    try:
+        if op == "start":
+            r = await asyncio.to_thread(bip.take_over, sid)
+            security.AuditLog(st()).record("browser_link_used", session=sid, purpose=info.get("purpose"))
+            return r
+        if op == "input":
+            b = await request.json()
+            if b.get("type") not in ("click", "scroll", "key", "type", "back"):
+                return JSONResponse({"error": "not allowed here"}, status_code=403)
+            return await asyncio.to_thread(lambda: bip.human_input(sid, **{k: v for k, v in b.items()
+                                                                            if k in ("type", "x", "y", "dy", "key", "text")}))
+        r = await asyncio.to_thread(bip.hand_back, sid)
+        gateway.end_link(token)
+        security.AuditLog(st()).record("browser_link_done", session=sid)
+        return r
     except BipError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
 
@@ -2114,6 +2293,7 @@ def browser_settings():
     bcfg = policy.cfg_of(CFG)
     return {"max_sessions": int(saved.get("max_sessions") or bcfg.get("max_sessions", 10)),
             "channel": saved.get("channel") or bcfg.get("engine") or "auto", "autonomous": bool(saved.get("autonomous")),
+            "site_gap_s": float(saved.get("site_gap_s", bcfg.get("site_gap_s", 1.0))), "prewarm": bool(saved.get("prewarm")),
             "channels": [{"id": c, "label": l, "available": _channel_installed(c)} for c, l in BROWSER_CHANNELS]}
 
 
@@ -2128,6 +2308,10 @@ async def browser_settings_set(request: Request):
             s["channel"] = body["channel"]
         if "autonomous" in body:
             s["autonomous"] = bool(body["autonomous"])
+        if "site_gap_s" in body:
+            s["site_gap_s"] = max(0.0, min(30.0, float(body["site_gap_s"] or 0)))
+        if "prewarm" in body:
+            s["prewarm"] = bool(body["prewarm"])
     try:
         st().update("browser_settings", upd, {})
     except (TypeError, ValueError) as e:
@@ -2967,6 +3151,7 @@ def configure_access(port: int, public_url: str = "", host: str = "127.0.0.1") -
     STATE["hosts"] = {f"127.0.0.1:{port}", f"localhost:{port}"}
     STATE["origins"] = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     STATE["base"], STATE["secure"] = f"http://127.0.0.1:{port}", False
+    _gateway_base()
     if public_url:
         u = urllib.parse.urlsplit(public_url.strip().rstrip("/"))
         if u.scheme != "https" or not u.hostname or u.path or u.query or u.username:
@@ -2975,6 +3160,7 @@ def configure_access(port: int, public_url: str = "", host: str = "127.0.0.1") -
         STATE["hosts"] = {netloc} | ({f"{u.hostname}:443"} if not u.port else set())
         STATE["origins"] = {f"https://{netloc}"}
         STATE["base"], STATE["secure"] = f"https://{netloc}", True
+        _gateway_base()
     elif host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("listening beyond this machine needs --public-url (and HTTPS in front); see docs/REMOTE.md")
 

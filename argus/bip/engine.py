@@ -16,6 +16,12 @@ A session is one isolated browser context (its own cookies and tabs) that belong
 - Recording: every action is appended to sessions/<id>/events.jsonl with timings, the page before and after, a
   stable description of the element (role, name, CSS path) and, by default, a small screenshot. Replays re-run them.
 - Metering: browser-seconds, actions, navigations, bytes, errors and screenshots per agent per day (usage.json).
+- Human checks: when a page shows a CAPTCHA or bot check, the session pauses and you're notified. Argus never
+  solves or gets around these itself: you solve it in live view (or through a sign-in link), then hand it back.
+- Direct connection, no proxies: Argus paces itself per site (browser.site_gap_s, default 1 s between page loads on
+  one site) and backs off when a site answers 429 or 503, for as long as its Retry-After asks.
+- DevTools sessions (create(..., devtools=True)): a browser of its own, so Playwright or raw CDP can connect to it
+  through the API without seeing any other session.
 """
 from __future__ import annotations
 
@@ -26,6 +32,9 @@ import json
 import os
 import re
 import secrets
+import shutil
+import socket
+import subprocess
 import time
 import urllib.parse
 from datetime import datetime
@@ -39,6 +48,7 @@ WAIT_S = 30
 FRAME_S = 15  # live view: keep streaming this long after the last viewer request
 LIVE = ("active", "paused", "taken_over")
 CHROMIUM = ("chrome", "msedge", "chromium")
+CHECK_AFTER = ("open", "click", "click_xy", "type", "press", "back", "wait", "snapshot", "read")
 
 
 class BipError(Exception):
@@ -80,6 +90,11 @@ class Session:
         self.saved_state_t = 0.0
         self.m = collections.Counter()  # this session's metrics
         self.load_ms: list[float] = []
+        self.waiting_for = ""      # why it's paused for you (a CAPTCHA on a site, say)
+        self.devtools = False      # its own browser that Playwright / CDP clients may connect to
+        self.dt_proc = None
+        self.dt_port = 0
+        self.dt_browser = None
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.name, "owner": self.owner, "holder": self.holder,
@@ -87,7 +102,9 @@ class Session:
                 "engine": self.engine, "task": self.task, "url": self.page.url if self.page and not self.page.is_closed() else (self.urls[0] if self.urls else ""),
                 "tabs": len([p for p in self.ctx.pages if not p.is_closed()]) if self.ctx else len(self.urls),
                 "created": self.created, "last_used": self.last_used, "steps": self.step,
-                "metrics": dict(self.m), "avg_load_ms": int(sum(self.load_ms) / len(self.load_ms)) if self.load_ms else None}
+                "metrics": dict(self.m), "avg_load_ms": int(sum(self.load_ms) / len(self.load_ms)) if self.load_ms else None,
+                "waiting_for": self.waiting_for, "devtools": self.devtools,
+                "downloads": [os.path.basename(d) for d in self.downloads][-50:]}
 
 
 class Engine:
@@ -108,6 +125,8 @@ class Engine:
         self.sessions: dict[str, Session] = {}
         self.host_m = collections.Counter()
         self.usage = self._load_usage()
+        self.site_next: dict[str, float] = {}   # host -> earliest next page load (pacing)
+        self.site_cool: dict[str, tuple[float, str]] = {}  # host -> (until, why) after a 429 / 503
         self._load_sessions()
 
     # ------------------------------------------------------------------ config
@@ -211,7 +230,7 @@ class Engine:
 
     def _save_meta(self, s: Session) -> None:
         meta = {k: getattr(s, k) for k in ("id", "owner", "name", "profile", "engine", "headless", "task", "created",
-                                           "status", "urls", "step")}
+                                           "status", "urls", "step", "devtools")}
         meta["metrics"] = dict(s.m)
         p = self._sdir(s.id) / "session.json"
         p.write_text(json.dumps(meta))
@@ -229,6 +248,7 @@ class Engine:
                 continue
             s = Session(m["id"], m["owner"], m["name"], m["profile"], m["engine"], m.get("headless", True), m.get("task", ""))
             s.created, s.urls, s.step = m.get("created", _now()), m.get("urls", []), m.get("step", 0)
+            s.devtools = bool(m.get("devtools"))
             s.m.update(m.get("metrics", {}))
             s.status = "suspended"  # the host restarted: everything resumes on demand
             self.sessions[s.id] = s
@@ -315,12 +335,13 @@ class Engine:
         return max(mine, key=lambda s: s.last_used) if mine else None
 
     async def create(self, owner: str, name: str = "", profile: str = "default", engine: str = "",
-                     headless: bool | None = None, task: str = "") -> Session:
+                     headless: bool | None = None, task: str = "", devtools: bool = False) -> Session:
         sid = secrets.token_hex(6)
         if headless is None:
             headless = bool(self.bcfg.get("headless", True))
         s = Session(sid, owner or "owner", name or f"{owner or 'owner'}-{sid[:4]}", _safe_name(profile) if profile else "",
                     (engine or self._settings().get("channel") or self.bcfg.get("engine") or "auto").lower(), headless, task)
+        s.devtools = bool(devtools)
         self.sessions[sid] = s
         await self._make_live(s)
         self._record(s, {"action": "create", "agent": owner, "ok": True, "profile": s.profile, "engine": s.engine})
@@ -343,12 +364,15 @@ class Engine:
                                "browser.max_sessions.")
             self.host_m["queued"] += 1
             await asyncio.sleep(0.5)
-        b = await self._browser(s.engine, s.headless)
         kw = {"viewport": {"width": 1280, "height": 860}, "accept_downloads": True, "locale": "en-US"}
         state = self._get_state(s)
         if state:
             kw["storage_state"] = {k: v for k, v in state.items() if not k.startswith("_")}
-        s.ctx = await b.new_context(**kw)
+        if s.devtools:
+            s.ctx = await self._devtools_context(s, kw.get("storage_state"))
+        else:
+            b = await self._browser(s.engine, s.headless)
+            s.ctx = await b.new_context(**kw)
         s.ctx.set_default_timeout(15000)
         await s.ctx.route("**/*", lambda route: self._route(s, route))
         s.ctx.on("page", lambda p: self._watch(s, p))
@@ -391,6 +415,8 @@ class Engine:
 
         def on_response(r):
             t0 = starts.pop(r.request, None)
+            if r.status in (429, 503) and r.request.resource_type == "document":
+                self._cool_down(r.url, r.status, r.headers.get("retry-after", ""))
             size = int(r.headers.get("content-length") or 0)
             s.m["bytes_in"] += size
             s.net.append({"t": _now(), "method": r.request.method, "url": r.url[:300], "status": r.status,
@@ -444,6 +470,7 @@ class Engine:
                 await s.ctx.close()
             except Exception:
                 pass
+        await self._stop_devtools(s)
         self._meter_live_time(s)
         s.ctx, s.page, s.status, s.refs, s.live_since = None, None, "suspended", {}, 0.0
         self._record(s, {"action": "suspend", "ok": True, "reason": reason})
@@ -459,8 +486,9 @@ class Engine:
                 await s.ctx.close()
             except Exception:
                 pass
+        await self._stop_devtools(s)
         self._meter_live_time(s)
-        s.ctx, s.page, s.status = None, None, "closed"
+        s.ctx, s.page, s.status, s.waiting_for = None, None, "closed", ""
         if self.store:
             self.store.put(self._state_key("session", s.id), None)
         self._record(s, {"action": "close", "ok": True})
@@ -470,6 +498,9 @@ class Engine:
 
     # ------------------------------------------------------------------ leases, handoff, human control
     def _claim(self, s: Session, agent: str) -> None:
+        if s.status == "paused" and s.waiting_for:
+            raise BipError(f"Waiting for the owner to solve a {s.waiting_for}. Wait (browser_wait) until they hand it back; "
+                           "don't try another way past it.")
         if s.status == "paused":
             raise BipError("Paused by the owner. Wait (browser_wait) or ask_owner; don't work around it.")
         if s.status == "taken_over":
@@ -506,6 +537,9 @@ class Engine:
         if s.status not in LIVE:
             await self._make_live(s)
         prev, s.status = s.status, status
+        if status == "active":
+            s.waiting_for = ""
+            await self._save_state(s, to_profile=True)  # what you signed in to or solved is kept
         self._record(s, {"action": {"active": "resume", "paused": "pause", "taken_over": "take_over"}[status],
                          "agent": by, "ok": True, "from": prev})
         self._save_meta(s)
@@ -519,7 +553,8 @@ class Engine:
             while s.status in ("paused", "taken_over") and _now() < end:
                 await asyncio.sleep(0.5)
             if s.status in ("paused", "taken_over"):
-                return {"ok": False, "text": "Still paused by the owner. Wait again later or ask_owner."}
+                return {"ok": False, "text": (f"Still waiting for the owner to solve a {s.waiting_for}." if s.waiting_for else
+                                              "Still paused by the owner.") + " Wait again later or ask_owner."}
         self._claim(s, agent)
         async with s.lock:
             if s.status not in LIVE:
@@ -554,6 +589,11 @@ class Engine:
                 s.load_ms = (s.load_ms + [ms])[-50:]
             self._meter(agent, actions=1, navigations=int(nav))
             s.urls = [p.url for p in s.ctx.pages if not p.is_closed() and p.url != "about:blank"][:8] if s.ctx else s.urls
+            check = []
+            if ok and action in CHECK_AFTER and s.page and not s.page.is_closed():
+                check = await self._human_check(s)
+                if check:
+                    text = self._paused_for_check(s, check) + "\n\n" + text
             entry.update(ok=ok, error=err, ms=ms, url_after=s.page.url if s.page and not s.page.is_closed() else "")
             if self.bcfg.get("record", True) and self.bcfg.get("record_frames", True) and s.page and not s.page.is_closed():
                 entry["frame"] = await self._frame_file(s)
@@ -561,7 +601,10 @@ class Engine:
             if _now() - s.saved_state_t > 20:
                 await self._save_state(s)
             self._save_meta(s)
-            return {"ok": ok, "text": text, "session": s.id, "step": s.step, "url": entry["url_after"]}
+            out = {"ok": ok, "text": text, "session": s.id, "step": s.step, "url": entry["url_after"]}
+            if check:
+                out["human_check"] = {"kind": check[0], "host": urllib.parse.urlsplit(entry["url_after"]).hostname or ""}
+            return out
 
     def _safe_args(self, s: Session, action: str, args: dict) -> dict:
         a = policy.redact_args(action, args)
@@ -580,6 +623,7 @@ class Engine:
             why = policy.blocked_reason(url, self.bcfg)
             if why:
                 return f"browser_open blocked: {why}"
+            await self._pace(url)
             if a.get("new_tab"):
                 pg = s.page = await s.ctx.new_page()
             await pg.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -587,7 +631,24 @@ class Engine:
         if action == "snapshot":
             return await self._snapshot(s)
         if action == "read":
+            if a.get("format") == "text":
+                await self._settle(pg)
+                text = await pg.locator("body").inner_text(timeout=5000)
+                cap = int(a.get("max_chars") or 12000)
+                return f"{await pg.title()} ({pg.url})\n\n" + (text if len(text) <= cap else text[:cap] + "\n…(cut)")
             return await self._read(s, int(a.get("max_chars") or 12000))
+        if action == "links":
+            await self._settle(pg, 2000)
+            return json.dumps(await pg.evaluate(scripts.LINKS, int(a.get("max") or 300)))
+        if action == "upload":
+            loc, meta = self._locator(s, a.get("ref"))
+            path = Path(str(a.get("path", ""))).resolve()
+            up = (self.root / "uploads").resolve()
+            if up not in path.parents or not path.is_file():
+                raise BipError("Upload a file through the API first; only those files can be put into a page.")
+            await loc.set_input_files(str(path), timeout=10000)
+            await self._settle(pg, 2000)
+            return f"Put {path.name} into {meta.get('role', 'the field')} {str(meta.get('name', ''))[:60]!r}.\n\n" + await self._snapshot(s)
         if action in ("click", "type", "select"):
             loc, meta = self._locator(s, a.get("ref"))
             await loc.scroll_into_view_if_needed(timeout=5000)
@@ -669,6 +730,174 @@ class Engine:
         if action == "observe":
             return await self.observe(s, str(a.get("mode") or "accessibility"), int(a.get("max_chars") or 12000))
         raise BipError(f"Unknown browser action {action!r}")
+
+    # ------------------------------------------------------------------ direct connection: pacing and backoff
+    def _gap(self) -> float:
+        try:
+            return max(0.0, min(float(self._settings().get("site_gap_s", self.bcfg.get("site_gap_s", 1.0))), 30.0))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _cool_down(self, url: str, status: int, retry_after: str) -> None:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if not host:
+            return
+        try:
+            wait = float(retry_after)
+        except (TypeError, ValueError):
+            wait = 0.0
+            if retry_after:
+                try:
+                    from email.utils import parsedate_to_datetime
+
+                    wait = parsedate_to_datetime(retry_after).timestamp() - _now()
+                except (TypeError, ValueError):
+                    wait = 0.0
+        prev = self.site_cool.get(host, (0.0, ""))[0]
+        backoff = 30.0 if prev < _now() else min(600.0, max(60.0, (prev - _now()) * 2))  # grows when it repeats
+        wait = max(5.0, min(wait or backoff, 3600.0))
+        self.site_cool[host] = (_now() + wait, f"{host} answered {status} (too many requests)")
+        self.host_m["throttled"] += 1
+
+    async def _pace(self, url: str) -> None:
+        """Wait our turn on this site: one page load per site_gap_s, and nothing while it asked us to back off."""
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if not host:
+            return
+        until, why = self.site_cool.get(host, (0.0, ""))
+        left = until - _now()
+        if left > 30:
+            raise BipError(f"{why}. Argus is giving it a rest: try again in {int(left)} s. "
+                           "Going slower is the fix here; Argus doesn't route around it.")
+        if left > 0:
+            await asyncio.sleep(left)
+        gap = self._gap()
+        nxt = self.site_next.get(host, 0.0)
+        self.site_next[host] = max(nxt, _now()) + gap
+        if nxt > _now():
+            self.host_m["paced"] += 1
+            await asyncio.sleep(nxt - _now())
+
+    # ------------------------------------------------------------------ human checks (CAPTCHAs)
+    async def _human_check(self, s: Session) -> list[str]:
+        """The kinds of human check the page shows (empty: none). A Cloudflare "Just a moment" page that a real
+        browser passes by itself gets a few seconds first."""
+        try:
+            kinds = await s.page.evaluate(scripts.HUMAN_CHECK)
+            if kinds and set(kinds) <= {"Cloudflare check", "bot check"}:
+                for _ in range(8):
+                    await asyncio.sleep(1)
+                    kinds = await s.page.evaluate(scripts.HUMAN_CHECK)
+                    if not kinds:
+                        break
+            return list(kinds or [])
+        except Exception:
+            return []
+
+    def _paused_for_check(self, s: Session, kinds: list[str]) -> str:
+        host = urllib.parse.urlsplit(s.page.url).hostname or "the site"
+        s.status, s.waiting_for = "paused", f"{kinds[0]} on {host}"
+        s.m["human_checks"] += 1
+        self.host_m["human_checks"] += 1
+        self._record(s, {"action": "human_check", "agent": "argus", "ok": True, "kind": kinds[0], "url_after": s.page.url})
+        self._save_meta(s)
+        try:
+            from .. import notify
+
+            notify.send(f"{s.task or s.name}: {kinds[0]} on {host}. Open Browser in Argus to solve it, then hand it back.",
+                        title="Argus needs you")
+        except Exception:
+            pass
+        return (f"Stopped: {kinds[0]} on {host}. Argus never solves or gets around these itself. The owner has been "
+                "asked to solve it in live view. Wait (browser_wait, up to 60 s at a time) and carry on once they hand "
+                "the session back; don't try another way past it.")
+
+    # ------------------------------------------------------------------ DevTools sessions (Playwright / CDP)
+    @staticmethod
+    def _chrome_path() -> str:
+        for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge", "chrome"):
+            p = shutil.which(name)
+            if p:
+                return p
+        for p in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                  r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                  r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                  r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"):
+            if os.path.exists(p):
+                return p
+        return ""
+
+    async def _devtools_context(self, s: Session, state: dict | None):
+        """Start a Chrome of its own for this session, listening for DevTools on 127.0.0.1 only."""
+        await self.start()
+        exe = self._chrome_path()
+        if not exe:
+            try:
+                exe = self.pw.chromium.executable_path
+            except Exception:
+                exe = ""
+        if not exe or not os.path.exists(exe):
+            raise BipError("DevTools sessions need Google Chrome, Edge or Chromium installed (or `argus browser install`).")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        prof = self.root / "devtools" / s.id
+        prof.mkdir(parents=True, exist_ok=True)
+        args = [exe, f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1", f"--user-data-dir={prof}",
+                "--no-first-run", "--no-default-browser-check", "--window-size=1280,860"]
+        if s.headless:
+            args.append("--headless=new")
+        s.dt_proc = subprocess.Popen(args + ["about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        s.dt_port = port
+        last = None
+        for _ in range(60):
+            try:
+                s.dt_browser = await self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=2000)
+                break
+            except Exception as e:
+                last = e
+                await asyncio.sleep(0.25)
+        else:
+            await self._stop_devtools(s)
+            raise BipError(f"The DevTools browser didn't start: {str(last)[:200]}")
+        ctx = s.dt_browser.contexts[0]
+        if state and state.get("cookies"):
+            try:
+                await ctx.add_cookies(state["cookies"])
+            except Exception:
+                pass
+        return ctx
+
+    async def _stop_devtools(self, s: Session) -> None:
+        if s.dt_browser is not None:
+            try:
+                await s.dt_browser.close()
+            except Exception:
+                pass
+        if s.dt_proc is not None:
+            try:
+                s.dt_proc.terminate()
+                s.dt_proc.wait(timeout=5)
+            except Exception:
+                try:
+                    s.dt_proc.kill()
+                except Exception:
+                    pass
+        s.dt_browser, s.dt_proc, s.dt_port = None, None, 0
+
+    async def devtools_url(self, sid: str) -> str:
+        """The local DevTools WebSocket of a DevTools session (only the gateway, behind a key, hands it out)."""
+        s = self.find(sid)
+        if not s.devtools:
+            raise BipError("This session wasn't made for DevTools. Create one with devtools=true.")
+        if s.status not in LIVE:
+            await self._make_live(s)
+        import httpx
+
+        async with httpx.AsyncClient(timeout=5) as c:
+            return (await c.get(f"http://127.0.0.1:{s.dt_port}/json/version")).json()["webSocketDebuggerUrl"]
 
     # ------------------------------------------------------------------ observing
     async def observe(self, s: Session, mode: str, max_chars: int = 12000) -> str:
@@ -977,6 +1206,9 @@ class Engine:
                     [x for s in self.sessions.values() for x in s.load_ms])}
 
     def usage_report(self, days: int = 30) -> dict:
+        for s in self.sessions.values():  # count open sessions' time up to now (limits read this)
+            if s.status in LIVE:
+                self._meter_live_time(s)
         keys = sorted(self.usage)[-days:]
         return {k: self.usage[k] for k in keys}
 

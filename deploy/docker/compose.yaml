@@ -1,0 +1,41 @@
+# Argus + its browsers on a server, behind Caddy (automatic HTTPS).
+#
+#   1. Point a DNS record (argus.example.com) at the server; open ports 80 and 443 only.
+#   2. echo "ARGUS_PUBLIC_URL=https://argus.example.com" > deploy/docker/.env
+#   3. docker compose -f deploy/docker/compose.yaml up -d --build
+#   4. docker compose -f deploy/docker/compose.yaml exec argus argus-web --show-password   (your first sign-in)
+#
+# Browsers use the server's own connection (no proxies). Each takes about 150-250 MB of memory: size the server for
+# Settings > Browser > "Sessions at the same time" (a 4 GB server handles about 10).
+services:
+  argus:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    restart: unless-stopped
+    environment:
+      ARGUS_PUBLIC_URL: ${ARGUS_PUBLIC_URL:?set ARGUS_PUBLIC_URL in deploy/docker/.env}
+    volumes:
+      - argus-data:/data
+    shm_size: "1gb"
+    expose:
+      - "7860"
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [argus]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ARGUS_HOST: ${ARGUS_PUBLIC_URL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  argus-data:
+  caddy-data:

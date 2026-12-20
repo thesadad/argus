@@ -11,7 +11,7 @@ const SET_SECTIONS = [
   ["Engine", [["briefing", "Daily briefing", "sun"], ["models", "Models", "cpu"], ["learning", "Learning", "brain"],
     ["memory", "Memory", "search"], ["knowledge", "Knowledge graph", "share"], ["evidence", "Evidence", "shield"],
     ["watches", "Watches", "radar"]]],
-  ["Abilities", [["mcp", "Connected apps", "plug"], ["skills", "Skills", "sparkles"], ["browser", "Browser", "globe"], ["apps", "Desktop apps", "monitor"]]],
+  ["Abilities", [["mcp", "Connected apps", "plug"], ["skills", "Skills", "sparkles"], ["browser", "Browser", "globe"], ["browserapi", "Browser API", "code"], ["apps", "Desktop apps", "monitor"]]],
 ];
 
 function settingsOpen(sec) {
@@ -130,10 +130,86 @@ const SET_FN = {
       setRow("Which browser", "Your installed Google Chrome is the most like your own browsing; sites treat it as a normal visitor.", eng),
       setRow("Stay signed in", "Sign in to a site once (Facebook, LinkedIn, your bank's read-only view…) and every teammate can use it. Sign-ins are kept encrypted in Argus's own profile, separate from your everyday Chrome.", setBtn("Sign in to a site", "key", () => browserSignIn())),
       setRow("Sessions at the same time", "How many tabs agents may have open at once. More need more memory (about 150 MB each). Extra requests wait in line.", max),
+      setRow("Pace per site", "Argus uses your own internet connection, no proxies. It waits this many seconds between page loads on the same site, and backs off by itself when a site says it's getting too many requests.",
+        h("input", { class: "input ap-time", type: "number", min: 0, max: 30, step: 0.5, value: d.site_gap_s, onchange: (e) => patch({ site_gap_s: +e.target.value }) })),
+      setRow("Keep a browser ready", "Starts the browser in the background so the first page opens at once. Uses about 200 MB of memory while Argus runs.", switchEl(d.prewarm, (v) => patch({ prewarm: v }))),
       setRow("Agents may click and type on their own", "Reading, scrolling, searching and ordinary clicks always run. Buying, sending, posting, deleting or submitting forms: when you're not watching, agents don't do these; they describe what they'd do in their report or ask you. Switch this on and teammates with \"Full authority\" go ahead.", switchEl(d.autonomous, (v) => patch({ autonomous: v }))),
       setRow("Watch the browser", null, setBtn("Open", "globe", () => showView("browser"), true)));
   },
+  async browserapi() {
+    const d = await api("/api/bip/keys");
+    if (d.error) return h("p", { class: "muted", text: "Only the owner can manage Browser API keys: they reach the owner's browser and sign-ins." });
+    const when = (t) => t ? new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "never";
+    const scopeText = (k) => [k.scopes.act ? "click and type" : "read only", k.scopes.consequential ? "may buy/send/submit" : null,
+      k.scopes.cdp ? "DevTools" : null, k.scopes.share ? "links" : null].filter(Boolean).join(" · ");
+    const row = (k) => h("div", { class: "set-row" },
+      h("div", { class: "set-row-t" }, h("b", { text: k.name + (k.disabled ? " (off)" : "") }),
+        h("small", { class: "muted", text: `…${k.hint} · ${scopeText(k)} · ${k.limits.sessions} at once · ${k.limits.hours_per_day ? k.limits.hours_per_day + " h a day" : "no daily cap"}${k.profiles.length ? " · sign-ins: " + k.profiles.join(", ") : ""} · used ${when(k.last_used)}` })),
+      h("div", { class: "set-row-r" },
+        setBtn("Edit", "edit", () => keyEditor(d, k)),
+        setBtn("Revoke", "trash", async () => {
+          if (!confirm(`Revoke "${k.name}"? Anything using it stops working at once, and its open browsers close.`)) return;
+          const r = await api(`/api/bip/keys/${k.id}`, { method: "DELETE" }); toast(r.error || "Revoked", !!r.error); renderSettings();
+        })));
+    return h("div", {},
+      h("p", { class: "muted", text: "Let your own code and other AI tools (Claude Code, Cursor, ChatGPT…) use Argus' browser: open pages, read them, fill forms, extract and crawl. They follow the same rules as Argus: no passwords or card numbers typed, your blocked sites stay blocked, and CAPTCHAs are never solved or worked around. A person solves those through a link." }),
+      h("div", { class: "ap-bar" }, h("span", { class: "spacer" }), setBtn("New key", "plus", () => keyEditor(d), true)),
+      d.keys.length ? h("div", {}, ...d.keys.map(row)) : h("p", { class: "muted", text: "No keys yet." }),
+      h("div", { class: "section-title", text: "Connect" }),
+      setRow("MCP server", `For Claude Code, Cursor, ChatGPT and other MCP clients: ${d.base}/mcp with the header Authorization: Bearer <your key>.`,
+        setBtn("Copy setup", "copy", () => { navigator.clipboard.writeText(mcpSnippet(d.base)); toast("Copied"); })),
+      setRow("REST API", `${d.base}/bip/v1: sessions, act, extract, scrape, crawl, search, files, links. Same key.`,
+        setBtn("Copy example", "copy", () => { navigator.clipboard.writeText(restSnippet(d.base)); toast("Copied"); })),
+      d.base.startsWith("http://127.0.0.1") ? h("p", { class: "muted small", text: "Reachable from this computer only. To use it from elsewhere, run Argus on a server with --public-url (docs/REMOTE.md)." }) : null);
+  },
 };
+
+const mcpSnippet = (base) => `claude mcp add --transport http argus-browser ${base}/mcp --header "Authorization: Bearer YOUR_KEY"\n\n` +
+  JSON.stringify({ mcpServers: { "argus-browser": { type: "http", url: `${base}/mcp`, headers: { Authorization: "Bearer YOUR_KEY" } } } }, null, 2);
+const restSnippet = (base) => `curl -s ${base}/bip/v1/extract \\\n  -H "Authorization: Bearer YOUR_KEY" -H "content-type: application/json" \\\n  -d '{"url": "https://example.com"}'`;
+
+function keyEditor(d, k) {
+  modal((box, close) => {
+    const sc = { ...(k?.scopes || { act: true, consequential: false, cdp: false, share: true }) };
+    const name = h("input", { class: "input", value: k?.name || "", placeholder: "e.g. Claude Code on my laptop" });
+    const sessions = h("input", { class: "input ap-time", type: "number", min: 1, max: 50, value: k?.limits.sessions ?? 3 });
+    const hours = h("input", { class: "input ap-time", type: "number", min: 0, max: 24, step: 0.5, value: k?.limits.hours_per_day ?? 4 });
+    const profs = new Set(k?.profiles || []);
+    let untrusted = k ? k.untrusted !== false : true;
+    const sw = (key) => switchEl(!!sc[key], (v) => { sc[key] = v; });
+    const save = h("button", { class: "btn primary", onclick: async () => {
+      const body = { name: name.value, scopes: sc, limits: { sessions: +sessions.value, hours_per_day: +hours.value }, profiles: [...profs], untrusted };
+      const r = await api(k ? `/api/bip/keys/${k.id}` : "/api/bip/keys", { method: k ? "PATCH" : "POST", body });
+      if (r.error) return toast(r.error, true);
+      close(); renderSettings();
+      if (!k) showKey(r.token, d.base);
+    } }, k ? "Save" : "Create key");
+    box.append(h("h2", { text: k ? "Edit key" : "New Browser API key" }),
+      apField("Name", name),
+      setRow("Click and type", "Off: it can only open and read pages.", sw("act")),
+      setRow("Buy, send, post, submit", "What Argus asks you about first. Off: the key is refused and gets a link for a person to do it.", sw("consequential")),
+      setRow("Links", "May make watch links, and links for a person to sign in or solve a CAPTCHA.", sw("share")),
+      setRow("DevTools (Playwright / CDP)", "Full control of its own browser, outside Argus' page rules. Only for your own code.", sw("cdp")),
+      setRow("An AI uses this key", "Typing after reading a page asks first, like in Argus' own chats. Turn off only for your own scripts.", switchEl(untrusted, (v) => { untrusted = v; })),
+      setRow("Browsers at once", null, sessions),
+      setRow("Browser hours a day", "0 = no daily cap.", hours),
+      d.profiles.length ? h("div", {}, h("div", { class: "section-title", text: "Saved sign-ins it may use" }),
+        ...d.profiles.map(p => setRow(p, null, switchEl(profs.has(p), (v) => v ? profs.add(p) : profs.delete(p))))) : null,
+      h("div", { class: "modal-actions" }, h("button", { class: "btn ghost", onclick: close }, "Cancel"), save));
+    if (!k) name.focus();
+  });
+}
+
+function showKey(token, base) {
+  modal((box, close) => {
+    const code = h("code", { class: "mono key-once", text: token });
+    box.append(h("h2", { text: "Your new key" }),
+      h("p", { class: "sub", text: "Copy it now: Argus keeps only a fingerprint, so it can't show it again." }),
+      h("div", { class: "key-box" }, code, h("button", { class: "btn small", onclick: () => { navigator.clipboard.writeText(token); toast("Copied"); } }, icon("copy", "sm"), "Copy")),
+      h("p", { class: "muted small", text: `MCP: ${base}/mcp · REST: ${base}/bip/v1` }),
+      h("div", { class: "modal-actions" }, h("button", { class: "btn primary", onclick: close }, "Done")));
+  });
+}
 
 // ---------------------------------------------------------------- skills: installed, your own, add
 async function setSkills() {
