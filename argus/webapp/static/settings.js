@@ -11,7 +11,7 @@ const SET_SECTIONS = [
   ["Engine", [["briefing", "Daily briefing", "sun"], ["models", "Models", "cpu"], ["learning", "Learning", "brain"],
     ["memory", "Memory", "search"], ["knowledge", "Knowledge graph", "share"], ["evidence", "Evidence", "shield"],
     ["watches", "Watches", "radar"]]],
-  ["Abilities", [["mcp", "Connected apps", "plug"], ["skills", "Skills", "sparkles"], ["browser", "Browser", "globe"], ["browserapi", "Browser API", "code"], ["apps", "Desktop apps", "monitor"], ["voice", "Voice", "mic"]]],
+  ["Abilities", [["mcp", "Connected apps", "plug"], ["skills", "Skills", "sparkles"], ["browser", "Browser", "globe"], ["browserapi", "Browser API", "code"], ["apps", "Desktop apps", "monitor"], ["tools", "Projects and tools", "layers"], ["voice", "Voice", "mic"]]],
 ];
 
 function settingsOpen(sec) {
@@ -102,6 +102,32 @@ const SET_FN = {
   evidence: (soft) => apEvidence(soft),
   watches: (soft) => apWatches(soft),
   apps: (soft) => apApps(soft),
+  async tools() {
+    const d = await api("/api/bridges");
+    if (d.error) return h("p", { class: "muted", text: d.error });
+    const save = async (patch) => { const r = await api("/api/bridges", { method: "PATCH", body: patch }); toast(r.error || "Saved", !!r.error); if (!r.error) renderSettings(true); };
+    const list = (items, key, empty) => items.length ? h("div", { class: "set-list" }, ...items.map((x) => h("div", { class: "set-row" },
+      h("div", { class: "set-row-t" }, h("code", { text: x })),
+      h("div", { class: "set-row-r" }, setBtn("Remove", "x", () => save({ [key]: items.filter((y) => y !== x) })))))) : h("p", { class: "muted small", text: empty });
+    const adder = (ph, key, items) => {
+      const i = h("input", { class: "input", placeholder: ph, style: "flex:1" });
+      const add = () => { const v = i.value.trim(); if (v) save({ [key]: [...items, v] }); };
+      i.onkeydown = (e) => { if (e.key === "Enter") add(); };
+      return h("div", { style: "display:flex;gap:8px;margin:6px 0 14px" }, i, setBtn("Add", "plus", add, true));
+    };
+    return h("div", {},
+      h("p", { class: "muted", text: "Argus edits media and scripts creative apps with their own tools instead of clicking through them: one exact command instead of dozens of clicks. It always asks before running one." + (d.sandbox ? " Media tools and Blender run in a sandbox with no network that can read only the files named and write only the output." : "") }),
+      h("h3", { class: "set-sub", text: "Tools on this computer" }),
+      ...d.tools.map((t) => setRow(t.name, t.found ? null : "Install: " + t.install, h("span", { class: "small", style: "font-weight:600;color:var(" + (t.found ? "--ok" : "--muted") + ")", text: t.found ? "✓ Found" : "Missing" }))),
+      h("h3", { class: "set-sub", text: "Project folders" }),
+      h("p", { class: "muted small", text: "Argus can run build and test commands (npm test, pytest, cargo build…) in these folders and read the output. They run with your normal permissions, so each one asks first." }),
+      list(d.projects, "projects", "No project folders yet."),
+      adder("Full path, e.g. ~/code/my-app", "projects", d.projects),
+      h("h3", { class: "set-sub", text: "Always allow" }),
+      h("p", { class: "muted small", text: "Commands that may run in your project folders without asking, matched at the start (\"npm test\" allows \"npm test -- --watch=false\"). Argus asks again after it reads outside content." }),
+      list(d.always, "always", "Nothing is always allowed."),
+      adder("e.g. pytest or npm test", "always", d.always));
+  },
   async voice() {
     const d = await api("/api/voice");
     const save = async (patch) => { const r = await api("/api/voice", { method: "PATCH", body: patch }); toast(r.error || "Saved", !!r.error); if (window.ArgusVoice) window.ArgusVoice.settings(true); renderSettings(true); };

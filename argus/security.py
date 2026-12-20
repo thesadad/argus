@@ -266,6 +266,8 @@ TOOL_RISK = {
     "desktop_apps": "net", "desktop_read": "net", "desktop_screenshot": "net",
     "desktop_click": "desktop", "desktop_type": "desktop", "desktop_key": "desktop", "desktop_menu": "desktop",
     "desktop_open": "desktop", "desktop_look": "net", "desktop_do": "desktop", "desktop_click_at": "desktop",
+    # app bridges (bridges.py): media tools, creative-app scripts and project commands ask first ("apps")
+    "media_info": "net", "media_run": "apps", "app_script": "apps", "project_run": "apps",
     "desktop_show": "read",  # draws on Argus's own overlay; touches nothing
 }
 # record = writes to shared team records (CRM, delegated tasks). Safe after taint because every read-back of
@@ -276,12 +278,12 @@ TOOL_RISK = {
 #           Docker it is treated as exec.
 DEFAULT_POLICY = {"read": "allow", "net": "allow", "exec": "ask", "persist": "allow", "egress": "allow",
                   "record": "allow", "queue": "allow", "workspace": "allow", "sandbox": "allow", "browse": "allow",
-                  "desktop": "ask", "mcp": "ask", "mcp_auto": "allow"}
+                  "desktop": "ask", "apps": "ask", "mcp": "ask", "mcp_auto": "allow"}
 # mcp = a tool from an MCP server you connected that may change something (it isn't marked read-only): asks first.
 # mcp_auto = the same, from a server you set to "Run without asking": allowed, but asks again after untrusted content.
 # (Read-only MCP tools are "net".)
 TAINT_ESCALATE = {"exec", "persist", "egress", "mcp_auto"}  # these become "ask" once untrusted content is present
-UNTRUSTED_OUTPUT = {"net", "browse", "mcp", "mcp_auto"}  # browser actions return the page they lead to; apps return outside data
+UNTRUSTED_OUTPUT = {"net", "browse", "mcp", "mcp_auto", "apps"}  # browser actions return the page they lead to; apps return outside data; app bridges return tool and build output
 
 
 def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, str]:
@@ -316,6 +318,18 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, st
         extra = desktopctl.review(tool, args_json, tainted)
         if extra:
             return extra[0], f"Argus wants to {extra[1]}" if extra[0] == "ask" else extra[1]
+    if risk == "apps":
+        from . import bridges
+
+        extra = bridges.review(tool, args_json, tainted)
+        if extra and (extra[0] == "deny" or decision == "deny"):
+            return "deny", extra[1] if extra[0] == "deny" else reason
+        if extra and extra[0] == "allow":  # a command you chose to always allow
+            return "allow", extra[1]
+        if extra and decision == "allow" and not tainted:  # you set this tool to run without asking
+            return "allow", extra[1]
+        if extra:
+            return "ask", f"Argus wants to {extra[1]}"
     trusted_exec = risk == "exec" and cfg.get("exec_after_taint")  # team agents with "trusted" autonomy + Docker
     if decision == "allow" and tainted and risk in TAINT_ESCALATE and cfg.get("taint_escalation", True) and not trusted_exec:
         return "ask", f"{tool} requested after reading untrusted content (possible prompt injection)"

@@ -2353,6 +2353,30 @@ async def desktop_permission(request: Request):
     return {"permissions": perms}
 
 
+# --------------------------------------------------------------------------- projects and tools (bridges.py)
+
+@app.get("/api/bridges")
+def bridges_get(request: Request):
+    from argus import bridges
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner"}, status_code=403)
+    return bridges.status()
+
+
+@app.patch("/api/bridges")
+async def bridges_set(request: Request):
+    from argus import bridges
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can change projects and tools"}, status_code=403)
+    try:
+        bridges.save_settings(await request.json())
+    except (bridges.BridgeError, ValueError, TypeError) as e:
+        return _err(e)
+    return bridges.status()
+
+
 # --------------------------------------------------------------------------- voice
 
 @app.get("/api/voice")

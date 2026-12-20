@@ -7,6 +7,17 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **App bridges** (Settings → Projects and tools): Argus edits media and scripts creative apps with their own tools
+  instead of clicking through them.
+  - `media_run`: ffmpeg, ImageMagick or SoX with an argument list (never a shell). Every file must be named and in
+    your allowed folders; URLs, pipes and other protocols are refused; it won't replace a file unless asked. On macOS
+    it runs in a sandbox with no network that reads only the named files and writes only the output. Asks first.
+    `media_info` describes a video, audio or image file. If ffmpeg lacks a filter (e.g. subtitles without libass),
+    Argus says so and suggests a route that works.
+  - `app_script`: Blender (headless, sandboxed on macOS, writes only to the folder you name), Photoshop
+    (ExtendScript in the running app) and DaVinci Resolve (its Python API). Always asks, showing the script.
+  - `project_run`: build and test commands in project folders you add. Asks first unless the command starts with
+    one you chose to always allow; chained commands never count, and it asks again after outside content.
 - **Voice** (Settings → Voice). Press the mic in the chat or the Argus bar (or ⌘M / Ctrl+M) and speak; Argus listens
   until you pause. Speech-to-text runs on this computer with faster-whisper (`pip install 'argus[voice]'`, model
   downloads once) and falls back to your own OpenAI or Groq key only if it isn't installed or you choose it. Clips are
