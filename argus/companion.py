@@ -1,7 +1,7 @@
 """The Argus bar and the on-screen overlay, in the desktop app.
 
 * **The bar** is a small window near the top of the screen that you open from any app with a hotkey (⌘⇧Space on a
-  Mac, Ctrl+Alt+Space on Windows; Autopilot → Apps changes it). It remembers which app you were in, so "Show me how
+  Mac, Ctrl+Alt+Space on Windows; Settings → Desktop apps changes it). It remembers which app you were in, so "Show me how
   to export this" or "Do it" is about that app. It steps aside while Argus moves the pointer, and comes back after.
 * **The overlay** is a transparent window over the whole screen. Clicks go straight through it, and it is left out
   of screenshots and screen sharing. It draws only what overlay.py says: pointers, rings, arrows, a caption, where

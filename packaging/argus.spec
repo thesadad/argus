@@ -23,6 +23,14 @@ for pkg in ("litellm", "tiktoken", "tokenizers", "ddgs", "trafilatura", "justext
         datas += collect_data_files(pkg)
     except Exception:
         pass
+# python-docx and python-pptx find their templates as <package>/<subfolder>/../templates/x.xml. In the built app the
+# subfolder's code lives in the archive, so the folder doesn't exist on disk and the OS can't resolve the "..":
+# speaker notes, Word headers, footers, styles and comments then fail. Put a file in each subfolder so it exists.
+import importlib.util as _ilu  # noqa: E402
+for _sub in ("pptx.oxml", "pptx.shapes", "docx.parts"):
+    _spec = _ilu.find_spec(_sub)
+    if _spec and _spec.origin:
+        datas.append((_spec.origin, _sub.replace(".", "/")))
 for pkg in ("argus", "litellm", "uvicorn", "keyring.backends", "tiktoken_ext", "ddgs", "mcp", "markitdown", "magika",
             "playwright", "webview", "websockets", "UserNotifications", "ApplicationServices", "Quartz"):
     try:

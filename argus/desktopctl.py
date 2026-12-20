@@ -10,7 +10,7 @@ or pick menu items, and take a screenshot of a window.
   controls is not supported yet.
 
 Safety, on top of the normal policy:
-* **Off by default.** Turn it on in Autopilot → Apps (or `desktop_apps.enabled: true`).
+* **Off by default.** Turn it on in Settings → Desktop apps (or `desktop_apps.enabled: true`).
 * **Blocked apps** can never be operated: terminals, system settings, password managers, keychains, script editors,
   Argus and Claude themselves; add your own. An optional allow-list limits control to the apps you name.
 * Every action (click, type, key, menu, open) **asks you first** unless you change the policy for the `desktop` risk
@@ -114,7 +114,7 @@ def blocked(app: str) -> str | None:
     if k in {_key(b) for b in st["blocked"]}:
         return f"{app} is on your blocked list"
     if st["allowed"] and k not in {_key(a) for a in st["allowed"]}:
-        return f"{app} isn't on your list of apps Argus may operate (Autopilot → Apps)"
+        return f"{app} isn't on your list of apps Argus may operate (Settings → Desktop apps)"
     return None
 
 
@@ -127,7 +127,7 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     if not isinstance(args, dict):
         return None
     if not settings()["enabled"]:
-        return "deny", "desktop app control is off (turn it on in Autopilot → Apps)"
+        return "deny", "desktop app control is off (turn it on in Settings → Desktop apps)"
     app = str(args.get("app") or "")
     why = blocked(app)
     if why:
@@ -161,7 +161,7 @@ def _combo(keys: str) -> str:
 
 def _need(app: str) -> None:
     if not settings()["enabled"]:
-        raise DesktopError("desktop app control is off. Turn it on in Autopilot → Apps.")
+        raise DesktopError(OFF_MSG)
     why = blocked(app)
     if why:
         raise DesktopError(why)
@@ -180,8 +180,7 @@ def _run(cmd: list[str], *, input_text: str | None = None, timeout: int = 40, en
     if p.returncode != 0:
         err = (p.stderr or p.stdout).strip()
         if "-1719" in err or "-25211" in err or "assistive access" in err.lower() or "not allowed" in err.lower():
-            raise DesktopError("macOS hasn't allowed Accessibility for Argus yet: System Settings → Privacy & Security "
-                               "→ Accessibility, then turn on the app Argus runs in (Argus, Terminal or Python)")
+            raise DesktopError(perm_msg("accessibility"))
         raise DesktopError(security.redact(err)[:300] or f"failed ({p.returncode})")
     return p.stdout
 
@@ -339,7 +338,7 @@ class MacBackend(Backend):
             except Exception:
                 pass
         if op == "open":
-            _run(["open", "-a", args["app"]])
+            _run(["open", "-a", args["app"]] + ([args["file"]] if args.get("file") else []))
             return {"ok": True}
         if op == "key":
             combo = _combo(args["keys"]).split("+")
@@ -371,7 +370,7 @@ class MacBackend(Backend):
             raise DesktopError(f"no visible window of {app}")
         _run(["screencapture", "-x", "-o", f"-l{wid}", str(path)])
         if not path.exists() or path.stat().st_size < 1000:
-            raise DesktopError("macOS hasn't allowed Screen Recording for Argus yet: System Settings → Privacy & Security → Screen Recording")
+            raise DesktopError(perm_msg("screen"))
         return path
 
 
@@ -380,7 +379,11 @@ class WinBackend(Backend):
 
     def call(self, op: str, **args) -> dict:
         if op == "open":
-            _run(["powershell", "-NoProfile", "-Command", "Start-Process -FilePath $env:ARGUS_APP"], env={"ARGUS_APP": args["app"]})
+            if args.get("file"):
+                _run(["powershell", "-NoProfile", "-Command", "Start-Process -FilePath $env:ARGUS_APP -ArgumentList ('\"' + $env:ARGUS_FILE + '\"')"],
+                     env={"ARGUS_APP": args["app"], "ARGUS_FILE": args["file"]})
+            else:
+                _run(["powershell", "-NoProfile", "-Command", "Start-Process -FilePath $env:ARGUS_APP"], env={"ARGUS_APP": args["app"]})
             return {"ok": True}
         if op == "key":
             combo = _combo(args["keys"]).split("+")
@@ -432,7 +435,7 @@ class LinuxBackend(Backend):
         if op == "focus":
             return {"ok": True}
         if op == "open":
-            subprocess.Popen([args["app"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen([args["app"]] + ([args["file"]] if args.get("file") else []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {"ok": True}
         raise DesktopError("reading and clicking controls isn't supported on Linux yet (it needs AT-SPI)")
 
@@ -451,7 +454,7 @@ def backend() -> Backend:
 
 def list_apps() -> list[dict]:
     if not settings()["enabled"]:
-        raise DesktopError("desktop app control is off. Turn it on in Autopilot → Apps.")
+        raise DesktopError(OFF_MSG)
     apps = backend().call("list").get("apps", [])
     for a in apps:
         a["blocked"] = bool(blocked(a.get("name", "")))
@@ -488,8 +491,26 @@ def format_tree(t: dict) -> str:
     return "\n".join(lines)
 
 
+# Files desktop_open won't hand to an app: they run code instead of being documents.
+_RUNNABLE = {".app", ".command", ".sh", ".zsh", ".bash", ".tool", ".scpt", ".applescript", ".terminal", ".workflow",
+             ".pkg", ".mpkg", ".dmg", ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".lnk", ".url", ".webloc",
+             ".desktop", ".py", ".jar", ".appimage", ".scr", ".reg"}
+
+
+def openable_file(path: str) -> str:
+    """The absolute path of an existing document to open in an app, or a DesktopError."""
+    f = Path(os.path.expanduser(str(path).strip())).resolve()
+    if not f.is_file():
+        raise DesktopError(f"there's no file at {path}")
+    if f.suffix.lower() in _RUNNABLE or (os.access(f, os.X_OK) and f.suffix == ""):
+        raise DesktopError("refused: that file runs code; desktop_open only opens documents")
+    return str(f)
+
+
 def act(op: str, app: str, **args) -> str:
     _need(app)
+    if op == "open" and args.get("file"):
+        args["file"] = openable_file(args["file"])
     if op == "type" and security.find_secret(str(args.get("text", ""))):
         raise DesktopError("refused: the text contains a secret")
     if op == "type" and args.get("element"):
@@ -510,6 +531,71 @@ def screenshot(app: str) -> Path:
     return b.screenshot(app, folder / f"app-{_key(app).replace(' ', '-')}-{int(time.time())}.png")
 
 
+OFF_MSG = ("desktop app control is off. Only the owner can turn it on, in this Argus app: Settings → Desktop apps "
+           "(Argus can't switch it on itself). Then macOS asks once to allow Accessibility for Argus.")
+
+
+def perm_msg(which: str) -> str:
+    """What to tell the owner when macOS hasn't allowed Accessibility or Screen Recording yet."""
+    name = {"accessibility": "Accessibility", "screen": "Screen Recording"}[which]
+    return (f"macOS hasn't allowed {name} for Argus yet. In this Argus app, Settings → Desktop apps → 'Allow in macOS' "
+            f"opens the right page with Argus already listed. Or: System Settings → Privacy & Security → {name}, "
+            f"then turn on {host_app()}. If it isn't listed, press + and add it.")
+
+
+def host_app() -> str:
+    """The name macOS lists in Privacy & Security for this process: Argus when it's the built app, otherwise
+    the terminal or Python that started it."""
+    if getattr(sys, "frozen", False):
+        return "Argus"
+    return "the app you started Argus from (Terminal, iTerm, VS Code or Python)"
+
+
+def may_prompt() -> bool:
+    """Whether Argus may show macOS's own permission prompts (never during tests)."""
+    return sys.platform == "darwin" and "PYTEST_CURRENT_TEST" not in os.environ and not os.environ.get("ARGUS_NO_OS_PROMPTS")
+
+
+_PANES = {"accessibility": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture"}
+
+
+def mac_permissions(ask: tuple[str, ...] = ()) -> dict:
+    """macOS's answer for Accessibility and Screen Recording: True, False, or None when unknown (not a Mac).
+
+    `ask` names the ones to request: macOS then shows its own prompt and, more usefully, adds Argus to that list in
+    System Settings, so there is a switch to turn on. (macOS only lists an app after it asked once.)"""
+    if sys.platform != "darwin":
+        return {"accessibility": None, "screen": None}
+    out: dict = {}
+    try:
+        import ApplicationServices as AS
+
+        if "accessibility" in ask:
+            out["accessibility"] = bool(AS.AXIsProcessTrustedWithOptions({AS.kAXTrustedCheckOptionPrompt: True}))
+        else:
+            out["accessibility"] = bool(AS.AXIsProcessTrusted())
+    except Exception:
+        out["accessibility"] = None
+    try:
+        import Quartz as Q
+
+        ok = bool(Q.CGPreflightScreenCaptureAccess())
+        if not ok and "screen" in ask:
+            ok = bool(Q.CGRequestScreenCaptureAccess())
+        out["screen"] = ok
+    except Exception:
+        out["screen"] = None
+    return out
+
+
+def open_privacy_pane(which: str) -> None:
+    """Open System Settings at Privacy & Security → Accessibility or Screen Recording (macOS only)."""
+    if sys.platform != "darwin" or which not in _PANES:
+        raise DesktopError("that settings page only exists on macOS")
+    subprocess.run(["open", f"x-apple.systempreferences:com.apple.preference.security?{_PANES[which]}"],
+                   capture_output=True, timeout=10)
+
+
 def status() -> dict:
     from . import screenctl
 
@@ -517,7 +603,8 @@ def status() -> dict:
 
     sc = screenctl.settings()
     return {**settings(), "platform": backend().name, "always_blocked": sorted(ALWAYS_BLOCKED),
-            "screen": sc["screen"], "pointer_speed": sc["pointer_speed"], **overlay.settings()}
+            "screen": sc["screen"], "pointer_speed": sc["pointer_speed"], **overlay.settings(),
+            "permissions": mac_permissions(), "host_app": host_app()}
 
 
 # --------------------------------------------------------------------------- tools
@@ -600,13 +687,18 @@ def desktop_menu(app: str, path: str) -> str:
 
 
 @skill
-def desktop_open(app: str) -> str:
-    """Open (or bring to the front) a desktop app by name.
+def desktop_open(app: str, file: str = "") -> str:
+    """Open (or bring to the front) a desktop app by name, optionally with a document in it.
+
+    To open a file in an app (a deck you made in Keynote, a photo in Preview), pass `file`: much faster and surer than
+    the app's File → Open dialog.
 
     Args:
-        app: the app's name, e.g. "Notes", "Calculator"
+        app: the app's name, e.g. "Notes", "Keynote", "Preview"
+        file: optional path of a document to open in it, e.g. "~/Documents/Argus/deck.pptx"
     """
-    return _safe(lambda: act("open", app) and f"Opened {app}.")
+    return _safe(lambda: act("open", app, **({"file": file} if file else {}))
+                 and (f"Opened {file} in {app}. Read the window to check it." if file else f"Opened {app}."))
 
 
 @skill

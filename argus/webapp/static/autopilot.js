@@ -618,6 +618,7 @@ async function apApps(soft) {
     h("div", { class: "ap-bar" }, h("label", { class: "ap-check" }, on, h("span", { text: "Let Argus operate desktop apps" })), h("span", { class: "spacer" }), h("span", { class: "muted small", text: "Platform: " + d.platform })),
     h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "Every click, keystroke and menu choice asks you first. Terminals, system settings, password managers, keychains and script editors are always blocked; Argus never types into password fields or types secrets; team agents never operate apps unattended. macOS asks once for Accessibility (and Screen Recording for screenshots)." })),
     d.error ? h("div", { class: "ap-note warn" }, icon("alert", "sm"), h("span", { text: d.error })) : null,
+    apMacPerms(d),
     h("div", { class: "section-title", text: "Screen and pointer" }),
     h("p", { class: "muted", text: "For apps whose buttons Argus can't read (photo, video and sound editors, design tools, games), it can look at the window and click, drag, scroll and type at positions in it, several steps at a time. Move the mouse or press Esc twice and it stops at once." }),
     h("div", { class: "ap-bar" }, h("label", { class: "ap-check" },
@@ -635,6 +636,28 @@ async function apApps(soft) {
       onclick: () => look(a.name) }, a.name, a.front ? " ·" : ""))) : null,
     viewer,
     h("details", { class: "ap-log" }, h("summary", { text: "Always blocked" }), h("p", { class: "muted small", text: d.always_blocked.join(", ") })));
+}
+
+/* macOS's own permissions, shown once a switch needs them. macOS lists Argus in Privacy & Security only after Argus
+   asked, so "Allow in macOS" asks (which adds Argus to the list) and opens that page; then you flip Argus' switch. */
+function apMacPerms(d) {
+  const p = d.permissions || {};
+  const rows = [["accessibility", "Accessibility", "to read and operate app windows", d.enabled || d.screen],
+                ["screen", "Screen Recording", "to see the screen", d.screen]].filter(r => r[3] && p[r[0]] !== null && p[r[0]] !== undefined);
+  if (!rows.length) return null;
+  return h("div", { class: "ap-perms" },
+    h("div", { class: "section-title", text: "macOS permissions" }),
+    ...rows.map(([k, name, why]) => h("div", { class: "ap-bar" },
+      icon(p[k] ? "check" : "alert", "sm"),
+      h("span", {}, h("b", { text: name }), h("span", { class: "muted", text: p[k] ? " allowed" : ` not allowed yet, ${why}` })),
+      h("span", { class: "spacer" }),
+      p[k] ? null : h("button", { class: "btn small", onclick: async () => {
+        const r = await api("/api/desktop/permission", { method: "POST", body: { which: k } });
+        if (r.error) return toast(r.error, true);
+        if (r.permissions && r.permissions[k]) { toast(name + " is allowed"); T.sig["ap-apps"] = ""; apRerender(); return; }
+        toast(`System Settings is open at ${name}: turn on ${d.host_app}, then come back here`);
+      } }, "Allow in macOS"))),
+    rows.some(([k]) => !p[k]) ? h("p", { class: "muted small", text: `In System Settings, turn on ${d.host_app}. If it isn't in the list, press + and add it. macOS may ask you to quit and reopen Argus afterwards.` }) : null);
 }
 
 // The bar you open with a hotkey over any app, and the layer that draws Argus' pointer and highlights on screen.

@@ -11,7 +11,7 @@ adds the other half: look at the app's window, then click, drag, scroll and type
   stops everything. Both stop every later step until you send a new message.
 
 Safety, on top of desktopctl's rules (off by default, desktopctl.blocked apps, asks first):
-* **Off by default, separately** from app control: Autopilot → Apps → "Let Argus see the screen and use the pointer".
+* **Off by default, separately** from app control: Settings → Desktop apps → "Let Argus see the screen and use the pointer".
 * Before every click Argus checks what is under that spot: it must be the app you approved, never a desktopctl.blocked app
   (a terminal, settings, a password manager…). A button that sends, buys, pays, deletes or publishes is never
   clicked inside a batch: Argus stops and asks you for that one click.
@@ -80,7 +80,8 @@ def save_settings(patch: dict) -> dict:
 def _need_screen(app: str) -> None:
     desktopctl._need(app)
     if not settings()["screen"]:
-        raise DesktopError("seeing the screen and using the pointer is off. Turn it on in Autopilot → Apps.")
+        raise DesktopError("seeing the screen and using the pointer is off. Only the owner can turn it on, in this Argus app: "
+                           "Settings → Desktop apps → 'Let Argus see the screen and use the pointer'.")
 
 
 # --------------------------------------------------------------------------- pictures and coordinates
@@ -215,8 +216,7 @@ class MacPlatform(Platform):
             p = subprocess.run(["screencapture", "-x", "-t", "png", f"-R{x:g},{y:g},{w:g},{h:g}", tmp],
                                capture_output=True, text=True, timeout=20)
             if p.returncode != 0 or os.path.getsize(tmp) < 1000:
-                raise DesktopError("macOS hasn't allowed Screen Recording for Argus yet: System Settings → Privacy & "
-                                   "Security → Screen Recording, then turn on the app Argus runs in")
+                raise DesktopError(desktopctl.perm_msg("screen"))
             with Image.open(tmp) as im:
                 return im.copy()
         finally:
@@ -730,7 +730,7 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
     if tool == "desktop_look":
         return None
     if not settings()["screen"]:
-        return "deny", "seeing the screen and using the pointer is off (turn it on in Autopilot → Apps)"
+        return "deny", "seeing the screen and using the pointer is off (turn it on in Settings → Desktop apps)"
     try:
         if tool == "desktop_click_at":
             steps = [{"op": {1: "click", 2: "double"}.get(int(args.get("count") or 1), "click")
@@ -885,7 +885,7 @@ def look(app: str, screen: bool = False) -> str:
         if settings()["screen"]:
             parts.append(_image_note(capture(app)))
         elif named < 8:
-            parts.append("Few controls can be read here. Seeing the screen is off (Autopilot → Apps), so I can't look.")
+            parts.append("Few controls can be read here. Seeing the screen is off (Settings → Desktop apps), so I can't look.")
     return security.wrap_untrusted("\n\n".join(parts), f"the {app} window")
 
 

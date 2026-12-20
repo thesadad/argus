@@ -41,8 +41,8 @@
     ctx.replaceChildren();
     if (info.front_app) ctx.append(el("span", "chip", info.front_app));
     let hint = mode === "show" ? "Argus points, you click. It shows the next step when you do." : "Argus does it and asks before anything that sends, buys or deletes.";
-    if (desk && !desk.enabled) hint = "App control is off: turn it on in Argus → Autopilot → Apps to let Argus see this window.";
-    else if (desk && !desk.screen && mode === "show") hint = "Turn on “screen and pointer” in Autopilot → Apps so Argus can point at things.";
+    if (desk && !desk.enabled) hint = "App control is off: turn it on in Argus → Settings → Desktop apps to let Argus see this window.";
+    else if (desk && !desk.screen && mode === "show") hint = "Turn on “screen and pointer” in Settings → Desktop apps so Argus can point at things.";
     ctx.append(el("span", "", hint));
     keys.replaceChildren();
     if (info.hotkey && info.hotkey !== "off") { keys.append(el("kbd", "", prettyKey(info.hotkey))); keys.append(" opens · "); }

@@ -2321,10 +2321,36 @@ async def desktop_set(request: Request):
     from argus import desktopctl
 
     try:
-        desktopctl.save_settings(await request.json())
+        patch = await request.json()
+        desktopctl.save_settings(patch)
     except desktopctl.DesktopError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+    # Turning a switch on asks macOS right away, so Argus shows up in Privacy & Security with a switch to flip,
+    # instead of only after the first try fails.
+    ask = (("accessibility",) if patch.get("enabled") is True or patch.get("screen") is True else ()) + \
+        (("screen",) if patch.get("screen") is True else ())
+    if ask and desktopctl.may_prompt():
+        await asyncio.to_thread(desktopctl.mac_permissions, ask)
     return await desktop_get()
+
+
+@app.post("/api/desktop/permission")
+async def desktop_permission(request: Request):
+    """Settings → Desktop apps → 'Allow in macOS': ask macOS (which lists Argus) and open that System Settings page."""
+    from argus import desktopctl
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can change this"}, status_code=403)
+    which = str((await request.json()).get("which") or "")
+    if which not in ("accessibility", "screen"):
+        return JSONResponse({"error": "which must be accessibility or screen"}, status_code=400)
+    try:
+        perms = await asyncio.to_thread(desktopctl.mac_permissions, (which,) if desktopctl.may_prompt() else ())
+        if not perms.get(which) and desktopctl.may_prompt():
+            await asyncio.to_thread(desktopctl.open_privacy_pane, which)
+    except desktopctl.DesktopError as e:
+        return _err(e)
+    return {"permissions": perms}
 
 
 @app.get("/api/overlay")

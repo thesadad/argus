@@ -7,7 +7,7 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
-- **Screen and pointer** (Autopilot → Apps, off by default): Argus can look at an app's window and click, drag,
+- **Screen and pointer** (Settings → Desktop apps, off by default): Argus can look at an app's window and click, drag,
   scroll and type at positions in it, for apps whose controls it can't read (photo, video and sound editors, design
   tools, games). New tools `desktop_look` (controls first, a screenshot when they aren't enough), `desktop_do`
   (several steps per AI call) and `desktop_click_at`. Before every click Argus checks the spot belongs to the app you
@@ -18,7 +18,19 @@ include breaking changes.
   you're in. **Show me** draws a pointer, rings, arrows and a caption over the app and moves to the next step when you
   click where it points; it can't click or type. **Do it** does the task, and a ring shows where each click lands.
   Approvals and Stop are in the bar, which steps aside while Argus works. The drawing layer lets clicks through and is
-  left out of screenshots. Shortcut and drawing settings in Autopilot → Apps; also File → Ask from the bar.
+  left out of screenshots. Shortcut and drawing settings in Settings → Desktop apps; also File → Ask from the bar.
+- **macOS permissions in Settings → Desktop apps:** shows whether Accessibility and Screen Recording are allowed, and
+  "Allow in macOS" asks macOS and opens the right System Settings page. Turning a switch on asks macOS straight away,
+  so Argus is already in the list (macOS only lists an app after it asked).
+- `desktop_open` can open a document in an app (`file`), e.g. a deck Argus made in Keynote, instead of typing a path
+  into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
+
+### Fixed
+- **Speaker notes, and Word headers, footers, styles and comments, failed in the built app** (since 0.4.0): python-pptx
+  and python-docx reach their templates through a folder that wasn't in the app. The build now keeps those folders.
+- Messages about turning on desktop control pointed at "Autopilot → Apps", which no longer exists. They now say
+  Settings → Desktop apps, say that only you can turn it on, and name the app macOS lists (Argus, or the terminal or
+  Python it was started from).
 
 ## [0.5.1] - 2026-12-20
 
