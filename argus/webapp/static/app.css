@@ -1033,3 +1033,11 @@ button.agent-name { text-align: left; } button.agent-name:hover b { color: var(-
 @media (max-width: 600px) { .watch-tools .btn:not(.primary) { flex: 1; } .watch-tools .btn.primary { flex-basis: 100%; } }
 .key-box { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--elev); margin: 8px 0; }
 .key-once { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; user-select: all; }
+
+/* Browser page: per-site results */
+.br-sites { margin-top: 16px; }
+.table-wrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th { text-align: left; font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.table td { padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.table tr:last-child td { border-bottom: 0; }

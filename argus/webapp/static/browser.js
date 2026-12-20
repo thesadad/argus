@@ -36,7 +36,7 @@ async function renderBrowser(soft) {
     : h("div", { class: "empty" }, icon("globe", "lg"), h("b", { text: d.running ? "No browser sessions" : "No browser running" }),
         h("span", { text: "When Argus or a teammate opens a website, its session appears here, and you can watch it live. Ask in chat: \"open example.com and summarise it\", or open one yourself." }));
   page.replaceChildren(h("div", { class: "page-inner" }, head, h("div", { class: "br-stats", id: "brStats" }, ...brStats(d)), body,
-    d.profiles?.length ? brProfiles(d.profiles) : null));
+    d.profiles?.length ? brProfiles(d.profiles) : null, d.metrics?.sites?.length ? brSites(d.metrics.sites) : null));
   if (BR.sel) brShow(BR.sel);
 }
 
@@ -176,6 +176,19 @@ async function brRecording(id, panel) {
       h("small", { text: [e.args ? Object.entries(e.args).map(([k, v]) => `${k}=${String(v).slice(0, 60)}`).join(" ") : "", e.target?.name ? `on ${e.target.role} "${e.target.name}"` : "", e.to ? `to ${agentName(e.to)}` : "", e.note || "", e.error || "", e.reason || ""].filter(Boolean).join(" · ") }),
       h("small", { class: "muted", text: [e.ms != null ? `${e.ms} ms` : "", e.url_after ? brHost(e.url_after) : "", new Date(e.t * 1000).toLocaleTimeString()].filter(Boolean).join(" · ") }))));
   panel.replaceChildren(rows.length ? h("div", { class: "br-events" }, ...rows) : h("div", { class: "muted", text: "Nothing recorded yet." }));
+}
+
+const BR_OUT = { content_ok: "loaded", challenge: "human check", blocked: "refused", rate_limited: "too many requests", not_found: "not found", server_error: "site error", error: "failed" };
+function brSites(sites) {
+  return h("div", { class: "card br-sites" }, h("h3", { text: "Sites since the browser started" }),
+    h("p", { class: "muted small", text: "How page loads went, per site. Argus waits between pages on the same site and backs off when a site says too many requests." }),
+    h("div", { class: "table-wrap" }, h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ...["Site", "Pages", "Loaded", "Other results", "Waiting"].map(t => h("th", { text: t })))),
+      h("tbody", {}, ...sites.map(r => h("tr", {},
+        h("td", { text: r.host }), h("td", { text: String(r.loads) }),
+        h("td", { text: r.ok_rate == null ? "–" : Math.round(r.ok_rate * 100) + "%" }),
+        h("td", { class: "muted", text: Object.keys(BR_OUT).filter(k => k !== "content_ok" && r[k]).map(k => `${r[k]} ${BR_OUT[k]}`).join(" · ") || "–" }),
+        h("td", { text: r.cooling_down_s ? `${r.cooling_down_s}s` : "–" })))))));
 }
 
 function brProfiles(profiles) {

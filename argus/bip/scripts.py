@@ -136,3 +136,18 @@ HUMAN_CHECK = r"""() => {
   const t = document.body ? document.body.innerText : '';  // challenge pages are short; an article quoting these words isn't one
   if (t.length < 2500 && /verify (that )?you are (a )?human|i'?m not a robot|press (&|and) hold|unusual traffic from your computer|complete the security check/i.test(t)) kinds.push('human check');
   return [...new Set(kinds)]; }"""
+
+# Structured data by CSS selector: {name: "sel"} or {name: {selector, attr, all}} -> {name: text | [texts] | null}
+FIELDS = r"""(spec) => { const out = {};
+  const val = (el, attr) => { if (!el) return null;
+    if (attr === 'href' || attr === 'src') { const v = el[attr] || el.getAttribute(attr); return v ? String(v) : null; }
+    if (attr) { const v = el.getAttribute(attr); return v == null ? null : v.slice(0, 2000); }
+    return (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 4000); };
+  for (const [name, raw] of Object.entries(spec)) {
+    const f = typeof raw === 'string' ? {selector: raw} : (raw || {});
+    try {
+      if (f.all) out[name] = [...document.querySelectorAll(f.selector)].slice(0, 500).map(e => val(e, f.attr));
+      else out[name] = val(document.querySelector(f.selector), f.attr);
+    } catch (e) { out[name] = null; }
+  }
+  return out; }"""

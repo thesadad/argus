@@ -52,14 +52,14 @@ Send `Authorization: Bearer YOUR_KEY` with every request.
 | | |
 |---|---|
 | `GET /bip/v1/usage` | The key, its limits and today's use. |
-| `GET /bip/v1/sessions`, `POST /bip/v1/sessions` | List, or open one: `{task, profile, headless, devtools}`. |
+| `GET /bip/v1/sessions`, `POST /bip/v1/sessions` | List, or open one: `{task, profile, headless, devtools, ttl_minutes}`. `ttl_minutes` closes it by itself after that long (up to 7 days). Send an `Idempotency-Key` header to make retries safe: the same key and value within 24 hours give back the same session. |
 | `GET /bip/v1/sessions/{id}`, `DELETE /bip/v1/sessions/{id}` | Look at one, or close it. |
-| `POST /bip/v1/sessions/{id}/act` | `{action, args}`. Actions: `open {url}`, `snapshot`, `read {max_chars, format: markdown\|text}`, `links`, `click {ref}`, `type {ref, text, submit}`, `select {ref, option}`, `press {key}`, `scroll {direction}`, `back`, `wait {seconds, text}`, `tabs`, `screenshot`, `observe`, `upload {ref, file}`. `ref` is the element number in the latest snapshot. |
+| `POST /bip/v1/sessions/{id}/act` | `{action, args}`. Actions: `open {url}`, `snapshot`, `read {max_chars, format: markdown\|text}`, `links`, `fields {fields}`, `click {ref}`, `type {ref, text, submit}`, `select {ref, option}`, `press {key}`, `scroll {direction}`, `back`, `wait {seconds, text}`, `tabs`, `screenshot`, `observe`, `upload {ref, file}`. `ref` is the element number in the latest snapshot. |
 | `GET /bip/v1/sessions/{id}/screenshot` | A PNG of the current tab. |
 | `POST /bip/v1/sessions/{id}/files` | Upload a file (multipart field `file`, up to 50 MB), then put it into a page with `act upload`. |
 | `GET /bip/v1/sessions/{id}/downloads`, `GET .../downloads/{name}` | Files the session downloaded. |
 | `POST /bip/v1/sessions/{id}/links` | `{mode: view\|control, minutes, purpose}`: a link to watch the session, or for a person to use it. |
-| `POST /bip/v1/extract` | `{url, format, max_chars}`: one page as Markdown, without managing a session. |
+| `POST /bip/v1/extract` | `{url, format, max_chars, fields}`: one page as Markdown, without managing a session. With `fields`, also structured data by CSS selector (see below). |
 | `POST /bip/v1/scrape` | `{url}`: Markdown, title and the page's links. |
 | `POST /bip/v1/crawl` | `{url, max_pages (1-50), same_site}`: the site's pages. Follows `robots.txt`. |
 | `POST /bip/v1/search` | `{query, max_results}`: web search results. |
@@ -70,6 +70,31 @@ curl -s http://127.0.0.1:7860/bip/v1/extract \
   -H "Authorization: Bearer YOUR_KEY" -H "content-type: application/json" \
   -d '{"url": "https://example.com"}'
 ```
+
+**Outcomes.** `open` and `back` answer with an `outcome`, so a block page is never mistaken for the content:
+
+| outcome | meaning |
+|---|---|
+| `content_ok` | The page loaded. |
+| `challenge` | A CAPTCHA or bot check is showing (see 4). |
+| `blocked` | The site refused the visit (401, 403, 407, 451). |
+| `rate_limited` | Too many requests (429, or 503 with a pause); Argus is backing off. |
+| `not_found` | 404 or 410. |
+| `server_error` | The site had an error (5xx). |
+| `error` | The page didn't load at all (no connection, timeout). |
+
+`extract`, `scrape` and `crawl` return `ok: false` with the outcome instead of an error page's text, and a crawl stops
+at the first `blocked` or `rate_limited` page instead of knocking again. Results per site are on the Browser page.
+
+**Structured data (`fields`).** Pull values by CSS selector, with no AI model involved:
+
+```json
+{"url": "https://shop.example/p/1",
+ "fields": {"title": "h1", "price": ".price", "images": {"selector": "img.gallery", "attr": "src", "all": true}}}
+```
+
+gives `data: {"title": "...", "price": "...", "images": ["https://...", ...]}`. A selector that matches nothing gives
+`null`. Up to 50 fields, 500 matches each.
 
 Errors come back as `{"ok": false, "error": "..."}` with 401 (key), 403 (not allowed), 404 (not this key's session),
 409 (the browser said no) or 429 (a limit).
@@ -124,6 +149,15 @@ happy on one address:
 - **Kept sign-ins:** sessions start from saved sign-ins, so sites see a returning visitor instead of a new one each time.
 - **robots.txt:** crawls skip what a site asks crawlers to skip.
 - **Real Chrome:** with Google Chrome installed, Argus uses it (Settings > Browser > Which browser).
+- **Stop when refused:** page loads answer with an outcome (see 3). Crawls stop at the first refusal or "too many
+  requests" instead of retrying, and the Browser page shows how each site answered.
+- **Sessions that end:** temporary sessions (extract, crawl) close themselves after 30 minutes even if the request
+  dies; your own can set `ttl_minutes`.
+
+What Argus doesn't do, on purpose: disguise the browser (fake hardware, fonts or network fingerprints), imitate human
+mouse movement to pass bot detection, or rotate addresses. Those exist to get past a site's decision to slow down or
+check automated visitors. If a site still says no after pacing and backoff, the answer is a person (see 4), the site's
+own API, or asking the site.
 
 ## 7. Using it from elsewhere
 

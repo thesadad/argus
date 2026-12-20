@@ -4,7 +4,8 @@ Settings > Browser API, sent as `Authorization: Bearer argus_bk_...`.
 
     GET    /bip/v1/usage                          free check: the key, its limits, today's use
     GET    /bip/v1/sessions                       this key's sessions
-    POST   /bip/v1/sessions                       {task, profile, headless, devtools} -> a session
+    POST   /bip/v1/sessions                       {task, profile, headless, devtools, ttl_minutes} -> a session
+                                                  (send Idempotency-Key to make retries safe)
     GET    /bip/v1/sessions/{id}                  DELETE /bip/v1/sessions/{id}  (close)
     POST   /bip/v1/sessions/{id}/act              {action, args}: open, snapshot, read, links, click, type, select,
                                                   press, scroll, back, wait, tabs, screenshot, observe, upload
@@ -14,7 +15,9 @@ Settings > Browser API, sent as `Authorization: Bearer argus_bk_...`.
     POST   /bip/v1/sessions/{id}/links            {mode: view|control, minutes} -> {url} to watch, or to let a person
                                                   sign in or solve a check (they type; the key never sees it)
     WS     /bip/v1/sessions/{id}/devtools         Playwright / CDP, for sessions created with devtools=true (cdp scope)
-    POST   /bip/v1/extract                        {url, format: markdown|text, max_chars} one page, no session to manage
+    POST   /bip/v1/extract                        {url, format: markdown|text, max_chars, fields} one page, no session
+                                                  to manage; fields {name: "css selector"} -> data
+Page loads answer with an outcome: content_ok, challenge, blocked, rate_limited, not_found, server_error or error.
     POST   /bip/v1/scrape                         {url} -> markdown, title and links
     POST   /bip/v1/crawl                          {url, max_pages, same_site} -> pages (follows robots.txt)
     POST   /bip/v1/search                         {query, max_results} -> results
@@ -46,11 +49,12 @@ from . import keys, policy
 from .client import BIP
 from .engine import BipError
 
-READ_ACTIONS = {"open", "snapshot", "read", "links", "scroll", "back", "wait", "tabs", "screenshot", "observe"}
+READ_ACTIONS = {"open", "snapshot", "read", "links", "fields", "scroll", "back", "wait", "tabs", "screenshot", "observe"}
 ACT_ACTIONS = {"click", "type", "select", "press", "click_xy", "upload"}
 SID = re.compile(r"[a-f0-9]{12}")
 LINK_MINUTES = 30
 BASE = {"url": "http://127.0.0.1:7860"}  # the web app sets this to where people reach it
+IDEM: dict[tuple[str, str], tuple[float, str]] = {}  # (key id, Idempotency-Key) -> (when, session id), 24 h
 
 
 class GateError(Exception):
@@ -153,7 +157,17 @@ class Gate:
                             "Browser API, or wait until tomorrow.", 429)
 
     # -- sessions
-    def create(self, task: str = "", profile: str = "", headless: bool = True, devtools: bool = False) -> dict:
+    def create(self, task: str = "", profile: str = "", headless: bool = True, devtools: bool = False,
+               ttl_minutes: float = 0, idem: str = "") -> dict:
+        idem = str(idem or "")[:200]
+        now = time.time()
+        for k in [k for k, v in IDEM.items() if now - v[0] > 86400]:
+            IDEM.pop(k, None)
+        if idem and (self.key["id"], idem) in IDEM:  # the same request again (a retry): the same session
+            try:
+                return self.own(IDEM[(self.key["id"], idem)][1])
+            except GateError:
+                IDEM.pop((self.key["id"], idem), None)
         profile = (profile or "").strip().lower()
         if profile and profile not in self.key["profiles"]:
             raise GateError(f"This key may not use the saved sign-ins {profile!r}. Allow it in Settings > Browser API.", 403)
@@ -162,9 +176,14 @@ class Gate:
         self._check_limits()
         try:
             s = self.bip.create(task=str(task or f"API: {self.key['name']}")[:120], profile=profile,
-                                headless=True if headless is None else bool(headless), devtools=bool(devtools))
+                                headless=True if headless is None else bool(headless), devtools=bool(devtools),
+                                ttl_minutes=max(0.0, min(float(ttl_minutes or 0), 7 * 24 * 60)))
         except BipError as e:
             raise GateError(str(e), 409) from None
+        except (TypeError, ValueError):
+            raise GateError("ttl_minutes must be a number.") from None
+        if idem:
+            IDEM[(self.key["id"], idem)] = (now, s["id"])
         _audit("browser_api_session", self.key, session=s["id"], profile=profile or None, devtools=bool(devtools))
         return s
 
@@ -261,25 +280,37 @@ class Gate:
 
     # -- reading without managing a session
     def _temp(self, task: str) -> str:
-        return self.create(task=task)["id"]
+        return self.create(task=task, ttl_minutes=30)["id"]  # closed by the host even if this request dies
 
     def extract(self, url: str, fmt: str = "markdown", max_chars: int = 20000, links: bool = False,
-                keep_on_check: bool = True) -> dict:
+                keep_on_check: bool = True, fields: dict | None = None) -> dict:
         sid = self._temp(f"read {url[:80]}")
         keep = False
         try:
             r = self.act(sid, "open", {"url": url})
             if r.get("human_check"):
                 keep = keep_on_check
-                return {"ok": False, "url": url, "human_check": r["human_check"], "session": sid if keep else None,
+                return {"ok": False, "url": url, "outcome": "challenge", "human_check": r["human_check"],
+                        "session": sid if keep else None,
                         "solve_url": r.get("solve_url"),
                         "message": "The site shows a human check. A person must solve it (solve_url); then call "
                                    "act read on the session."}
+            outcome = r.get("outcome", "content_ok")
+            if outcome != "content_ok":  # a block page or an error page isn't the content: say so plainly
+                return {"ok": False, "url": r["url"] if str(r.get("url", "")).startswith("http") else url,
+                        "outcome": outcome,
+                        "message": {"blocked": "The site refused this visit (401/403).",
+                                    "rate_limited": "The site says too many requests; Argus is backing off.",
+                                    "not_found": "The page doesn't exist (404).",
+                                    "server_error": "The site had an error (5xx).",
+                                    "error": r.get("text", "")[:300]}.get(outcome, outcome)}
             body = self.act(sid, "read", {"format": "text" if fmt == "text" else "markdown",
                                           "max_chars": max(500, min(int(max_chars or 20000), 200000))})["text"]
             title, _, content = body.partition("\n\n")
-            out = {"ok": True, "url": r.get("url") or url, "title": re.sub(r"\s*\(https?://\S+\)$", "", title),
-                   "content": content}
+            out = {"ok": True, "url": r.get("url") or url, "outcome": outcome,
+                   "title": re.sub(r"\s*\(https?://\S+\)$", "", title), "content": content}
+            if fields:
+                out["data"] = json.loads(self.act(sid, "fields", {"fields": fields})["text"])
             if links:
                 out["links"] = json.loads(self.act(sid, "links", {"max": 300})["text"])
             return out
@@ -297,6 +328,7 @@ class Gate:
         robots = _robots(start)
         sid = self._temp(f"crawl {root.hostname}")
         seen, queue, pages, skipped = {start}, [start], [], []
+        keep = False
         try:
             while queue and len(pages) < max_pages:
                 u = queue.pop(0)
@@ -311,9 +343,15 @@ class Gate:
                         break
                     continue
                 if r.get("human_check"):
+                    keep = True
                     return {"ok": False, "pages": pages, "skipped": skipped, "human_check": r["human_check"],
                             "session": sid, "solve_url": r.get("solve_url"),
                             "message": "Stopped at a human check. A person can solve it (solve_url), then crawl again."}
+                if r.get("outcome", "content_ok") != "content_ok":
+                    skipped.append({"url": u, "why": r["outcome"]})
+                    if r["outcome"] in ("blocked", "rate_limited"):
+                        break  # don't keep knocking
+                    continue
                 body = self.act(sid, "read", {"max_chars": max_chars})["text"]
                 title, _, content = body.partition("\n\n")
                 pages.append({"url": r.get("url") or u, "title": re.sub(r"\s*\(https?://\S+\)$", "", title),
@@ -328,10 +366,11 @@ class Gate:
                         queue.append(clean)
             return {"ok": True, "pages": pages, "skipped": skipped, "left": len(queue)}
         finally:
-            try:
-                self.bip.close(sid, save_profile=False)
-            except BipError:
-                pass
+            if not keep:
+                try:
+                    self.bip.close(sid, save_profile=False)
+                except BipError:
+                    pass
 
     def search(self, query: str, max_results: int = 8) -> dict:
         from ..skills import _clean, _ddgs
@@ -414,8 +453,10 @@ async def sessions(request: Request):
 @router.post("/bip/v1/sessions")
 async def create(request: Request):
     b = await _json(request)
+    idem = request.headers.get("idempotency-key", "")
     return await _run(request, lambda g: g.create(str(b.get("task") or ""), str(b.get("profile") or ""),
-                                                  b.get("headless", True), bool(b.get("devtools"))))
+                                                  b.get("headless", True), bool(b.get("devtools")),
+                                                  b.get("ttl_minutes") or 0, idem))
 
 
 @router.get("/bip/v1/sessions/{sid}")
@@ -494,8 +535,9 @@ async def links(sid: str, request: Request):
 @router.post("/bip/v1/extract")
 async def extract(request: Request):
     b = await _json(request)
+    fields = b.get("fields") if isinstance(b.get("fields"), dict) else None
     return await _run(request, lambda g: g.extract(str(b.get("url") or ""), str(b.get("format") or "markdown"),
-                                                   b.get("max_chars") or 20000))
+                                                   b.get("max_chars") or 20000, fields=fields))
 
 
 @router.post("/bip/v1/scrape")
@@ -590,7 +632,10 @@ TOOLS = {
     "browser_link": _p("A link for a person to watch the session (view) or use it themselves (control): to sign "
                        "in, solve a CAPTCHA or do what Argus won't do on its own.",
                        mode={"type": "string", "enum": ["view", "control"]}, session=S),
-    "web_extract": _p("Read one page as Markdown, without managing a session.", url={"type": "string", "required": True}),
+    "web_extract": _p("Read one page as Markdown, without managing a session. With fields, also pull structured "
+                      "data by CSS selector.", url={"type": "string", "required": True},
+                      fields={"type": "object", "description": 'e.g. {"price": ".price", "links": {"selector": "a", '
+                                                               '"attr": "href", "all": true}}'}),
     "web_crawl": _p("Read a site's pages (same site, follows robots.txt).", url={"type": "string", "required": True},
                     max_pages={"type": "integer", "description": "1-50, default 10"}),
     "web_search": _p("Search the web.", query={"type": "string", "required": True},
@@ -614,6 +659,8 @@ def call_tool(g: Gate, name: str, a: dict) -> list[dict]:
         sid = g.current(str(a.pop("session", "") or ""))
         r = g.act(sid, SIMPLE[name], a)
         out = r.get("text", "")
+        if r.get("outcome") and r["outcome"] != "content_ok":
+            out = f"Outcome: {r['outcome']}\n" + out
         if r.get("solve_url"):
             out += f"\n\nA person can solve it here (link valid {LINK_MINUTES} min): {r['solve_url']}"
         return text(f"[session {sid}]\n" + security.wrap_untrusted(out, f"browser session {sid}"))
@@ -630,10 +677,11 @@ def call_tool(g: Gate, name: str, a: dict) -> list[dict]:
             raise GateError("This key may not make links (the share scope is off).", 403)
         return text(make_link(sid, str(a.get("mode") or "view"), LINK_MINUTES, g.key["name"]))
     if name == "web_extract":
-        r = g.extract(str(a.get("url") or ""))
+        r = g.extract(str(a.get("url") or ""), fields=a.get("fields") if isinstance(a.get("fields"), dict) else None)
         if not r.get("ok"):
             return text(r)
-        return text(security.wrap_untrusted(f"{r['title']} ({r['url']})\n\n{r['content']}", r["url"]))
+        data = f"\n\ndata: {json.dumps(r['data'], ensure_ascii=False)}" if "data" in r else ""
+        return text(security.wrap_untrusted(f"{r['title']} ({r['url']})\n\n{r['content']}{data}", r["url"]))
     if name == "web_crawl":
         r = g.crawl(str(a.get("url") or ""), a.get("max_pages") or 10)
         body = "\n\n---\n\n".join(f"# {p['title']}\n{p['url']}\n\n{p['content']}" for p in r.get("pages", []))

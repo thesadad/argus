@@ -95,6 +95,8 @@ class Session:
         self.dt_proc = None
         self.dt_port = 0
         self.dt_browser = None
+        self.doc = None            # (status, url) of the last page the main tab loaded
+        self.expires = 0.0         # close by itself at this time (0: never)
 
     def info(self) -> dict:
         return {"id": self.id, "name": self.name, "owner": self.owner, "holder": self.holder,
@@ -104,6 +106,7 @@ class Session:
                 "created": self.created, "last_used": self.last_used, "steps": self.step,
                 "metrics": dict(self.m), "avg_load_ms": int(sum(self.load_ms) / len(self.load_ms)) if self.load_ms else None,
                 "waiting_for": self.waiting_for, "devtools": self.devtools,
+                "expires": int(self.expires) if self.expires else None,
                 "downloads": [os.path.basename(d) for d in self.downloads][-50:]}
 
 
@@ -127,6 +130,7 @@ class Engine:
         self.usage = self._load_usage()
         self.site_next: dict[str, float] = {}   # host -> earliest next page load (pacing)
         self.site_cool: dict[str, tuple[float, str]] = {}  # host -> (until, why) after a 429 / 503
+        self.site_stats: dict[str, collections.Counter] = {}  # host -> page outcomes (content_ok, blocked...)
         self._load_sessions()
 
     # ------------------------------------------------------------------ config
@@ -230,7 +234,7 @@ class Engine:
 
     def _save_meta(self, s: Session) -> None:
         meta = {k: getattr(s, k) for k in ("id", "owner", "name", "profile", "engine", "headless", "task", "created",
-                                           "status", "urls", "step", "devtools")}
+                                           "status", "urls", "step", "devtools", "expires")}
         meta["metrics"] = dict(s.m)
         p = self._sdir(s.id) / "session.json"
         p.write_text(json.dumps(meta))
@@ -249,6 +253,7 @@ class Engine:
             s = Session(m["id"], m["owner"], m["name"], m["profile"], m["engine"], m.get("headless", True), m.get("task", ""))
             s.created, s.urls, s.step = m.get("created", _now()), m.get("urls", []), m.get("step", 0)
             s.devtools = bool(m.get("devtools"))
+            s.expires = float(m.get("expires") or 0)
             s.m.update(m.get("metrics", {}))
             s.status = "suspended"  # the host restarted: everything resumes on demand
             self.sessions[s.id] = s
@@ -335,13 +340,16 @@ class Engine:
         return max(mine, key=lambda s: s.last_used) if mine else None
 
     async def create(self, owner: str, name: str = "", profile: str = "default", engine: str = "",
-                     headless: bool | None = None, task: str = "", devtools: bool = False) -> Session:
+                     headless: bool | None = None, task: str = "", devtools: bool = False,
+                     ttl_minutes: float = 0) -> Session:
         sid = secrets.token_hex(6)
         if headless is None:
             headless = bool(self.bcfg.get("headless", True))
         s = Session(sid, owner or "owner", name or f"{owner or 'owner'}-{sid[:4]}", _safe_name(profile) if profile else "",
                     (engine or self._settings().get("channel") or self.bcfg.get("engine") or "auto").lower(), headless, task)
         s.devtools = bool(devtools)
+        if ttl_minutes and float(ttl_minutes) > 0:
+            s.expires = _now() + min(float(ttl_minutes), 7 * 24 * 60) * 60
         self.sessions[sid] = s
         await self._make_live(s)
         self._record(s, {"action": "create", "agent": owner, "ok": True, "profile": s.profile, "engine": s.engine})
@@ -419,6 +427,13 @@ class Engine:
                 self._cool_down(r.url, r.status, r.headers.get("retry-after", ""))
             size = int(r.headers.get("content-length") or 0)
             s.m["bytes_in"] += size
+            self._meter(s.holder or s.owner, bytes_in=size)
+            if r.request.resource_type == "document":
+                try:
+                    if r.frame.parent_frame is None:
+                        s.doc = (r.status, r.url)
+                except Exception:
+                    pass
             s.net.append({"t": _now(), "method": r.request.method, "url": r.url[:300], "status": r.status,
                           "type": r.request.resource_type, "size": size,
                           "ms": int((_now() - t0) * 1000) if t0 else None})
@@ -602,6 +617,8 @@ class Engine:
                 await self._save_state(s)
             self._save_meta(s)
             out = {"ok": ok, "text": text, "session": s.id, "step": s.step, "url": entry["url_after"]}
+            if action in ("open", "back") or (nav and action in CHECK_AFTER):
+                out["outcome"] = self._outcome(s, ok, check, entry["url_after"])
             if check:
                 out["human_check"] = {"kind": check[0], "host": urllib.parse.urlsplit(entry["url_after"]).hostname or ""}
             return out
@@ -624,6 +641,7 @@ class Engine:
             if why:
                 return f"browser_open blocked: {why}"
             await self._pace(url)
+            s.doc = None
             if a.get("new_tab"):
                 pg = s.page = await s.ctx.new_page()
             await pg.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -637,6 +655,12 @@ class Engine:
                 cap = int(a.get("max_chars") or 12000)
                 return f"{await pg.title()} ({pg.url})\n\n" + (text if len(text) <= cap else text[:cap] + "\n…(cut)")
             return await self._read(s, int(a.get("max_chars") or 12000))
+        if action == "fields":  # structured data by CSS selector, no model needed
+            await self._settle(pg, 2000)
+            spec = a.get("fields")
+            if not isinstance(spec, dict) or not spec or len(spec) > 50:
+                raise BipError("fields: give {name: \"css selector\"} or {name: {selector, attr, all}} (up to 50).")
+            return json.dumps(await pg.evaluate(scripts.FIELDS, spec))
         if action == "links":
             await self._settle(pg, 2000)
             return json.dumps(await pg.evaluate(scripts.LINKS, int(a.get("max") or 300)))
@@ -730,6 +754,54 @@ class Engine:
         if action == "observe":
             return await self.observe(s, str(a.get("mode") or "accessibility"), int(a.get("max_chars") or 12000))
         raise BipError(f"Unknown browser action {action!r}")
+
+    # ------------------------------------------------------------------ outcomes: did the page load give real content?
+    def _outcome(self, s: Session, ok: bool, check: list, url: str) -> str:
+        """content_ok, challenge, blocked, rate_limited, not_found, server_error or error. Counted per site."""
+        status = s.doc[0] if s.doc else None
+        if s.doc and s.doc[1].startswith("http"):
+            url = s.doc[1]  # the address the site answered for, not Chrome's own error page
+        if check:
+            out = "challenge"
+        elif not ok and not status:
+            out = "error"
+        elif status in (429,) or (status == 503 and url and (urllib.parse.urlsplit(url).hostname or "") in self.site_cool):
+            out = "rate_limited"
+        elif status in (401, 403, 407, 451):
+            out = "blocked"
+        elif status in (404, 410):
+            out = "not_found"
+        elif status and status >= 500:
+            out = "server_error"
+        elif not ok:
+            out = "error"
+        else:
+            out = "content_ok"
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if host:
+            if host not in self.site_stats and len(self.site_stats) >= 500:  # keep the table small
+                self.site_stats.pop(next(iter(self.site_stats)))
+            self.site_stats.setdefault(host, collections.Counter())[out] += 1
+        self._meter(s.holder or s.owner, **{f"outcome_{out}": 1})
+        return out
+
+    def sites(self, limit: int = 50) -> list[dict]:
+        rows = []
+        for host, c in self.site_stats.items():
+            total = sum(c.values())
+            rows.append({"host": host, "loads": total, **dict(c),
+                         "ok_rate": round(c.get("content_ok", 0) / total, 3) if total else None,
+                         "cooling_down_s": max(0, int(self.site_cool.get(host, (0, ""))[0] - _now()))})
+        return sorted(rows, key=lambda r: -r["loads"])[:limit]
+
+    async def reap_expired(self) -> int:
+        """Close sessions whose time (ttl) is up."""
+        n = 0
+        for s in list(self.sessions.values()):
+            if s.expires and s.expires < _now() and s.status != "closed":
+                await self.close(s.id, save_profile=bool(s.profile))
+                n += 1
+        return n
 
     # ------------------------------------------------------------------ direct connection: pacing and backoff
     def _gap(self) -> float:
@@ -1201,7 +1273,7 @@ class Engine:
         return {"sessions_live": len(live), "max_sessions": self.max_sessions,
                 "sessions_total": sum(1 for s in self.sessions.values() if s.status != "closed"),
                 "browsers": {f"{k[0]}{'' if k[1] else ' (visible)'}": self.engine_used.get(k[0]) for k in self.browsers},
-                "host": dict(self.host_m), "today": self.usage.get(today, {}),
+                "host": dict(self.host_m), "today": self.usage.get(today, {}), "sites": self.sites(30),
                 "load_ms_avg": (lambda xs: int(sum(xs) / len(xs)) if xs else None)(
                     [x for s in self.sessions.values() for x in s.load_ms])}
 

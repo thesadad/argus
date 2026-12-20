@@ -15,7 +15,7 @@ H = {"X-Argus": "1", "Origin": ORIGIN}
 
 class FakeBIP:
     """Just enough of bip.client.BIP. One shared world, so a test can look at what the gateway did."""
-    world = {"sessions": {}, "acts": [], "next": 0, "check": None}
+    world = {"sessions": {}, "acts": [], "next": 0, "check": None, "outcome": "content_ok"}
 
     def __init__(self, agent="owner", autostart=False):
         self.agent = agent
@@ -28,12 +28,13 @@ class FakeBIP:
             raise BipError("No browser session " + sid)
         return dict(self.world["sessions"][sid])
 
-    def create(self, name="", profile="default", engine="", headless=None, task="", devtools=False):
+    def create(self, name="", profile="default", engine="", headless=None, task="", devtools=False, ttl_minutes=0):
         self.world["next"] += 1
         sid = f"{self.world['next']:012x}"
         self.world["sessions"][sid] = {"id": sid, "owner": self.agent, "status": "active", "url": "https://example.com/",
                                        "last_used": time.time(), "profile": profile, "devtools": devtools,
-                                       "downloads": [], "holder": self.agent, "lease_left": 600}
+                                       "downloads": [], "holder": self.agent, "lease_left": 600,
+                                       "ttl_minutes": ttl_minutes, "task": task}
         return dict(self.world["sessions"][sid])
 
     def act(self, sid, action, **args):
@@ -42,9 +43,13 @@ class FakeBIP:
             return {"ok": True, "text": "Example (https://example.com/)\n\n# Hello\n\nBody text."}
         if action == "links":
             return {"ok": True, "text": '[{"url": "https://example.com/a", "text": "A"}]'}
+        if action == "fields":
+            return {"ok": True, "text": '{"price": "9 EUR", "tags": ["a", "b"]}'}
         out = {"ok": True, "text": f"did {action}", "session": sid, "url": "https://example.com/"}
         if action == "open" and self.world["check"]:
             out["human_check"] = {"kind": self.world["check"], "host": "example.com"}
+        if action == "open":
+            out["outcome"] = "challenge" if self.world["check"] else self.world["outcome"]
         return out
 
     def close(self, sid, save_profile=True):
@@ -88,7 +93,7 @@ def api(isolated, monkeypatch):
     from argus.bip import gateway
     from argus.webapp import server
 
-    FakeBIP.world = {"sessions": {}, "acts": [], "next": 0, "check": None}
+    FakeBIP.world = {"sessions": {}, "acts": [], "next": 0, "check": None, "outcome": "content_ok"}
     monkeypatch.setattr(gateway, "BIP", FakeBIP)
     monkeypatch.setattr(server, "_bip", lambda autostart=False: FakeBIP("owner"))
     server.STATE["hosts"] = {"testserver"}
@@ -470,3 +475,110 @@ def test_owner_makes_share_links_from_the_live_view(api):
     r = api.post(f"/api/browser/{sid}/link", json={"mode": "control"}, headers=H)
     assert r.status_code == 200 and "/watch/" in r.json()["url"] and r.json()["mode"] == "control"
     assert api.post("/api/browser/nothex/link", json={}, headers=H).status_code == 404
+
+
+# ------------------------------------------------------------------ outcomes, ttl, idempotency, fields
+
+def test_extract_says_when_the_page_is_a_block_not_content(api):
+    FakeBIP.world["outcome"] = "blocked"
+    token, _ = new_key(api)
+    r = api.post("/bip/v1/extract", json={"url": "https://example.com"}, headers=auth(token)).json()
+    assert not r["ok"] and r["outcome"] == "blocked" and "content" not in r
+    assert all(s["status"] == "closed" for s in FakeBIP.world["sessions"].values())
+
+
+def test_crawl_stops_knocking_when_refused(api, monkeypatch):
+    from argus.bip import gateway
+
+    monkeypatch.setattr(gateway, "_robots", lambda url: None)
+    FakeBIP.world["outcome"] = "rate_limited"
+    token, _ = new_key(api)
+    r = api.post("/bip/v1/crawl", json={"url": "https://example.com/", "max_pages": 5}, headers=auth(token)).json()
+    assert r["pages"] == [] and r["skipped"][0]["why"] == "rate_limited"
+    assert sum(1 for a in FakeBIP.world["acts"] if a[2] == "open") == 1
+
+
+def test_crawl_keeps_the_session_at_a_human_check(api, monkeypatch):
+    from argus.bip import gateway
+
+    monkeypatch.setattr(gateway, "_robots", lambda url: None)
+    FakeBIP.world["check"] = "Cloudflare check"
+    token, _ = new_key(api)
+    r = api.post("/bip/v1/crawl", json={"url": "https://example.com/"}, headers=auth(token)).json()
+    assert not r["ok"] and r["session"]
+    assert FakeBIP.world["sessions"][r["session"]]["status"] != "closed"  # left open for the person to solve
+
+
+def test_extract_with_fields(api):
+    token, _ = new_key(api)
+    r = api.post("/bip/v1/extract", json={"url": "https://example.com", "fields": {"price": ".price"}},
+                 headers=auth(token)).json()
+    assert r["ok"] and r["outcome"] == "content_ok" and r["data"]["price"] == "9 EUR"
+    act = [a for a in FakeBIP.world["acts"] if a[2] == "fields"][0]
+    assert act[3]["fields"] == {"price": ".price"}
+
+
+def test_idempotency_key_returns_the_same_session(api):
+    token, _ = new_key(api, limits={"sessions": 5})
+    h = {**auth(token), "Idempotency-Key": "job-42"}
+    a = api.post("/bip/v1/sessions", json={"ttl_minutes": 15}, headers=h).json()
+    b = api.post("/bip/v1/sessions", json={"ttl_minutes": 15}, headers=h).json()
+    c = api.post("/bip/v1/sessions", json={}, headers=auth(token)).json()
+    assert a["id"] == b["id"] != c["id"]
+    assert FakeBIP.world["sessions"][a["id"]]["ttl_minutes"] == 15
+    other, _ = new_key(api, name="other")  # another key with the same Idempotency-Key gets its own
+    d = api.post("/bip/v1/sessions", json={}, headers={**auth(other), "Idempotency-Key": "job-42"}).json()
+    assert d["id"] != a["id"]
+
+
+def test_temporary_reads_get_a_time_limit(api):
+    token, _ = new_key(api)
+    api.post("/bip/v1/extract", json={"url": "https://example.com"}, headers=auth(token))
+    assert all(s["ttl_minutes"] == 30 for s in FakeBIP.world["sessions"].values())
+
+
+def test_engine_outcomes_and_site_table(isolated):
+    from argus import skills
+    from argus.bip.engine import Engine, Session
+
+    eng = Engine(isolated["data_dir"], isolated, skills.store())
+    s = Session("abcdef123456", "chat-1", "t", "default", "auto", True)
+    cases = [(200, [], True, "content_ok"), (403, [], True, "blocked"), (429, [], True, "rate_limited"),
+             (404, [], True, "not_found"), (502, [], True, "server_error"), (200, ["reCAPTCHA"], True, "challenge"),
+             (None, [], False, "error")]
+    for status, check, ok, want in cases:
+        s.doc = (status, "https://shop.example/") if status else None
+        assert eng._outcome(s, ok, check, "https://shop.example/p") == want
+    row = eng.sites()[0]
+    assert row["host"] == "shop.example" and row["loads"] == 7 and row["blocked"] == 1
+    assert row["ok_rate"] == round(1 / 7, 3)
+
+
+def test_engine_closes_sessions_when_time_is_up(isolated):
+    from argus import skills
+    from argus.bip.engine import Engine, Session
+
+    eng = Engine(isolated["data_dir"], isolated, skills.store())
+    old = Session("aaaaaaaaaaaa", "k", "t", "", "auto", True)
+    old.expires = time.time() - 1
+    fresh = Session("bbbbbbbbbbbb", "k", "t", "", "auto", True)
+    fresh.expires = time.time() + 600
+    eng.sessions = {old.id: old, fresh.id: fresh}
+    closed = []
+
+    async def close(sid, save_profile=True):
+        closed.append(sid)
+    eng.close = close
+    assert asyncio.run(eng.reap_expired()) == 1 and closed == [old.id]
+
+
+def test_chrome_error_page_still_counts_as_the_sites_answer(isolated):
+    """An empty 403 makes Chrome show its own error page (and goto fail): still 'blocked', under the real site."""
+    from argus import skills
+    from argus.bip.engine import Engine, Session
+
+    eng = Engine(isolated["data_dir"], isolated, skills.store())
+    s = Session("abcdef123456", "chat-1", "t", "default", "auto", True)
+    s.doc = (403, "https://api.example/x")
+    assert eng._outcome(s, False, [], "chrome-error://chromewebdata/") == "blocked"
+    assert [r["host"] for r in eng.sites()] == ["api.example"]

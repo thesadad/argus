@@ -119,9 +119,10 @@ class BIP:
         return self._req("GET", f"/sessions/{sid}")
 
     def create(self, name: str = "", profile: str = "default", engine: str = "", headless: bool | None = None,
-               task: str = "", devtools: bool = False) -> dict:
+               task: str = "", devtools: bool = False, ttl_minutes: float = 0) -> dict:
         return self._req("POST", "/sessions", {"owner": self.agent, "name": name, "profile": profile, "engine": engine,
-                                               "headless": headless, "task": task, "devtools": devtools})
+                                               "headless": headless, "task": task, "devtools": devtools,
+                                               "ttl_minutes": ttl_minutes})
 
     def devtools_url(self, sid: str) -> str:
         return self._req("GET", f"/sessions/{sid}/devtools")["ws"]

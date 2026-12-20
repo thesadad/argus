@@ -27,6 +27,18 @@ include breaking changes.
   site answers 429 or 503, for as long as its Retry-After asks. No proxies.
 - **DevTools sessions:** keys with the DevTools scope can drive a session of their own with Playwright or raw CDP.
 - **Keep a browser ready** (Settings > Browser) and a Docker setup for servers (`deploy/docker/`).
+- **Page outcomes:** every page load says whether it got the content, a human check, a refusal, "too many requests",
+  not found or a site error, even when Chrome shows its own error page. Extract and crawl return the outcome instead of
+  an error page's text; crawls stop at the first refusal. The Browser page has a per-site table.
+- **Structured data by CSS selector:** `fields` on `extract` and a `fields` action, no AI model needed.
+- **Sessions that end by themselves** (`ttl_minutes`) and **safe retries** (`Idempotency-Key` when opening a session).
+  Temporary sessions now close after 30 minutes even if a request dies. Page bytes are counted per key.
+
+### Fixed
+
+- A crawl that stopped at a human check returned the session for a person to solve, but had already closed it.
+- Installs that weren't editable (Docker, `pip install .`) were missing the browser host (`argus.bip`) and the
+  offline understanding engine (`argus.understand`).
 
 ## [0.5.0] - 2026-12-13
 

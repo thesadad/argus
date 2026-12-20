@@ -65,7 +65,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["argus", "argus.webapp"]
+packages = ["argus", "argus.bip", "argus.understand", "argus.webapp"]
 
 [tool.setuptools.package-data]
 "argus.webapp" = ["static/*", "static/vendor/*"]

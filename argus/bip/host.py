@@ -53,6 +53,10 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
     async def idle_watch():
         while True:
             await asyncio.sleep(30)
+            try:
+                await engine.reap_expired()
+            except Exception:
+                pass
             live = any(s.status in ("active", "paused", "taken_over") for s in engine.sessions.values())
             ready = engine._settings().get("prewarm")  # "keep a browser ready" also keeps the host up
             if not live and not ready and time.time() - state["last"] > idle_minutes * 60:
@@ -125,7 +129,7 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
             s = await engine.create(b.get("owner") or agent(request), name=str(b.get("name") or ""),
                                     profile=str(b.get("profile", "default") or ""), engine=str(b.get("engine") or ""),
                                     headless=b.get("headless"), task=str(b.get("task") or ""),
-                                    devtools=bool(b.get("devtools")))
+                                    devtools=bool(b.get("devtools")), ttl_minutes=float(b.get("ttl_minutes") or 0))
         except BipError as e:
             return err(e)
         return s.info()
