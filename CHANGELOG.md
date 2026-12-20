@@ -55,6 +55,8 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Fixed
+- **"Click the app's window" when the Mac was locked.** Typing and keys in a desktop app failed with advice that
+  couldn't help; Argus now says the Mac is locked and to unlock it.
 - **Local models answered with nothing when Argus had many tools.** All tool descriptions (~16k tokens) filled
   Ollama's 16k context window. Local models now get the ~20 tools that matter for the conversation, with short
   descriptions, and an empty answer is reported instead of ending silently. `ollama/` models now go through Ollama's

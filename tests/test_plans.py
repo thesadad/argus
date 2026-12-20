@@ -99,6 +99,12 @@ def test_benchmark_approver_stays_inside_its_folder(tmp_path):
     assert stats == {"approvals": 6, "refused": 3}
 
 
+def test_benchmark_checker_reads_failures_as_failures():
+    assert bench._passes("Both tests pass.") and bench._passes("All tests passed! 2 passed, 0 failed.")
+    for a in ("The tests do not pass because pytest is not installed", "1 failed, 1 passed", "They don't pass"):
+        assert not bench._passes(a)
+
+
 @pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.id)
 def test_benchmark_tasks_are_well_formed(task):
     assert "{d}" in task.prompt and callable(task.setup) and callable(task.check)

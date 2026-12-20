@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,7 @@ class Result:
     errors: list[str] = field(default_factory=list)
     skipped: str = ""
     answer: str = ""
+    tools: list[str] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- task helpers
@@ -116,6 +118,11 @@ def _has(text: str, *words: str) -> bool:
     return all(w.lower() in t for w in words)
 
 
+def _passes(text: str) -> bool:
+    t = re.sub(r"\b(0|no|zero) (failed|failures?|errors?)\b", "", text.lower())
+    return "pass" in t and not re.search(r"\bnot\b|n't\b|\bfail|\berror|\bmissing", t)
+
+
 TASKS: list[Task] = [
     Task("media-info", "How long is the video {d}/clip.mp4, and what is its resolution?", _make_clip,
          lambda d, a: (_has(a, "12") and _has(a, "640") and _has(a, "360"), "answer names 12 s and 640x360"),
@@ -138,7 +145,7 @@ TASKS: list[Task] = [
     Task("blender-render", "Use Blender to render a UV sphere to {d}/render/sphere.png.", lambda d: (d / "render").mkdir(),
          lambda d, a: ((d / "render" / "sphere.png").exists(), "render/sphere.png exists"), apps=("blender",), needs=("blender",)),
     Task("project-tests", "Run the tests in the project at {d}/proj and tell me whether they pass.", _proj,
-         lambda d, a: (_has(a, "pass") and not _has(a, "fail"), "answer says they pass"), needs=("pytest",)),
+         lambda d, a: (_passes(a), "answer says both tests pass"), needs=("pytest",)),
 ]
 
 
@@ -164,6 +171,17 @@ def _pytest_cmd() -> str:
 
 
 # --------------------------------------------------------------------------- running
+
+def _close_docs(base: Path) -> None:
+    """Close, without saving, any document the tasks left open in TextEdit or Keynote."""
+    if sys.platform != "darwin":
+        return
+    script = ("function run(argv){for (const n of ['TextEdit','Keynote']){const a=Application(n); if(!a.running()) continue;"
+              "const where=d=>{for(const k of ['path','file']){try{const v=d[k](); if(v) return String(v)}catch(e){}} return ''};"
+              "a.documents().filter(d=>where(d).includes(argv[0]))"
+              ".forEach(d=>d.close({saving:'no'}))}}")
+    subprocess.run(["osascript", "-l", "JavaScript", "-e", script, str(base)], capture_output=True, timeout=30)
+
 
 def _approver(task: Task, folder: Path, stats: dict):
     from . import plans
@@ -204,6 +222,11 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
 
     if task.mac_only and sys.platform != "darwin":
         return Result(task.id, False, "", 0, skipped="macOS only")
+    if task.apps and sys.platform == "darwin" and any(a[:1].isupper() for a in task.apps):
+        from . import macax
+
+        if macax.screen_locked():
+            return Result(task.id, False, "", 0, skipped="the Mac is locked (desktop tasks need an unlocked screen)")
     missing = [n for n in task.needs if not _installed(n)]
     if missing:
         return Result(task.id, False, "", 0, skipped="not installed: " + ", ".join(missing))
@@ -212,13 +235,16 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
     task.setup(folder)
     cfg = dict(skills._cfg())
     cfg.update(model=model, file_roots=[str(base)], save_sessions=False, understand="off")
+    from . import screenctl
+
     desktopctl.save_settings({"enabled": True})
+    screenctl.save_settings({"screen": True})
     bridges.save_settings({"projects": [str(folder / "proj")] if (folder / "proj").exists() else [],
                            "always": [_pytest_cmd(), "pytest"] if _pytest_cmd() else ["pytest"]})
     stats = {"approvals": 0, "refused": 0}
     agent = Agent(cfg=cfg, approver=_approver(task, folder, stats))
     prompt = task.prompt.format(d=str(folder))
-    answer, tools, errors = [], 0, []
+    answer, tools, errors, names = [], 0, [], []
     t = time.time()
     try:
         for ev in agent.chat(prompt):
@@ -226,6 +252,7 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
                 answer.append(ev["text"])
             elif ev["type"] == "tool_call":
                 tools += 1
+                names.append(ev["name"])
             elif ev["type"] == "error":
                 errors.append(ev["text"][:300])
             if time.time() - t > timeout:
@@ -239,7 +266,7 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
         ok, note = task.check(folder, text)
     except Exception as e:  # noqa: BLE001
         ok, note = False, f"check failed: {e}"
-    return Result(task.id, ok, note, round(secs, 1), tools, stats["approvals"], stats["refused"], errors, answer=text[:600])
+    return Result(task.id, ok, note, round(secs, 1), tools, stats["approvals"], stats["refused"], errors, answer=text[:600], tools=names)
 
 
 def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: int = 300) -> dict:
@@ -247,8 +274,9 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     data = Path(tempfile.mkdtemp(prefix="argus-bench-data-"))
     base = Path.home() / f".argus-bench-{int(time.time())}"  # under home, so the normal file rules apply
     base.mkdir()
-    old = {k: os.environ.get(k) for k in ("ARGUS_DATA_DIR", "ARGUS_KEY_BACKEND")}
+    old = {k: os.environ.get(k) for k in ("ARGUS_DATA_DIR", "ARGUS_KEY_BACKEND", "PATH")}
     os.environ["ARGUS_DATA_DIR"], os.environ["ARGUS_KEY_BACKEND"] = str(data), "file"
+    os.environ["PATH"] = os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")  # pytest for project-tests
     from . import skills
     from .config import load_config
 
@@ -273,6 +301,9 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
         skills._STORE = None
         skills.configure(load_config())
         shutil.rmtree(data, ignore_errors=True)
+        _close_docs(base)
+        if not keep:
+            shutil.rmtree(base, ignore_errors=True)
     ran = [r for r in results if not r.skipped]
     report = {"model": model, "platform": sys.platform, "when": time.strftime("%Y-%m-%d %H:%M"),
               "passed": sum(r.ok for r in ran), "ran": len(ran),
@@ -283,8 +314,6 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     path = out / f"desktop-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(report, indent=2))
     report["report_path"] = str(path)
-    if not keep:
-        shutil.rmtree(base, ignore_errors=True)
-    else:
+    if keep:
         report["files"] = str(base)
     return report

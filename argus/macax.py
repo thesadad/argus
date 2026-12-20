@@ -99,6 +99,30 @@ def _app_el(app: str):
     return ra, el
 
 
+def screen_locked() -> bool:
+    """True while the Mac is locked or the screen saver is up: then no app can come to the front."""
+    from AppKit import NSWorkspace
+
+    try:
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front is not None and str(front.bundleIdentifier() or "") in ("com.apple.loginwindow", "com.apple.ScreenSaver.Engine"):
+            return True
+        import Quartz
+
+        d = Quartz.CGSessionCopyCurrentDictionary() or {}
+        return bool(d.get("CGSSessionScreenIsLocked"))
+    except Exception:  # noqa: BLE001 - unknown means "not locked": the normal error still explains
+        return False
+
+
+def _not_front(app: str, what: str, extra: str = "") -> AXFail:
+    if screen_locked():
+        return AXFail(f"Your Mac is locked (or the screen saver is on), so Argus can't {what} in {app}. Unlock it, "
+                      "then ask again.")
+    return AXFail(f"macOS kept another app in front, so Argus couldn't {what} in {app}. Click {app}'s window once, "
+                  "then ask again" + extra + ".")
+
+
 def activate(app: str, wait: float = 1.5) -> bool:
     """Bring the app to the front (switching Space if its window is on another one). True once it's in front."""
     from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps
@@ -328,8 +352,7 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
         if not replace and _insert(el, text, at_end=bool(id_) and _get(el, "AXFocused") is not True):
             return "inserted"
     if not activate(app):
-        raise AXFail(f"macOS kept another app in front, so Argus couldn't type into {app}. Click {app}'s window "
-                     "once, then ask again.")
+        raise _not_front(app, "type")
     if el is not None and id_:
         if AS.AXUIElementSetAttributeValue(el, "AXFocused", True) != 0:
             click(app, id_)
@@ -349,8 +372,7 @@ def key(app: str, combo: str) -> None:
     from . import screenctl
 
     if not activate(app):
-        raise AXFail(f"macOS kept another app in front, so Argus couldn't press keys in {app}. Click {app}'s window "
-                     "once, then ask again (menus, clicks and typing into fields work without that).")
+        raise _not_front(app, "press keys", " (menus, clicks and typing into fields work without that)")
     screenctl.platform().key(combo)
     time.sleep(0.1)
 
