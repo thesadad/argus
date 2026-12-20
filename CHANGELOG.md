@@ -26,6 +26,24 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Fixed
+- **Desktop app control on macOS rebuilt on the Accessibility API** (`argus/macax.py`) instead of AppleScript, after
+  testing it on real apps:
+  - Reading a window takes ~0.05 s instead of ~2 s.
+  - Typing kept accents, emoji and line breaks only by accident: "ünïcødé ✓" came out as "ünacøda a" and new lines
+    were dropped. Text now goes in exactly, straight into the field, even while the app is in the background, and the
+    reply shows what the field now says.
+  - A window on another Space came back as "no open window"; Argus now brings the app forward, and an app with no
+    window says how to open one.
+  - Controls are acted on as they were read: if the window changed in between, Argus finds the same control again or
+    says to read again, instead of clicking whatever now sits at that position.
+  - Menus match loosely ("Open..." finds "Open…") and a missing item lists what the menu has, instead of
+    "Can't get object (-1728)".
+  - macOS 14+ won't let a background app pull another to the front; Argus now asks the app itself, and says plainly
+    when macOS still keeps another app in front.
+  - Key names like "Command+Z", "⌘", "arrowleft" and "pgdn" work; scrollbars and rulers no longer fill reads;
+    checkboxes read as on/off.
+  - For Keynote, Pages, Numbers and Office files, whose pages can't be read control by control, Argus is told to write
+    the file with its document tools and open it in the app.
 - **Speaker notes, and Word headers, footers, styles and comments, failed in the built app** (since 0.4.0): python-pptx
   and python-docx reach their templates through a folder that wasn't in the app. The build now keeps those folders.
 - Messages about turning on desktop control pointed at "Autopilot → Apps", which no longer exists. They now say

@@ -151,8 +151,15 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     return None
 
 
+_KEY_ALIASES = {"⌘": "cmd", "cmnd": "cmd", "meta": "cmd", "opt": "alt", "⌥": "alt", "ctl": "ctrl", "⌃": "ctrl",
+                "⇧": "shift", "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
+                "leftarrow": "left", "rightarrow": "right", "uparrow": "up", "downarrow": "down", "pgup": "pageup",
+                "pgdn": "pagedown", "page_up": "pageup", "page_down": "pagedown", "bksp": "backspace", "del": "delete",
+                "ret": "return", "spacebar": "space", "escape": "esc", "fwddelete": "forwarddelete"}
+
+
 def _combo(keys: str) -> str:
-    parts = [p.strip().lower() for p in re.split(r"[+\s]+", keys) if p.strip()]
+    parts = [_KEY_ALIASES.get(p.strip().lower(), p.strip().lower()) for p in re.split(r"[+\s]+", keys) if p.strip()]
     mods = sorted(p for p in parts if p in MODS or p in ("win", "super"))
     rest = [p for p in parts if p not in mods]
     norm = {"command": "cmd", "control": "ctrl", "option": "alt"}
@@ -324,6 +331,18 @@ class Backend:
         raise DesktopError(f"desktop app control isn't supported on {sys.platform} yet")
 
 
+def _macax():
+    """The direct Accessibility backend (argus/macax.py), or None where pyobjc isn't there (then AppleScript)."""
+    if os.environ.get("ARGUS_DESKTOP_JXA"):
+        return None
+    try:
+        from . import macax
+
+        return macax
+    except Exception:
+        return None
+
+
 class MacBackend(Backend):
     name = "macos"
 
@@ -339,7 +358,31 @@ class MacBackend(Backend):
                 pass
         if op == "open":
             _run(["open", "-a", args["app"]] + ([args["file"]] if args.get("file") else []))
+            ax = _macax()
+            if ax:
+                return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0)}
             return {"ok": True}
+        ax = _macax()
+        if ax and op in ("read", "click", "type", "key", "menu", "focus"):
+            try:
+                if op == "read":
+                    return ax.read(args["app"], args.get("window", 0), args.get("depth", 8), args.get("max", MAX_ELEMENTS))
+                if op == "click":
+                    return {"ok": True, "how": ax.click(args["app"], str(args["element"]))}
+                if op == "type":
+                    el = str(args.get("element") or "") or None
+                    how = ax.type_text(args["app"], args["text"], el, bool(args.get("replace")))
+                    return {"ok": True, "how": how, "value": ax.value_of(args["app"], el) if el else None}
+                if op == "key":
+                    ax.key(args["app"], args["keys"])
+                    return {"ok": True}
+                if op == "menu":
+                    ax.menu(args["app"], list(args["path"]))
+                    return {"ok": True}
+                ax.activate(args["app"])
+                return {"ok": True}
+            except ax.AXFail as e:
+                raise DesktopError(str(e))
         if op == "key":
             combo = _combo(args["keys"]).split("+")
             key = combo[-1]
@@ -479,7 +522,9 @@ def format_tree(t: dict) -> str:
         bits = [f"{'  ' * min(i.get('depth', 0), 6)}[{i['id']}] {role}"]
         if label:
             bits.append(f"\"{label}\"")
-        if i.get("value") not in ("", None) and str(i.get("value")) != label:
+        if role in ("checkbox", "radiobutton", "switch", "toggle") and str(i.get("value")) in ("0", "1"):
+            bits.append("(on)" if str(i.get("value")) == "1" else "(off)")
+        elif i.get("value") not in ("", None) and str(i.get("value")) != label:
             bits.append(f"= {str(i['value'])[:120]!r}")
         if i.get("subrole") in ("AXSecureTextField", "password"):
             bits.append("(password field: Argus never types here)")
@@ -517,8 +562,7 @@ def act(op: str, app: str, **args) -> str:
         el = _TREES.get(_key(app), {}).get("items", {}).get(str(args["element"]))
         if el and el.get("subrole") in ("AXSecureTextField", "password"):
             raise DesktopError("refused: that's a password field")
-    backend().call(op, app=app, **args)
-    return "ok"
+    return backend().call(op, app=app, **args) or {"ok": True}
 
 
 def screenshot(app: str) -> Path:
@@ -630,6 +674,10 @@ def desktop_apps() -> str:
 def desktop_read(app: str, window: int = 0) -> str:
     """Read a desktop app's window as a numbered list of its controls (buttons, fields, text, menus) with [ids].
 
+    Document apps draw their pages on a canvas that can't be read control by control (Keynote, Pages, Numbers, Word,
+    PowerPoint, Excel). To make or change such a document, write the file with the document tools (slides, Word,
+    spreadsheet) and open it with desktop_open(app, file=...); use the app's own controls only for small touches.
+
     Args:
         app: the app's name as desktop_apps shows it (e.g. "Notes", "Numbers", "Mail")
         window: which window (0 = front)
@@ -645,7 +693,10 @@ def desktop_click(app: str, element: str) -> str:
         app: the app's name
         element: the control's id, e.g. "0.3.1"
     """
-    return _safe(lambda: act("click", app, element=element) and f"Clicked [{element}] in {app}. Read the window again to see the result.")
+    def go():
+        how = act("click", app, element=element).get("how") or "clicked"
+        return f"{how.capitalize()} [{element}] in {app}. Read the window again to see the result."
+    return _safe(go)
 
 
 @skill
@@ -658,7 +709,14 @@ def desktop_type(app: str, text: str, element: str = "", replace: bool = False) 
         element: optional field id from desktop_read
         replace: replace the field's content instead of typing at the cursor
     """
-    return _safe(lambda: act("type", app, text=text, element=element, replace=bool(replace)) and f"Typed into {app}.")
+    def go():
+        r = act("type", app, text=text, element=element, replace=bool(replace))
+        v = r.get("value")
+        if isinstance(v, str):
+            shown = v if len(v) <= 300 else "…" + v[-300:]
+            return f"Typed into {app}. The field now reads:\n" + security.wrap_untrusted(shown, f"a field in {app}")
+        return f"Typed into {app}."
+    return _safe(go)
 
 
 @skill
@@ -697,8 +755,16 @@ def desktop_open(app: str, file: str = "") -> str:
         app: the app's name, e.g. "Notes", "Keynote", "Preview"
         file: optional path of a document to open in it, e.g. "~/Documents/Argus/deck.pptx"
     """
-    return _safe(lambda: act("open", app, **({"file": file} if file else {}))
-                 and (f"Opened {file} in {app}. Read the window to check it." if file else f"Opened {app}."))
+    def go():
+        r = act("open", app, **({"file": file} if file else {}))
+        what = f"Opened {file} in {app}" if file else f"Opened {app}"
+        if "window" not in r:
+            return what + "."
+        if r["window"]:
+            return f"{what}: its window \"{r['window']}\" is up. Read it with desktop_read."
+        return (f"{what}, but no window appeared yet (it may still be loading, or show its window on another Space). "
+                "Try desktop_read in a moment.")
+    return _safe(go)
 
 
 @skill

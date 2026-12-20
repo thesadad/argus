@@ -98,3 +98,58 @@ def test_build_keeps_folders_the_document_libraries_climb_out_of():
             if re.search(r"""["']\.\.["'],\s*["']templates["']""", src) and "abspath" not in src:
                 sub = ".".join(f.relative_to(base.parent).parent.parts)
                 assert f'"{sub}"' in spec, f"{sub} (from {f.name}) must be kept as a folder in packaging/argus.spec"
+
+
+def test_key_names_people_and_models_use():
+    assert desktopctl._combo("Command+Z") == "cmd+z"
+    assert desktopctl._combo("⌘ ⇧ arrowleft") == "cmd+shift+left"
+    assert desktopctl._combo("opt+pgdn") == "alt+pagedown"
+
+
+def test_toggles_read_as_on_and_off():
+    t = {"app": "Keynote", "title": "deck", "items": [
+        {"id": "0.1", "role": "AXCheckBox", "name": "Title", "value": "1", "depth": 1},
+        {"id": "0.2", "role": "AXCheckBox", "name": "Body", "value": "0", "depth": 1}]}
+    out = desktopctl.format_tree(t)
+    assert '"Title" (on)' in out and '"Body" (off)' in out
+
+
+def test_open_reports_the_window_and_typing_shows_the_field(desk, monkeypatch, tmp_path):  # noqa: F811
+    desktopctl.save_settings({"enabled": True})
+    orig = desk.call
+
+    def call(op, **a):
+        if op == "open":
+            desk.calls.append((op, a))
+            return {"ok": True, "window": "deck" if a.get("file") else ""}
+        if op == "type":
+            desk.calls.append((op, a))
+            return {"ok": True, "how": "inserted", "value": "Hello ✓"}
+        return orig(op, **a)
+    monkeypatch.setattr(desk, "call", call)
+    deck = tmp_path / "deck.key"
+    deck.write_bytes(b"PK")
+    assert 'window "deck" is up' in desktopctl.desktop_open("Keynote", str(deck))
+    assert "no window appeared yet" in desktopctl.desktop_open("Keynote")
+    desktopctl.read("Notes")
+    out = desktopctl.desktop_type("Notes", "Hello ✓", element="0.2")
+    assert "Hello ✓" in out and "untrusted" in out.lower()
+
+
+def test_mac_menus_match_loosely_and_list_what_exists(monkeypatch):
+    import sys
+
+    if sys.platform != "darwin":
+        return
+    from argus import macax
+
+    items = ["New", "Open…", "Save As…", "Export as PDF…"]
+    monkeypatch.setattr(macax, "_get", lambda el, attr: el if attr == "AXTitle" else None)
+    assert macax._pick(items, "Open...", "the File menu") == "Open…"
+    assert macax._pick(items, "save as", "the File menu") == "Save As…"
+    assert macax._pick(items, "Export", "the File menu") == "Export as PDF…"
+    try:
+        macax._pick(items, "Print", "the File menu")
+        raise AssertionError("should not find Print")
+    except macax.AXFail as e:
+        assert "Open…" in str(e) and "the File menu" in str(e)

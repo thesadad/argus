@@ -140,7 +140,8 @@ All modules live in `argus/`.
 | `overlay.py` | ~300 | What Argus draws over your screen (pointers, rings, arrows, captions, where it's clicking) with a long-poll for the drawing windows, `desktop_show`, "Show me" follow-along (a click on the pointer means the step is done), the bar's prompts and the hotkey setting |
 | `companion.py` | ~380 | The desktop app's bar and overlay windows: a click-through, capture-proof overlay and a floating bar (pywebview + AppKit on macOS, Win32 on Windows) and the global hotkey (Carbon on macOS, RegisterHotKey on Windows) |
 | `overlay_win.py` | ~180 | The overlay on Windows: a layered, click-through, capture-excluded window drawn with Pillow |
-| `desktopctl.py` | ~560 | Native desktop app control: macOS via System Events (JXA), Windows via UI Automation (PowerShell), basic Linux via xdotool; settings, always-blocked apps, allow/block lists, and `review()` for `security.decide` |
+| `macax.py` | ~330 | macOS app control on the Accessibility API (pyobjc): fast reads, elements kept between read and act, Unicode text inserted into fields in the background, loose menu matching, activation that works on macOS 14+ |
+| `desktopctl.py` | ~760 | Native desktop app control: macOS via `macax.py` (System Events/JXA as fallback), Windows via UI Automation (PowerShell), basic Linux via xdotool; settings, always-blocked apps, allow/block lists, and `review()` for `security.decide` |
 | `desktop.py` | ~150 | Entry point of the desktop app; the same executable also acts as the CLI, the MCP server and the sandbox's Python |
 
 ---
