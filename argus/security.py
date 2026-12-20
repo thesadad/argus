@@ -265,7 +265,7 @@ TOOL_RISK = {
     # and desktopctl.review() refuses blocked apps and makes consequential buttons ask even if you allowed the class
     "desktop_apps": "net", "desktop_read": "net", "desktop_screenshot": "net",
     "desktop_click": "desktop", "desktop_type": "desktop", "desktop_key": "desktop", "desktop_menu": "desktop",
-    "desktop_open": "desktop",
+    "desktop_open": "desktop", "desktop_look": "net", "desktop_do": "desktop", "desktop_click_at": "desktop",
 }
 # record = writes to shared team records (CRM, delegated tasks). Safe after taint because every read-back of
 #          those records is fenced as untrusted, and delegated work inherits the taint.

@@ -114,7 +114,9 @@ pydub==0.25.1
 Pygments==2.21.0
 PyJWT==2.15.1
 pyobjc-core==13.1; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices==13.1; sys_platform == "darwin"
 pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-CoreText==13.1; sys_platform == "darwin"
 pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
 pyobjc-framework-Security==13.1; sys_platform == "darwin"
 pyobjc-framework-UniformTypeIdentifiers==13.1; sys_platform == "darwin"

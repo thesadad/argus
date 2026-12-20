@@ -87,6 +87,10 @@ def save_settings(patch: dict) -> dict:
             items = v if isinstance(v, list) else re.split(r"[,\n]", str(v or ""))
             cur[k] = [str(x).strip()[:80] for x in items if str(x).strip()][:100]
     skills.store().put("desktop_settings", cur)
+    if "screen" in patch or "pointer_speed" in patch:
+        from . import screenctl
+
+        screenctl.save_settings(patch)
     return settings()
 
 
@@ -124,6 +128,10 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     why = blocked(app)
     if why:
         return "deny", why
+    if tool in ("desktop_do", "desktop_click_at"):
+        from . import screenctl
+
+        return screenctl.review(tool, args, tainted)
     if tool == "desktop_key" and _combo(str(args.get("keys") or "")) in DANGEROUS_COMBOS:
         return "ask", f"press {args.get('keys')} in {app} (it can close or delete things)"
     label = ""
@@ -499,7 +507,11 @@ def screenshot(app: str) -> Path:
 
 
 def status() -> dict:
-    return {**settings(), "platform": backend().name, "always_blocked": sorted(ALWAYS_BLOCKED)}
+    from . import screenctl
+
+    sc = screenctl.settings()
+    return {**settings(), "platform": backend().name, "always_blocked": sorted(ALWAYS_BLOCKED),
+            "screen": sc["screen"], "pointer_speed": sc["pointer_speed"]}
 
 
 # --------------------------------------------------------------------------- tools
@@ -599,3 +611,6 @@ def desktop_screenshot(app: str) -> str:
         app: the app's name
     """
     return _safe(lambda: f"Saved a screenshot of {app}: {screenshot(app)}")
+
+
+from . import screenctl  # noqa: E402,F401  (its tools: seeing the screen and using the pointer)

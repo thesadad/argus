@@ -1,0 +1,921 @@
+"""Seeing the screen and using the pointer: Argus operates any app, also ones whose controls it can't read.
+
+desktopctl.py reads an app's controls as text (fast, exact, never moves your mouse). Many apps draw their own
+interface (photo, video and sound editors, design tools, games, Electron apps with poor accessibility), so this module
+adds the other half: look at the app's window, then click, drag, scroll and type at positions in that picture.
+
+* **Text first.** `desktop_look` reads the controls; it adds a screenshot only when they aren't enough (or when asked).
+* **Several actions per AI call.** `desktop_do` runs a short list of steps ("click 412 230", "type Hello",
+  "key cmd+s") in one go, so a form takes one round trip instead of ten.
+* **You stay in charge.** Moving the mouse while Argus works hands control back to you at once; pressing Esc twice
+  stops everything. Both stop every later step until you send a new message.
+
+Safety, on top of desktopctl's rules (off by default, desktopctl.blocked apps, asks first):
+* **Off by default, separately** from app control: Autopilot → Apps → "Let Argus see the screen and use the pointer".
+* Before every click Argus checks what is under that spot: it must be the app you approved, never a desktopctl.blocked app
+  (a terminal, settings, a password manager…). A button that sends, buys, pays, deletes or publishes is never
+  clicked inside a batch: Argus stops and asks you for that one click.
+* It never types while macOS reports a password field (secure input), never types secrets, and treats everything it
+  sees on screen as untrusted, like a web page.
+* Screenshots stay in a private folder in Argus' data and only the last few are kept. A cloud AI model receives the
+  ones it looks at; with a local model nothing leaves the computer.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import desktopctl, security, skills
+from .desktopctl import DesktopError  # desktopctl imports this module at its very end
+from .skills import skill
+
+MAX_SIDE = 1280          # the long side of a screenshot the model sees (sharper costs more and isn't more accurate)
+MAX_STEPS = 25
+KEEP_SHOTS = 6
+SPEEDS = {"instant": 0.0, "fast": 0.12, "watch": 0.45}  # seconds a pointer move takes
+TAKEOVER_PX = 6          # the mouse moved this far from where Argus left it: you took over
+
+_SHOTS: dict[str, "Shot"] = {}       # app key -> the last picture the model saw of it
+_APPROVED: dict[str, set[str]] = {}  # hash of a desktop_do/desktop_click_at call -> labels you approved for it
+STATE = {"stop": "", "last": None, "active": 0.0, "esc": None}
+_LOCK = threading.Lock()
+
+
+class Stopped(DesktopError):
+    pass
+
+
+# --------------------------------------------------------------------------- settings
+
+def settings() -> dict:
+    s = desktopctl.settings()
+    saved = skills.store().get("desktop_settings", {}) or {}
+    speed = str(saved.get("pointer_speed") or "fast")
+    return {"screen": bool(saved.get("screen", False)), "pointer_speed": speed if speed in SPEEDS else "fast",
+            "enabled": s["enabled"]}
+
+
+def save_settings(patch: dict) -> dict:
+    cur = skills.store().get("desktop_settings", {}) or {}
+    if "screen" in patch:
+        cur["screen"] = bool(patch["screen"])
+    if patch.get("pointer_speed") in SPEEDS:
+        cur["pointer_speed"] = patch["pointer_speed"]
+    skills.store().put("desktop_settings", cur)
+    return settings()
+
+
+def _need_screen(app: str) -> None:
+    desktopctl._need(app)
+    if not settings()["screen"]:
+        raise DesktopError("seeing the screen and using the pointer is off. Turn it on in Autopilot → Apps.")
+
+
+# --------------------------------------------------------------------------- pictures and coordinates
+
+@dataclass
+class Shot:
+    app: str
+    x: float   # the captured area, in screen coordinates (points on macOS, pixels on Windows/Linux)
+    y: float
+    w: float
+    h: float
+    iw: int    # the picture the model sees, in pixels
+    ih: int
+    path: str = ""
+    at: float = 0.0
+
+    def to_screen(self, px: float, py: float) -> tuple[float, float]:
+        if not (0 <= px <= self.iw and 0 <= py <= self.ih):
+            raise DesktopError(f"({px:g}, {py:g}) is outside the {self.iw}×{self.ih} picture of {self.app}")
+        return self.x + px * self.w / self.iw, self.y + py * self.h / self.ih
+
+
+def _folder() -> Path:
+    d = Path(skills._cfg()["data_dir"]) / "screens"
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return d
+
+
+def _prune(folder: Path) -> None:
+    files = sorted(folder.glob("screen-*.jpg"), key=lambda p: p.stat().st_mtime)
+    for p in files[:-KEEP_SHOTS]:
+        p.unlink(missing_ok=True)
+
+
+def capture(app: str) -> Shot:
+    """A picture of the app's front window (the whole screen if it has none), scaled for the model."""
+    _need_screen(app)
+    plat = platform()
+    box = plat.window_bounds(app) or (0.0, 0.0, *plat.screen_size())
+    x, y, w, h = box
+    img = plat.grab(x, y, w, h)
+    scale = min(1.0, MAX_SIDE / max(img.width, img.height))
+    iw, ih = max(1, round(img.width * scale)), max(1, round(img.height * scale))
+    if scale < 1:
+        from PIL import Image
+
+        img = img.resize((iw, ih), Image.LANCZOS)
+    folder = _folder()
+    path = folder / f"screen-{desktopctl._key(app).replace(' ', '-')[:30]}-{int(time.time() * 1000)}.jpg"
+    img.convert("RGB").save(path, "JPEG", quality=72)
+    _prune(folder)
+    shot = Shot(app, x, y, w, h, iw, ih, str(path), time.time())
+    _SHOTS[desktopctl._key(app)] = shot
+    return shot
+
+
+def _shot(app: str) -> Shot:
+    s = _SHOTS.get(desktopctl._key(app))
+    if not s:
+        raise DesktopError(f"look at {app} first (desktop_look with screen=true): positions are in that picture")
+    return s
+
+
+# --------------------------------------------------------------------------- platforms
+
+class Platform:
+    name = "none"
+
+    def unsupported(self, what="this") -> DesktopError:
+        return DesktopError(f"{what} isn't supported on {sys.platform} yet")
+
+    def screen_size(self) -> tuple[float, float]: raise self.unsupported("seeing the screen")
+    def window_bounds(self, app: str): return None
+    def grab(self, x, y, w, h): raise self.unsupported("seeing the screen")
+    def cursor(self) -> tuple[float, float]: raise self.unsupported("using the pointer")
+    def move(self, x, y): raise self.unsupported("using the pointer")
+    def button(self, x, y, down: bool, which: str = "left", count: int = 1): raise self.unsupported("clicking")
+    def drag_to(self, x, y): self.move(x, y)
+    def scroll(self, x, y, dy: int, dx: int = 0): raise self.unsupported("scrolling")
+    def type_text(self, text: str): raise self.unsupported("typing")
+    def key(self, combo: str): raise self.unsupported("pressing keys")
+    def at(self, x, y) -> dict: return {"app": "", "role": "", "label": "", "secure": False}
+    def esc_down(self) -> bool: return False
+    def secure_input(self) -> bool: return False
+    def activate(self, app: str): desktopctl.backend().call("focus", app=app)
+
+
+MAC_CODES = {**{c: i for c, i in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])}, "b": 11, "q": 12, "w": 13,
+             "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24,
+             "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35,
+             "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+             "`": 50, **desktopctl.KEYS, "backspace": 51, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
+             "f11": 103, "f12": 111}
+
+
+class MacPlatform(Platform):
+    name = "macos"
+
+    def __init__(self):
+        import Quartz
+
+        self.Q = Quartz
+
+    def screen_size(self):
+        b = self.Q.CGDisplayBounds(self.Q.CGMainDisplayID())
+        return float(b.size.width), float(b.size.height)
+
+    def _windows(self):
+        Q = self.Q
+        return Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
+                                            Q.kCGNullWindowID) or []
+
+    def window_bounds(self, app):
+        for w in self._windows():
+            if desktopctl._key(str(w.get("kCGWindowOwnerName", ""))) == desktopctl._key(app) and w.get("kCGWindowLayer", 1) == 0:
+                b = w.get("kCGWindowBounds") or {}
+                if b.get("Width", 0) > 40 and b.get("Height", 0) > 40:
+                    return float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"])
+        return None
+
+    def grab(self, x, y, w, h):
+        from PIL import Image
+
+        fd, tmp = tempfile.mkstemp(suffix=".png", dir=_folder())
+        os.close(fd)
+        try:
+            p = subprocess.run(["screencapture", "-x", "-t", "png", f"-R{x:g},{y:g},{w:g},{h:g}", tmp],
+                               capture_output=True, text=True, timeout=20)
+            if p.returncode != 0 or os.path.getsize(tmp) < 1000:
+                raise DesktopError("macOS hasn't allowed Screen Recording for Argus yet: System Settings → Privacy & "
+                                   "Security → Screen Recording, then turn on the app Argus runs in")
+            with Image.open(tmp) as im:
+                return im.copy()
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def cursor(self):
+        p = self.Q.CGEventGetLocation(self.Q.CGEventCreate(None))
+        return float(p.x), float(p.y)
+
+    def _post(self, ev):
+        self.Q.CGEventPost(self.Q.kCGHIDEventTap, ev)
+
+    def move(self, x, y):
+        Q = self.Q
+        self._post(Q.CGEventCreateMouseEvent(None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft))
+
+    def button(self, x, y, down, which="left", count=1):
+        Q = self.Q
+        kinds = {"left": (Q.kCGEventLeftMouseDown, Q.kCGEventLeftMouseUp, Q.kCGMouseButtonLeft),
+                 "right": (Q.kCGEventRightMouseDown, Q.kCGEventRightMouseUp, Q.kCGMouseButtonRight)}
+        d, u, b = kinds.get(which, kinds["left"])
+        ev = Q.CGEventCreateMouseEvent(None, d if down else u, (x, y), b)
+        Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, count)
+        self._post(ev)
+
+    def drag_to(self, x, y):
+        Q = self.Q
+        self._post(Q.CGEventCreateMouseEvent(None, Q.kCGEventLeftMouseDragged, (x, y), Q.kCGMouseButtonLeft))
+
+    def scroll(self, x, y, dy, dx=0):
+        Q = self.Q
+        self.move(x, y)
+        self._post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, int(dy), int(dx)))
+
+    def type_text(self, text):
+        Q = self.Q
+        for line_no, line in enumerate(text.split("\n")):
+            if line_no:
+                self.key("return")
+            for i in range(0, len(line), 16):
+                chunk = line[i:i + 16]
+                for down in (True, False):
+                    ev = Q.CGEventCreateKeyboardEvent(None, 0, down)
+                    Q.CGEventKeyboardSetUnicodeString(ev, len(chunk), chunk)
+                    self._post(ev)
+                time.sleep(0.008)
+
+    def key(self, combo):
+        Q = self.Q
+        parts = desktopctl._combo(combo).split("+")
+        code = MAC_CODES.get(parts[-1])
+        if code is None:
+            raise DesktopError(f"unknown key {parts[-1]}")
+        flags = 0
+        for m in parts[:-1]:
+            flags |= {"cmd": Q.kCGEventFlagMaskCommand, "ctrl": Q.kCGEventFlagMaskControl,
+                      "alt": Q.kCGEventFlagMaskAlternate, "shift": Q.kCGEventFlagMaskShift}.get(m, 0)
+        for down in (True, False):
+            ev = Q.CGEventCreateKeyboardEvent(None, code, down)
+            Q.CGEventSetFlags(ev, flags)
+            self._post(ev)
+
+    def at(self, x, y):
+        out = {"app": "", "role": "", "label": "", "secure": False}
+        for w in self._windows():  # front to back
+            b = w.get("kCGWindowBounds") or {}
+            if w.get("kCGWindowAlpha", 1) and b.get("X", 0) <= x < b.get("X", 0) + b.get("Width", 0) \
+                    and b.get("Y", 0) <= y < b.get("Y", 0) + b.get("Height", 0) and w.get("kCGWindowLayer", 0) < 1000:
+                out["app"] = str(w.get("kCGWindowOwnerName", ""))
+                break
+        try:
+            import ApplicationServices as AX
+
+            err, el = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateSystemWide(), x, y, None)
+            texts = []
+            for _ in range(3):  # the element and up to two parents: a label inside a button names the button
+                if err or el is None:
+                    break
+                get = lambda a: (AX.AXUIElementCopyAttributeValue(el, a, None) or (1, None))  # noqa: E731
+                role = str(get("AXRole")[1] or "")
+                sub = str(get("AXSubrole")[1] or "")
+                if not out["role"]:
+                    out["role"] = role
+                out["secure"] = out["secure"] or "SecureTextField" in role + sub
+                texts += [str(get(a)[1] or "") for a in ("AXTitle", "AXDescription", "AXHelp")]
+                if role not in ("AXStaticText", "AXImage", "AXGroup", "AXUnknown"):
+                    break
+                err, el = get("AXParent")
+            out["label"] = " ".join(t for t in texts if t)[:120]
+        except Exception:
+            pass
+        return out
+
+    def esc_down(self):
+        Q = self.Q
+        return bool(Q.CGEventSourceKeyState(Q.kCGEventSourceStateHIDSystemState, 53))
+
+    def secure_input(self):
+        try:
+            carbon = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon")
+            return bool(carbon.IsSecureEventInputEnabled())
+        except OSError:
+            return False
+
+    def activate(self, app):
+        try:
+            from AppKit import NSApplicationActivateIgnoringOtherApps, NSWorkspace
+
+            for a in NSWorkspace.sharedWorkspace().runningApplications():
+                if desktopctl._key(str(a.localizedName() or "")) == desktopctl._key(app):
+                    a.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+                    return
+        except Exception:
+            pass
+        super().activate(app)
+
+
+WIN_VK = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, "return": 0x0D, "enter": 0x0D,
+          "tab": 0x09, "space": 0x20, "escape": 0x1B, "esc": 0x1B, "delete": 0x08, "backspace": 0x08,
+          "forwarddelete": 0x2E, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23,
+          "pageup": 0x21, "pagedown": 0x22, **{f"f{i}": 0x6F + i for i in range(1, 13)}}
+WIN_MOD = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, "cmd": 0x11}
+
+
+class WinPlatform(Platform):
+    name = "windows"
+
+    def __init__(self):
+        self.u = ctypes.windll.user32
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels, so pictures and clicks line up
+        except Exception:
+            self.u.SetProcessDPIAware()
+
+    def screen_size(self):
+        return float(self.u.GetSystemMetrics(0)), float(self.u.GetSystemMetrics(1))
+
+    def window_bounds(self, app):
+        try:
+            out = desktopctl._run(["powershell", "-NoProfile", "-Command",
+                                   "Add-Type -AssemblyName UIAutomationClient;"
+                                   "$p = Get-Process -Name $env:ARGUS_APP | ? { $_.MainWindowHandle -ne 0 } | select -First 1;"
+                                   "$r = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle).Current.BoundingRectangle;"
+                                   "\"$($r.X) $($r.Y) $($r.Width) $($r.Height)\""], env={"ARGUS_APP": app}, timeout=15)
+            x, y, w, h = (float(v) for v in out.split())
+            return (x, y, w, h) if w > 40 and h > 40 else None
+        except (DesktopError, ValueError):
+            return None
+
+    def grab(self, x, y, w, h):
+        from PIL import ImageGrab
+
+        return ImageGrab.grab(bbox=(int(x), int(y), int(x + w), int(y + h)), all_screens=True)
+
+    def cursor(self):
+        class P(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        p = P()
+        self.u.GetCursorPos(ctypes.byref(p))
+        return float(p.x), float(p.y)
+
+    def move(self, x, y):
+        self.u.SetCursorPos(int(x), int(y))
+
+    def button(self, x, y, down, which="left", count=1):
+        self.move(x, y)
+        flag = {("left", True): 0x2, ("left", False): 0x4, ("right", True): 0x8, ("right", False): 0x10}[(which if which in ("left", "right") else "left", down)]
+        self.u.mouse_event(flag, 0, 0, 0, 0)
+
+    def scroll(self, x, y, dy, dx=0):
+        self.move(x, y)
+        if dy:
+            self.u.mouse_event(0x800, 0, 0, int(-dy * 120), 0)
+        if dx:
+            self.u.mouse_event(0x1000, 0, 0, int(dx * 120), 0)
+
+    def type_text(self, text):
+        class KI(ctypes.Structure):
+            _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                        ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class U(ctypes.Union):
+            _fields_ = [("ki", KI), ("pad", ctypes.c_byte * 32)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong), ("u", U)]
+
+        for line_no, line in enumerate(text.replace("\r\n", "\n").split("\n")):
+            if line_no:
+                self.key("return")
+            units = line.encode("utf-16-le")
+            for i in range(0, len(units), 2):  # UTF-16 units: emoji and other scripts too
+                code = int.from_bytes(units[i:i + 2], "little")
+                for up in (0, 2):
+                    inp = INPUT(type=1, u=U(ki=KI(0, code, 0x4 | up, 0, 0)))
+                    self.u.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+                time.sleep(0.003)
+
+    def key(self, combo):
+        parts = desktopctl._combo(combo).split("+")
+        vk = WIN_VK.get(parts[-1])
+        if vk is None:
+            raise DesktopError(f"unknown key {parts[-1]}")
+        mods = [WIN_MOD[m] for m in parts[:-1] if m in WIN_MOD]
+        for m in mods:
+            self.u.keybd_event(m, 0, 0, 0)
+        self.u.keybd_event(vk, 0, 0, 0)
+        self.u.keybd_event(vk, 0, 2, 0)
+        for m in reversed(mods):
+            self.u.keybd_event(m, 0, 2, 0)
+
+    def at(self, x, y):
+        out = {"app": "", "role": "", "label": "", "secure": False}
+
+        class P(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        try:
+            hwnd = self.u.GetAncestor(self.u.WindowFromPoint(P(int(x), int(y))), 2)
+            pid = ctypes.c_ulong()
+            self.u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x1000, False, pid.value)
+            buf, n = ctypes.create_unicode_buffer(512), ctypes.c_ulong(512)
+            if h and k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                out["app"] = Path(buf.value).stem
+            k.CloseHandle(h)
+        except Exception:
+            pass
+        try:
+            raw = desktopctl._run(["powershell", "-NoProfile", "-Command",
+                                   "Add-Type -AssemblyName UIAutomationClient, WindowsBase;"
+                                   "$e = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point $env:X, $env:Y)).Current;"
+                                   "@{ role = $e.ControlType.ProgrammaticName; label = \"$($e.Name) $($e.HelpText)\"; secure = $e.IsPassword } | ConvertTo-Json -Compress"],
+                                  env={"X": str(int(x)), "Y": str(int(y))}, timeout=10)
+            d = json.loads(raw or "{}")
+            out.update(role=str(d.get("role") or ""), label=str(d.get("label") or "").strip()[:120], secure=bool(d.get("secure")))
+        except (DesktopError, ValueError):
+            pass
+        return out
+
+    def esc_down(self):
+        return bool(self.u.GetAsyncKeyState(0x1B) & 0x8000)
+
+    def secure_input(self):
+        try:
+            raw = desktopctl._run(["powershell", "-NoProfile", "-Command",
+                                   "Add-Type -AssemblyName UIAutomationClient;"
+                                   "[System.Windows.Automation.AutomationElement]::FocusedElement.Current.IsPassword"], timeout=10)
+            return raw.strip().lower() == "true"
+        except DesktopError:
+            return False
+
+
+class LinuxPlatform(Platform):
+    name = "linux"
+
+    def _x(self, *args) -> str:
+        if os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+            raise DesktopError("using the pointer needs an X11 session (Wayland doesn't let apps control the mouse)")
+        if not shutil.which("xdotool"):
+            raise DesktopError("install xdotool to let Argus use the pointer on Linux")
+        return desktopctl._run(["xdotool", *[str(a) for a in args]], timeout=15)
+
+    def screen_size(self):
+        w, h = self._x("getdisplaygeometry").split()
+        return float(w), float(h)
+
+    def window_bounds(self, app):
+        try:
+            wid = self._x("search", "--onlyvisible", "--class", app).split()[0]
+            g = dict(line.split("=", 1) for line in self._x("getwindowgeometry", "--shell", wid).split())
+            return float(g["X"]), float(g["Y"]), float(g["WIDTH"]), float(g["HEIGHT"])
+        except (DesktopError, IndexError, KeyError, ValueError):
+            return None
+
+    def grab(self, x, y, w, h):
+        from PIL import ImageGrab
+
+        try:
+            return ImageGrab.grab(bbox=(int(x), int(y), int(x + w), int(y + h)))
+        except OSError as e:
+            raise DesktopError(f"couldn't take a screenshot: {e}") from None
+
+    def cursor(self):
+        g = dict(line.split("=", 1) for line in self._x("getmouselocation", "--shell").split())
+        return float(g["X"]), float(g["Y"])
+
+    def move(self, x, y):
+        self._x("mousemove", int(x), int(y))
+
+    def button(self, x, y, down, which="left", count=1):
+        self.move(x, y)
+        self._x("mousedown" if down else "mouseup", 3 if which == "right" else 1)
+
+    def scroll(self, x, y, dy, dx=0):
+        self.move(x, y)
+        if dy:
+            self._x("click", "--repeat", abs(int(dy)), 5 if dy > 0 else 4)
+
+    def type_text(self, text):
+        self._x("type", "--delay", "8", "--", text)
+
+    def key(self, combo):
+        self._x("key", desktopctl._combo(combo).replace("cmd", "super").replace("return", "Return").replace("esc", "Escape"))
+
+    def at(self, x, y):
+        out = {"app": "", "role": "", "label": "", "secure": False}
+        try:
+            self.move(x, y)
+            g = dict(line.split("=", 1) for line in self._x("getmouselocation", "--shell").split())
+            pid = self._x("getwindowpid", g["WINDOW"]).strip()
+            out["app"] = Path(f"/proc/{pid}/comm").read_text().strip()
+        except (DesktopError, KeyError, OSError):
+            pass
+        return out
+
+
+_PLATFORM: Platform | None = None
+
+
+def platform() -> Platform:
+    global _PLATFORM
+    if _PLATFORM is None:
+        try:
+            _PLATFORM = MacPlatform() if sys.platform == "darwin" else WinPlatform() if sys.platform.startswith("win") \
+                else LinuxPlatform() if sys.platform.startswith("linux") else Platform()
+        except Exception:
+            _PLATFORM = Platform()
+    return _PLATFORM
+
+
+# --------------------------------------------------------------------------- you stay in charge
+
+def reset() -> None:
+    """A new message from you: Argus may act again."""
+    with _LOCK:
+        STATE["stop"], STATE["last"] = "", None
+
+
+def stop(why: str) -> None:
+    with _LOCK:
+        STATE["stop"] = why
+
+
+def _watch_esc() -> None:
+    """Esc twice within a second stops everything. Runs while Argus has used the pointer in the last minute."""
+    plat, prev, presses = platform(), False, []
+    while time.time() - STATE["active"] < 60 and not STATE["stop"]:
+        down = plat.esc_down()
+        if down and not prev and not STATE.get("own_keys"):
+            presses = [t for t in presses if time.time() - t < 1.0] + [time.time()]
+            if len(presses) >= 2:
+                stop("you pressed Esc twice")
+                break
+        prev = down
+        time.sleep(0.04)
+    STATE["esc"] = None
+
+
+def _awake() -> None:
+    STATE["active"] = time.time()
+    if STATE["esc"] is None or not STATE["esc"].is_alive():
+        STATE["esc"] = threading.Thread(target=_watch_esc, daemon=True, name="argus-esc")
+        STATE["esc"].start()
+
+
+def check() -> None:
+    """Between steps: did you press Esc twice, or move the mouse away from where Argus left it?"""
+    if STATE["stop"]:
+        raise Stopped(f"Stopped: {STATE['stop']}. Argus won't touch the screen again until you send a message.")
+    last = STATE["last"]
+    if last:
+        try:
+            x, y = platform().cursor()
+        except DesktopError:
+            return
+        if abs(x - last[0]) > TAKEOVER_PX or abs(y - last[1]) > TAKEOVER_PX:
+            stop("you moved the mouse, so control went back to you")
+            raise Stopped("Stopped: you moved the mouse, so control went back to you. Argus won't touch the screen "
+                          "again until you send a message.")
+
+
+def _glide(x: float, y: float) -> None:
+    plat, secs = platform(), SPEEDS[settings()["pointer_speed"]]
+    if secs:
+        try:
+            sx, sy = plat.cursor()
+        except DesktopError:
+            sx, sy = x, y
+        n = max(2, int(secs / 0.016))
+        for i in range(1, n):
+            t = i / n
+            t = t * t * (3 - 2 * t)  # ease in and out, so your eye can follow
+            plat.move(sx + (x - sx) * t, sy + (y - sy) * t)
+            time.sleep(secs / n)
+            STATE["last"] = (sx + (x - sx) * t, sy + (y - sy) * t)
+            check()
+    plat.move(x, y)
+    STATE["last"] = (x, y)
+
+
+# --------------------------------------------------------------------------- steps
+
+STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press)\b\s*(.*)$", re.I | re.S)
+
+
+def parse(steps: str | list) -> list[dict]:
+    """Steps as lines ("click 412 230", "type Hello", "key cmd+s", "click [0.3.1]", "type [0.2] Hello",
+    "drag 10 20 300 20", "scroll 400 300 5", "wait 1") or as a JSON list of {"do": ..., ...}."""
+    if isinstance(steps, str) and steps.strip().startswith("["):
+        try:
+            steps = json.loads(steps)
+        except json.JSONDecodeError:
+            pass
+    lines = steps if isinstance(steps, list) else [s for s in str(steps or "").split("\n") if s.strip()]
+    out = []
+    for raw in lines:
+        if isinstance(raw, dict):
+            raw = " ".join([str(raw.get("do") or raw.get("action") or "")] + [str(raw[k]) for k in ("element", "x", "y", "x2", "y2", "amount", "keys", "text", "seconds") if k in raw])
+        m = STEP.match(str(raw))
+        if not m:
+            raise DesktopError(f"I don't understand the step {str(raw)[:60]!r}")
+        op, rest = m.group(1).lower(), m.group(2)
+        el = re.match(r"\[([\d.]+)\]\s*(.*)$", rest, re.S)
+        nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", rest)]
+        if op in ("click", "double", "right", "move") and el and op != "move":
+            out.append({"op": op, "element": el.group(1)})
+        elif op in ("click", "double", "right", "move"):
+            if len(nums) < 2:
+                raise DesktopError(f"{op} needs x and y: {raw!r}")
+            out.append({"op": op, "x": nums[0], "y": nums[1]})
+        elif op == "drag":
+            if len(nums) < 4:
+                raise DesktopError(f"drag needs x1 y1 x2 y2: {raw!r}")
+            out.append({"op": "drag", "x": nums[0], "y": nums[1], "x2": nums[2], "y2": nums[3]})
+        elif op == "scroll":
+            if len(nums) < 3:
+                raise DesktopError(f"scroll needs x y and an amount (+ down, - up): {raw!r}")
+            out.append({"op": "scroll", "x": nums[0], "y": nums[1], "amount": int(nums[2])})
+        elif op == "type":
+            text = el.group(2) if el else rest
+            text = text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'" else text
+            out.append({"op": "type", "text": text.replace("\\n", "\n"), **({"element": el.group(1)} if el else {})})
+        elif op in ("key", "press"):
+            out.append({"op": "key", "keys": rest.strip()})
+        elif op == "wait":
+            out.append({"op": "wait", "seconds": max(0.0, min(nums[0] if nums else 0.5, 5.0))})
+    if not out:
+        raise DesktopError("no steps given")
+    if len(out) > MAX_STEPS:
+        raise DesktopError(f"at most {MAX_STEPS} steps at a time; look again in between")
+    return out
+
+
+def _call_id(app: str, steps) -> str:
+    return hashlib.sha256(json.dumps([desktopctl._key(app), steps], sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+def _target(app: str, step: dict) -> tuple[float, float, dict]:
+    """Where a pointer step lands on screen, and what is there."""
+    x, y = _shot(app).to_screen(step["x"], step["y"])
+    return x, y, platform().at(x, y)
+
+
+def _guard_spot(app: str, x: float, y: float, what: dict) -> None:
+    other = what.get("app") or ""
+    if other:
+        why = desktopctl.blocked(other)
+        if why:
+            raise DesktopError(f"refused: that spot is on {other}. {why}")
+        if desktopctl._key(other) != desktopctl._key(app):
+            raise DesktopError(f"that spot is on {other}, not {app} (something moved or is in front): look again")
+
+
+def preview(app: str, steps: list[dict]) -> list[str]:
+    """What the steps would do, in words, with the label of what each click lands on (for the approval card)."""
+    out = []
+    for s in steps:
+        if s["op"] in ("click", "double", "right") and "x" in s:
+            try:
+                x, y, what = _target(app, s)
+                label = (what.get("label") or what.get("role", "").replace("AX", "").lower() or "a spot").strip()
+            except DesktopError:
+                label = "a spot"
+            out.append(f"{s['op']} \"{label[:40]}\"")
+        elif s["op"] in ("click", "double", "right"):
+            el = desktopctl._TREES.get(desktopctl._key(app), {}).get("items", {}).get(s["element"]) or {}
+            out.append(f"{s['op']} \"{(el.get('name') or el.get('description') or s['element'])[:40]}\"")
+        elif s["op"] == "type":
+            out.append(f"type \"{s['text'][:30]}{'…' if len(s['text']) > 30 else ''}\"")
+        elif s["op"] == "key":
+            out.append(f"press {s['keys']}")
+        elif s["op"] in ("drag", "scroll"):
+            out.append(s["op"])
+    return out
+
+
+def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
+    """desktopctl.review hands pointer tools here: ("deny"|"ask", why) or None."""
+    app = str(args.get("app") or "")
+    if tool == "desktop_look":
+        return None
+    if not settings()["screen"]:
+        return "deny", "seeing the screen and using the pointer is off (turn it on in Autopilot → Apps)"
+    try:
+        if tool == "desktop_click_at":
+            steps = [{"op": {1: "click", 2: "double"}.get(int(args.get("count") or 1), "click")
+                      if args.get("button", "left") != "right" else "right", "x": float(args["x"]), "y": float(args["y"])}]
+        else:
+            steps = parse(args.get("steps") or "")
+    except (DesktopError, KeyError, TypeError, ValueError) as e:
+        return "deny", f"can't run those steps: {e}"
+    risky = []
+    for s in steps:
+        if s["op"] in ("click", "double", "right") and "x" in s:
+            try:
+                x, y, what = _target(app, s)
+                _guard_spot(app, x, y, what)
+            except DesktopError as e:
+                return "deny", str(e)
+            if desktopctl.CONSEQUENTIAL.search(what.get("label") or ""):
+                risky.append(what["label"].strip()[:60])
+        elif s["op"] in ("click", "double", "right"):
+            el = desktopctl._TREES.get(desktopctl._key(app), {}).get("items", {}).get(s["element"]) or {}
+            label = " ".join(str(el.get(k) or "") for k in ("name", "description"))
+            if desktopctl.CONSEQUENTIAL.search(label):
+                risky.append(label.strip()[:60])
+        elif s["op"] == "key" and desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS:
+            risky.append(f"press {s['keys']}")
+    words = "; ".join(preview(app, steps))[:300]
+    if risky:
+        _APPROVED[_call_id(app, steps)] = set(risky)  # only used if you say yes
+        return "ask", f"{words} in {app} (includes \"{risky[0]}\")"
+    if tainted and any(s["op"] == "type" for s in steps):
+        return "ask", f"{words} in {app}, after reading outside content"
+    return None
+
+
+def run(app: str, steps: list[dict]) -> list[str]:
+    """Do the steps, checking before each one that you haven't taken over and that the spot is still right."""
+    _need_screen(app) if any("x" in s for s in steps) else desktopctl._need(app)
+    approved = _APPROVED.pop(_call_id(app, steps), set())
+    plat, done = platform(), []
+    _awake()
+    check()
+    plat.activate(app)
+    time.sleep(0.15)
+    for n, s in enumerate(steps, 1):
+        check()
+        op = s["op"]
+        try:
+            if op in ("click", "double", "right") and "element" in s:
+                desktopctl.act("click", app, element=s["element"])
+            elif op in ("click", "double", "right", "move"):
+                x, y, what = _target(app, s)
+                _guard_spot(app, x, y, what)
+                label = (what.get("label") or "").strip()
+                if op != "move" and desktopctl.CONSEQUENTIAL.search(label) and label[:60] not in approved:
+                    raise DesktopError(f"stopped before pressing \"{label[:60]}\": that one needs your OK. Use "
+                                       f"desktop_click_at for it on its own")
+                _glide(x, y)
+                check()
+                if op != "move":
+                    which, count = ("right", 1) if op == "right" else ("left", 2 if op == "double" else 1)
+                    for c in range(1, count + 1):
+                        plat.button(x, y, True, which, c)
+                        plat.button(x, y, False, which, c)
+                        time.sleep(0.03)
+                STATE["last"] = (x, y)
+            elif op == "drag":
+                x, y, what = _target(app, s)
+                _guard_spot(app, x, y, what)
+                x2, y2 = _shot(app).to_screen(s["x2"], s["y2"])
+                _glide(x, y)
+                plat.button(x, y, True)
+                steps_n = 12
+                for i in range(1, steps_n + 1):
+                    plat.drag_to(x + (x2 - x) * i / steps_n, y + (y2 - y) * i / steps_n)
+                    time.sleep(0.015)
+                plat.button(x2, y2, False)
+                STATE["last"] = (x2, y2)
+            elif op == "scroll":
+                x, y, what = _target(app, s)
+                _guard_spot(app, x, y, what)
+                _glide(x, y)
+                plat.scroll(x, y, s["amount"])
+            elif op == "type":
+                text = s["text"]
+                if security.find_secret(text):
+                    raise DesktopError("refused: the text contains a secret")
+                if "element" in s:
+                    desktopctl.act("type", app, text=text, element=s["element"])
+                else:
+                    if plat.secure_input():
+                        raise DesktopError("refused: a password field has the keyboard (Argus never types there)")
+                    STATE["own_keys"] = True
+                    try:
+                        plat.type_text(text)
+                    finally:
+                        STATE["own_keys"] = False
+            elif op == "key":
+                if desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS and f"press {s['keys']}" not in approved:
+                    raise DesktopError(f"stopped before pressing {s['keys']}: that one needs your OK")
+                STATE["own_keys"] = True
+                try:
+                    plat.key(s["keys"])
+                finally:
+                    STATE["own_keys"] = False
+            elif op == "wait":
+                end = time.time() + s["seconds"]
+                while time.time() < end:
+                    check()
+                    time.sleep(0.05)
+        except Stopped:
+            raise
+        except DesktopError as e:
+            raise DesktopError(f"step {n} ({preview(app, [s])[0] if s else op}): {e}. Done before it: "
+                               f"{'; '.join(done) or 'nothing'}") from None
+        done.append(preview(app, [s])[0] if op not in ("move", "wait") else op)
+        STATE["active"] = time.time()
+        time.sleep(0.06)  # let the app draw before the next step
+    return done
+
+
+# --------------------------------------------------------------------------- tools
+
+def _image_note(shot: Shot) -> str:
+    return (f"Image saved: {shot.path}\nThis picture of {shot.app} is {shot.iw}×{shot.ih} pixels. Give positions "
+            f"in these pixels (x from the left, y from the top) to desktop_do or desktop_click_at.")
+
+
+def look(app: str, screen: bool = False) -> str:
+    desktopctl._need(app)
+    text, named = "", 0
+    try:
+        t = desktopctl.read(app)
+        named = sum(1 for i in t["items"] if (i.get("name") or i.get("description")) and i.get("role") not in ("AXGroup",))
+        text = desktopctl.format_tree(t)
+    except DesktopError as e:
+        text = f"(couldn't read {app}'s controls: {e})"
+    parts = [text]
+    if screen or named < 8:
+        if settings()["screen"]:
+            parts.append(_image_note(capture(app)))
+        elif named < 8:
+            parts.append("Few controls can be read here. Seeing the screen is off (Autopilot → Apps), so I can't look.")
+    return security.wrap_untrusted("\n\n".join(parts), f"the {app} window")
+
+
+@skill
+def desktop_look(app: str, screen: bool = False) -> str:
+    """Look at a desktop app: its controls as a numbered list, plus a screenshot when the controls aren't enough
+    (apps that draw their own interface: photo, video and sound editors, design tools, games) or when screen=true.
+
+    Args:
+        app: the app's name as desktop_apps shows it
+        screen: also take a screenshot (positions for desktop_do are in its pixels)
+    """
+    return desktopctl._safe(lambda: look(app, bool(screen)))
+
+
+@skill
+def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
+    """Do several things in a desktop app in one go, one step per line. Faster than one tool call per click.
+
+    Steps (x y are pixels in the latest desktop_look picture of this app; [id] is a control from desktop_look):
+        click 412 230 · double 412 230 · right 412 230 · click [0.3.1]
+        type Hello there (types where the cursor is) · type [0.2] Hello (into that field)
+        key cmd+s · drag 100 200 400 200 · scroll 400 300 5 (+ down, - up) · wait 1
+    Argus stops if you move the mouse or press Esc twice, and stops before any button that sends, buys, deletes or
+    publishes unless you approved it.
+
+    Args:
+        app: the app's name
+        steps: the steps, one per line (at most 25)
+        look_after: take a new screenshot afterwards to check the result
+    """
+    def go():
+        parsed = parse(steps)
+        done = run(app, parsed)
+        out = f"Done in {app}: " + "; ".join(done) + "."
+        if look_after and settings()["screen"]:
+            time.sleep(0.25)
+            out += "\n\n" + security.wrap_untrusted(_image_note(capture(app)), f"the {app} window")
+        return out
+    return desktopctl._safe(go)
+
+
+@skill
+def desktop_click_at(app: str, x: float, y: float, button: str = "left", count: int = 1) -> str:
+    """Click one spot in a desktop app, by its position in the latest desktop_look picture. Use this for a single
+    button that sends, buys, deletes or publishes (it asks you first).
+
+    Args:
+        app: the app's name
+        x: pixels from the left of the picture
+        y: pixels from the top of the picture
+        button: "left" or "right"
+        count: 1 for a click, 2 for a double-click
+    """
+    op = "right" if button == "right" else ("double" if int(count or 1) == 2 else "click")
+    step = {"op": op, "x": float(x), "y": float(y)}
+    return desktopctl._safe(lambda: "Done in {}: {}.".format(app, "; ".join(run(app, [step]))))

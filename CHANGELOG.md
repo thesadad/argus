@@ -6,6 +6,15 @@ include breaking changes.
 
 ## [Unreleased]
 
+### Added
+- **Screen and pointer** (Autopilot → Apps, off by default): Argus can look at an app's window and click, drag,
+  scroll and type at positions in it, for apps whose controls it can't read (photo, video and sound editors, design
+  tools, games). New tools `desktop_look` (controls first, a screenshot when they aren't enough), `desktop_do`
+  (several steps per AI call) and `desktop_click_at`. Before every click Argus checks the spot belongs to the app you
+  approved and isn't a blocked app; send/buy/delete/publish buttons always ask, even inside a batch; moving the mouse
+  or pressing Esc twice stops it; it never types into password fields. Pointer speed: easy to follow, fast or
+  instant. macOS, Windows, and Linux on X11.
+
 ## [0.5.1] - 2026-12-20
 
 ### Added

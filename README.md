@@ -639,6 +639,11 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   type, press keys, pick menu items and take screenshots (macOS and Windows; basic Linux). It's off until you turn it
   on, every action asks you first, and terminals, system settings, password managers and Argus itself are always
   blocked.
+- **Screen and pointer.** For apps that draw their own interface (photo, video and sound editors, design tools,
+  games), Argus can also look at the window and click, drag, scroll and type at positions in it, several steps per AI
+  call. It reads controls first and looks only when that isn't enough. Move the mouse or press Esc twice and it stops
+  at once; buttons that send, buy, delete or publish always ask, even inside a batch; before each click it checks
+  that the spot belongs to the app you approved. Off by default, separately from app control (Autopilot → Apps).
 
 Agents can use this too: `start_goal`, `goal_status`, `watch_create`, `watch_alerts`, `evidence_for`, `check_claims`,
 `draft_skill`, `search_everything`, `briefing`, `meeting_prep` and, in the chat only, the `desktop_*` tools. Starting a goal, creating a watch and drafting a skill need your OK after outside content.

@@ -41,6 +41,9 @@ dependencies = [
     "pywebview",          # the desktop app's own window (WebKit on macOS, WebView2 on Windows)
     "websockets",         # BIP's live channel (watch and drive a browser session)
     "pyobjc-framework-UserNotifications; sys_platform == 'darwin'",  # notifications with Argus's own icon
+    "pillow",             # screenshots of apps for the AI to look at (screenctl.py)
+    "pyobjc-framework-Quartz; sys_platform == 'darwin'",  # seeing the screen and using the pointer on macOS
+    "pyobjc-framework-ApplicationServices; sys_platform == 'darwin'",  # what is under the pointer (Accessibility)
 ]
 
 [project.urls]

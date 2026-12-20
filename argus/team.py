@@ -282,7 +282,8 @@ ALWAYS_TOOLS = ["make_pdf", "make_docx", "make_xlsx", "make_pptx", "find_report"
 ICONS = ["crown", "inbox", "target", "handshake", "megaphone", "microscope", "wallet", "clipboard", "lifebuoy", "code",
          "server", "gauge", "user", "git", "radar", "share", "sparkles", "book", "calendar", "mail", "globe", "chart"]
 HIDDEN_TOOLS = ("run_shell", "remember", "forget", "update_profile",  # extra tools for jobs you assign yourself
-                "desktop_click", "desktop_type", "desktop_key", "desktop_menu", "desktop_open")  # never unattended
+                "desktop_click", "desktop_type", "desktop_key", "desktop_menu", "desktop_open", "desktop_do",
+                "desktop_click_at", "desktop_look")  # never unattended
 
 
 # --------------------------------------------------------------------------- schedules
