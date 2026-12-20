@@ -442,7 +442,8 @@ function stepRow(s) {
 }
 function approvalCard(ev) {
   const [ic, done] = toolInfo(ev.tool); let pretty = ev.args;
-  try { const o = JSON.parse(ev.args); pretty = o.code || o.command || JSON.stringify(o, null, 2); } catch (_) {}
+  try { const o = JSON.parse(ev.args); pretty = o.code || o.command || o.script || JSON.stringify(o, null, 2); } catch (_) {}
+  if (ev.tool === "propose_plan") return planCard(ev);
   const card = h("div", { class: "approval", id: "ap-" + ev.id });
   const decide = async (allow) => {
     card.querySelectorAll("button").forEach(b => b.disabled = true);
@@ -454,6 +455,25 @@ function approvalCard(ev) {
     h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), "Allow once"),
       h("button", { class: "btn", onclick: () => decide(false) }, "Deny"),
       h("span", { class: "sandbox-note" }, icon("shield", "sm"), ev.tool.startsWith("run_") ? "Runs in the sandbox" : "Logged to audit")));
+  return card;
+}
+// A plan: one OK for a whole task. Shows the steps, the apps, and what it will send, buy or delete.
+function planCard(ev) {
+  let o = {}; try { o = JSON.parse(ev.args) || {}; } catch (_) {}
+  const card = h("div", { class: "approval plan", id: "ap-" + ev.id });
+  const decide = async (allow) => {
+    card.querySelectorAll("button").forEach(b => b.disabled = true);
+    const r = await api("/api/approve", { method: "POST", body: { id: ev.id, allow } });
+    if (r.error) toast(r.error, true);
+  };
+  const steps = (o.steps || []).map(String);
+  card.append(h("div", { class: "approval-head" }, icon("layers"), h("span", { text: o.goal ? `Plan: ${o.goal}` : "Argus has a plan" })),
+    h("ol", { class: "plan-steps" }, ...steps.map((s) => h("li", { text: s }))),
+    h("p", { class: "muted small", text: `Apps: ${(o.apps || []).join(", ") || "none"} · Sends, buys or deletes: ${o.will_send || "nothing"}` }),
+    h("p", { class: "muted small", text: "Approve once and Argus does these steps without asking again. Anything that sends, buys or deletes still asks." }),
+    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), "Approve plan"),
+      h("button", { class: "btn", onclick: () => decide(false) }, "Not this plan"),
+      h("span", { class: "sandbox-note" }, icon("shield", "sm"), "Logged to audit")));
   return card;
 }
 function settleApproval(id, allow) {
@@ -792,7 +812,7 @@ async function openSecurity() {
       h("div", { class: "section-title", text: "Recent tool decisions" }),
       s.recent.length ? h("table", { class: "audit" }, s.recent.slice(0, 15).map(e => h("tr", {},
         h("td", { text: e.ts.slice(5, 16).replace("T", " ") }), h("td", {}, h("b", { text: toolInfo(e.tool)[1] || e.tool })),
-        h("td", {}, h("span", { class: "pilltag " + (e.approved ? "allow" : e.decision === "deny" ? "deny" : "ask"), text: e.approved ? "allowed" : e.decision === "deny" ? "denied" : "declined" }),
+        h("td", {}, h("span", { class: "pilltag " + (e.approved ? "allow" : e.decision === "deny" ? "deny" : "ask"), text: e.approved ? (e.decision === "plan" ? "by plan" : "allowed") : e.decision === "deny" ? "denied" : "declined" }),
           e.tainted ? h("span", { class: "pilltag ask", text: "after web content" }) : null))))
         : h("p", { class: "hint", text: "No tool calls yet." }),
       h("div", { class: "section-title", text: "Change web password" }),

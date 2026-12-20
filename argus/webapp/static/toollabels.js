@@ -44,6 +44,8 @@ const TOOL_LABELS = {
   desktop_apps: ["List open apps", "Desktop apps"], desktop_read: ["Read an app's window", "Desktop apps"], desktop_screenshot: ["Screenshot an app", "Desktop apps"],
   desktop_click: ["Click in an app", "Desktop apps"], desktop_type: ["Type in an app", "Desktop apps"], desktop_key: ["Press keys in an app", "Desktop apps"],
   desktop_menu: ["Use an app's menu", "Desktop apps"], desktop_open: ["Open an app", "Desktop apps"],
+  propose_plan: ["Plan the steps", "Plan"], media_info: ["Check a media file", "Media"], media_run: ["Edit media", "Media"],
+  app_script: ["Script an app", "Apps"], project_run: ["Run a project command", "Projects"],
   desktop_look: ["Look at an app", "Desktop apps"], desktop_do: ["Use the pointer in an app", "Desktop apps"],
   desktop_click_at: ["Click a spot in an app", "Desktop apps"], desktop_show: ["Show you on screen", "Desktop apps"],
 };

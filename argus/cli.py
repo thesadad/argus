@@ -431,6 +431,31 @@ def cmd_bip(rest: list[str]) -> None:
     console.print_json(_json.dumps(bip.metrics()))
 
 
+def cmd_bench(rest: list[str]) -> None:
+    """argus bench desktop [--model M] [--only a,b] [--keep] [--timeout S]: real desktop tasks, checked automatically."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="argus bench")
+    ap.add_argument("suite", choices=["desktop"])
+    ap.add_argument("--model", help="model to test (default: your configured model)")
+    ap.add_argument("--only", default="", help="comma-separated task ids")
+    ap.add_argument("--keep", action="store_true", help="keep the task files")
+    ap.add_argument("--timeout", type=int, default=300, help="seconds per task")
+    ap.add_argument("--list", action="store_true", help="list the tasks")
+    a = ap.parse_args(rest)
+    from . import bench
+
+    if a.list:
+        for t in bench.TASKS:
+            print(f"{t.id:16} {t.prompt.format(d='<folder>')}")
+        return
+    model = a.model or load_config()["model"]
+    print(f"Argus desktop benchmark with {model}. Runs in its own data folder on throwaway files; approves only steps "
+          "inside the benchmark. Takes a few minutes.\n")
+    r = bench.run(model, [x for x in a.only.split(",") if x] or None, a.keep, a.timeout)
+    print(f"\n{r['passed']}/{r['ran']} passed, median {r['median_seconds']} s per task. Report: {r['report_path']}")
+
+
 def cmd_sandbox(action: str) -> None:
     """Manage Argus' private Colima VM. Only ~/.argus/workspace is shared into it."""
     if not shutil.which("colima"):
@@ -525,7 +550,7 @@ def cmd_outbox(rest: list[str]) -> None:
         console.print("argus outbox approve <id>   ·   argus outbox reject <id> [feedback]")
 
 
-SUBCOMMANDS = {"bip", "browser", "skills", "mcp", "team", "outbox", "leads", "sandbox", "learn", "unlearn", "notes", "profile", "memory", "forget", "brief", "doctor", "audit", "rotate-key", "wipe"}
+SUBCOMMANDS = {"bench", "bip", "browser", "skills", "mcp", "team", "outbox", "leads", "sandbox", "learn", "unlearn", "notes", "profile", "memory", "forget", "brief", "doctor", "audit", "rotate-key", "wipe"}
 
 
 def cmd_skills(rest: list[str]) -> None:
@@ -685,6 +710,8 @@ def main(argv: list[str] | None = None) -> None:
             cmd_sandbox(rest[0] if rest else "status")
         elif cmd == "browser":
             cmd_browser(rest)
+        elif cmd == "bench":
+            cmd_bench(rest)
         elif cmd == "bip":
             cmd_bip(rest)
         elif cmd == "learn":

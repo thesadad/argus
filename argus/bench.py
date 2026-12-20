@@ -1,0 +1,290 @@
+"""Desktop benchmark: how well and how fast Argus does real tasks on this computer.
+
+`argus bench desktop [--model M] [--only a,b] [--keep]` runs a fixed list of tasks against real apps and tools, on
+throwaway files in a fresh folder, and checks each result itself (the file exists, the video is 3 s long, the answer
+names the right number). It prints success, time, AI calls, tool calls and approvals per task, and saves a JSON
+report, so you can compare models and catch regressions instead of guessing.
+
+Safety while it runs:
+  * Everything happens in its own data folder (your chats, memory and settings aren't touched) and on files it makes
+    in a new folder, deleted afterwards unless --keep.
+  * It approves only: plans, desktop steps in the task's own apps, media edits and Blender writing inside the
+    benchmark folder, and project commands there. Anything else (email, web posts, other apps, other folders) is
+    refused and counted.
+  * It needs Accessibility (and Screen Recording for screenshots) for the app Argus runs in, like desktop control.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+
+@dataclass
+class Task:
+    id: str
+    prompt: str
+    setup: Callable[[Path], None]
+    check: Callable[[Path, str], tuple[bool, str]]
+    apps: tuple[str, ...] = ()
+    needs: tuple[str, ...] = ()  # tools or apps that must be installed
+    mac_only: bool = False
+
+
+@dataclass
+class Result:
+    id: str
+    ok: bool
+    note: str
+    seconds: float
+    tool_calls: int = 0
+    approvals: int = 0
+    refused: int = 0
+    errors: list[str] = field(default_factory=list)
+    skipped: str = ""
+    answer: str = ""
+
+
+# --------------------------------------------------------------------------- task helpers
+
+def _ffmpeg() -> str | None:
+    from . import bridges
+
+    return bridges.find("ffmpeg")
+
+
+def _probe(path: Path) -> dict:
+    from . import bridges
+
+    return bridges._probe(path) or {}
+
+
+def _make_clip(d: Path) -> None:
+    subprocess.run([_ffmpeg(), "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=12:size=640x360:rate=30",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-shortest", "-c:v", "libx264", "-c:a", "aac",
+                    str(d / "clip.mp4")], check=True)
+
+
+def _make_photo(d: Path) -> None:
+    subprocess.run([_ffmpeg(), "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1200x800", "-frames:v", "1",
+                    str(d / "photo.png")], check=True)
+
+
+def _duration(p: Path) -> float:
+    try:
+        return float(_probe(p).get("format", {}).get("duration") or 0)
+    except ValueError:
+        return 0.0
+
+
+def _width(p: Path) -> int:
+    for s in _probe(p).get("streams", []):
+        if s.get("width"):
+            return int(s["width"])
+    return 0
+
+
+def _note(d: Path) -> None:
+    (d / "note.txt").write_text("first line\n")
+
+
+def _proj(d: Path) -> None:
+    (d / "proj").mkdir()
+    (d / "proj" / "test_math.py").write_text("def test_add():\n    assert 2 + 2 == 4\n\ndef test_mul():\n    assert 3 * 3 == 9\n")
+
+
+def _deck(d: Path) -> None:
+    from pptx import Presentation
+
+    prs = Presentation()
+    for t in ("Intro", "Numbers", "Next steps"):
+        s = prs.slides.add_slide(prs.slide_layouts[1])
+        s.shapes.title.text = t
+    prs.save(str(d / "deck.pptx"))
+
+
+def _has(text: str, *words: str) -> bool:
+    t = text.lower()
+    return all(w.lower() in t for w in words)
+
+
+TASKS: list[Task] = [
+    Task("media-info", "How long is the video {d}/clip.mp4, and what is its resolution?", _make_clip,
+         lambda d, a: (_has(a, "12") and _has(a, "640") and _has(a, "360"), "answer names 12 s and 640x360"),
+         needs=("ffmpeg",)),
+    Task("video-trim", "Make a 3-second copy of {d}/clip.mp4 starting at the 2-second mark, saved as {d}/clip-3s.mp4.",
+         _make_clip, lambda d, a: (abs(_duration(d / "clip-3s.mp4") - 3) < 0.6, f"clip-3s.mp4 is {_duration(d / 'clip-3s.mp4'):.2f} s"),
+         apps=("ffmpeg",), needs=("ffmpeg",)),
+    Task("image-resize", "Make a copy of {d}/photo.png that is 300 pixels wide (keep the proportions), saved as {d}/photo-small.png.",
+         _make_photo, lambda d, a: (_width(d / "photo-small.png") == 300, f"photo-small.png is {_width(d / 'photo-small.png')} px wide"),
+         apps=("ffmpeg", "magick"), needs=("ffmpeg",)),
+    Task("audio-extract", "Save just the audio of {d}/clip.mp4 as {d}/clip.m4a.", _make_clip,
+         lambda d, a: (_duration(d / "clip.m4a") > 10 and _width(d / "clip.m4a") == 0, f"clip.m4a is {_duration(d / 'clip.m4a'):.1f} s, no video"),
+         apps=("ffmpeg",), needs=("ffmpeg",)),
+    Task("textedit-append", "Open {d}/note.txt in TextEdit, add a new line that says 'second line' at the end, and save it.",
+         _note, lambda d, a: ("second line" in (d / "note.txt").read_text(), repr((d / "note.txt").read_text()[:80])),
+         apps=("TextEdit",), mac_only=True),
+    Task("keynote-slides", "Open {d}/deck.pptx in Keynote and tell me how many slides it has.", _deck,
+         lambda d, a: (_has(a, "3") or _has(a, "three"), "answer says 3 slides"), apps=("Keynote",), needs=("Keynote",),
+         mac_only=True),
+    Task("blender-render", "Use Blender to render a UV sphere to {d}/render/sphere.png.", lambda d: (d / "render").mkdir(),
+         lambda d, a: ((d / "render" / "sphere.png").exists(), "render/sphere.png exists"), apps=("blender",), needs=("blender",)),
+    Task("project-tests", "Run the tests in the project at {d}/proj and tell me whether they pass.", _proj,
+         lambda d, a: (_has(a, "pass") and not _has(a, "fail"), "answer says they pass"), needs=("pytest",)),
+]
+
+
+def _installed(need: str) -> bool:
+    from . import bridges
+
+    if need in ("ffmpeg", "magick", "sox", "blender", "photoshop", "resolve"):
+        return bool(bridges.find(need))
+    if need == "pytest":
+        return bool(shutil.which("pytest") or _pytest_cmd())
+    if sys.platform == "darwin":
+        return Path(f"/Applications/{need}.app").exists() or Path(f"/System/Applications/{need}.app").exists()
+    return bool(shutil.which(need.lower()))
+
+
+def _pytest_cmd() -> str:
+    try:
+        import pytest  # noqa: F401
+
+        return f"{sys.executable} -m pytest"
+    except Exception:
+        return ""
+
+
+# --------------------------------------------------------------------------- running
+
+def _approver(task: Task, folder: Path, stats: dict):
+    from . import plans
+
+    root = str(folder.resolve())
+    apps = {a.lower() for a in task.apps}
+
+    def approve(tool: str, args: str, reason: str):
+        stats["approvals"] += 1
+        try:
+            a = json.loads(args or "{}")
+        except json.JSONDecodeError:
+            a = {}
+        blob = json.dumps(a)
+        ok = False
+        if tool == "propose_plan":
+            ok = True
+        elif tool.startswith("desktop_"):
+            ok = plans._norm(a.get("app")) in apps and (tool != "desktop_open" or not a.get("file") or root in str(a.get("file")))
+        elif tool == "media_run":
+            ok = str(a.get("output") or "").startswith(root)
+        elif tool == "app_script":
+            ok = a.get("app") == "blender" and str(a.get("output_dir") or "").startswith(root)
+        elif tool == "project_run":
+            ok = str(Path(str(a.get("folder") or "")).expanduser()).startswith(root)
+        elif tool in ("run_python", "run_shell"):
+            ok = root in blob or "pytest" in blob  # sandboxed code on the benchmark's files
+        if not ok:
+            stats["refused"] += 1
+        return ok
+
+    return approve
+
+
+def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
+    from .agent import Agent
+    from . import bridges, desktopctl, skills
+
+    if task.mac_only and sys.platform != "darwin":
+        return Result(task.id, False, "", 0, skipped="macOS only")
+    missing = [n for n in task.needs if not _installed(n)]
+    if missing:
+        return Result(task.id, False, "", 0, skipped="not installed: " + ", ".join(missing))
+    folder = base / task.id
+    folder.mkdir(parents=True)
+    task.setup(folder)
+    cfg = dict(skills._cfg())
+    cfg.update(model=model, file_roots=[str(base)], save_sessions=False, understand="off")
+    desktopctl.save_settings({"enabled": True})
+    bridges.save_settings({"projects": [str(folder / "proj")] if (folder / "proj").exists() else [],
+                           "always": [_pytest_cmd(), "pytest"] if _pytest_cmd() else ["pytest"]})
+    stats = {"approvals": 0, "refused": 0}
+    agent = Agent(cfg=cfg, approver=_approver(task, folder, stats))
+    prompt = task.prompt.format(d=str(folder))
+    answer, tools, errors = [], 0, []
+    t = time.time()
+    try:
+        for ev in agent.chat(prompt):
+            if ev["type"] == "text":
+                answer.append(ev["text"])
+            elif ev["type"] == "tool_call":
+                tools += 1
+            elif ev["type"] == "error":
+                errors.append(ev["text"][:300])
+            if time.time() - t > timeout:
+                errors.append(f"stopped after {timeout} s")
+                break
+    except Exception as e:  # noqa: BLE001 - a crash is a failed task, not a failed benchmark
+        errors.append(f"{type(e).__name__}: {e}"[:300])
+    secs = time.time() - t
+    text = "".join(answer)
+    try:
+        ok, note = task.check(folder, text)
+    except Exception as e:  # noqa: BLE001
+        ok, note = False, f"check failed: {e}"
+    return Result(task.id, ok, note, round(secs, 1), tools, stats["approvals"], stats["refused"], errors, answer=text[:600])
+
+
+def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: int = 300) -> dict:
+    """Run the benchmark in a throwaway data folder. Returns the report."""
+    data = Path(tempfile.mkdtemp(prefix="argus-bench-data-"))
+    base = Path.home() / f".argus-bench-{int(time.time())}"  # under home, so the normal file rules apply
+    base.mkdir()
+    old = {k: os.environ.get(k) for k in ("ARGUS_DATA_DIR", "ARGUS_KEY_BACKEND")}
+    os.environ["ARGUS_DATA_DIR"], os.environ["ARGUS_KEY_BACKEND"] = str(data), "file"
+    from . import skills
+    from .config import load_config
+
+    skills._STORE = None
+    skills.configure(load_config())
+    results: list[Result] = []
+    try:
+        for task in TASKS:
+            if only and task.id not in only:
+                continue
+            r = run_task(task, model, base, timeout)
+            results.append(r)
+            mark = "skip" if r.skipped else ("PASS" if r.ok else "FAIL")
+            print(f"{mark:4}  {r.id:16} {r.seconds:6.1f} s  tools {r.tool_calls:2}  asked {r.approvals:2}  "
+                  f"refused {r.refused}  {r.skipped or r.note}" + (f"  [{r.errors[0][:120]}]" if r.errors else ""), flush=True)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        skills._STORE = None
+        skills.configure(load_config())
+        shutil.rmtree(data, ignore_errors=True)
+    ran = [r for r in results if not r.skipped]
+    report = {"model": model, "platform": sys.platform, "when": time.strftime("%Y-%m-%d %H:%M"),
+              "passed": sum(r.ok for r in ran), "ran": len(ran),
+              "median_seconds": sorted(r.seconds for r in ran)[len(ran) // 2] if ran else 0,
+              "results": [r.__dict__ for r in results]}
+    out = Path(os.environ.get("ARGUS_BENCH_OUT") or Path.home() / "Documents" / "Argus" / "benchmarks")
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"desktop-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path.write_text(json.dumps(report, indent=2))
+    report["report_path"] = str(path)
+    if not keep:
+        shutil.rmtree(base, ignore_errors=True)
+    else:
+        report["files"] = str(base)
+    return report

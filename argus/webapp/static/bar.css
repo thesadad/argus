@@ -97,3 +97,4 @@ body.bar.t .bar-card { box-shadow: 0 18px 50px rgba(0,0,0,.5), 0 0 0 1px rgba(25
 .bar-btn.mic.on { background: var(--danger); border-color: var(--danger); color: #fff; }
 .bar-btn.mic.wait { opacity: .6; cursor: progress; }
 .bar-btn.live.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.bar-ask .plan-steps { margin: 6px 0 6px 18px; padding: 0; font-size: 13px; line-height: 1.45; }

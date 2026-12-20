@@ -7,6 +7,14 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Plan first, then do.** For a task with several steps in desktop apps or media edits, Argus first shows a numbered
+  plan: the goal, the steps, the apps, and anything it will send, buy or delete. Approve it once and the plan's ordinary
+  steps in those apps run without asking again. Anything that sends, buys, pays, deletes or publishes still asks, and so
+  do typing after outside content, other apps, app scripts and project commands. A plan lasts for that message, at most
+  30 minutes and 80 actions. Steps it covered show as "by plan" in the audit log.
+- **`argus bench desktop`**: a benchmark of real desktop tasks (video trim, image resize, audio extract, TextEdit,
+  Keynote, Blender, project tests) on throwaway files in its own data folder, checked automatically, with success,
+  time, tool calls and approvals per task and a JSON report. It approves only steps inside the benchmark's folder.
 - **App bridges** (Settings → Projects and tools): Argus edits media and scripts creative apps with their own tools
   instead of clicking through them.
   - `media_run`: ffmpeg, ImageMagick or SoX with an argument list (never a shell). Every file must be named and in
@@ -47,6 +55,10 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Fixed
+- **Local models answered with nothing when Argus had many tools.** All tool descriptions (~16k tokens) filled
+  Ollama's 16k context window. Local models now get the ~20 tools that matter for the conversation, with short
+  descriptions, and an empty answer is reported instead of ending silently. `ollama/` models now go through Ollama's
+  chat API (`ollama_chat/`), since the other route drops tool calls.
 - **Desktop app control on macOS rebuilt on the Accessibility API** (`argus/macax.py`) instead of AppleScript, after
   testing it on real apps:
   - Reading a window takes ~0.05 s instead of ~2 s.

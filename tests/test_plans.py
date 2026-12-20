@@ -1,0 +1,104 @@
+"""Plan first, then do: one approval covers a task's ordinary steps, never the consequential ones."""
+
+import json
+
+import pytest
+
+from argus import bench, desktopctl, plans, security
+from argus.agent import Agent
+
+
+def _plan(**kw):
+    a = {"goal": "Rotate and save the photo", "steps": ["Open photo.png in Preview", "Rotate left", "Save"],
+         "apps": ["Preview"], "will_send": ""}
+    a.update(kw)
+    return json.dumps(a)
+
+
+def test_plan_is_parsed_and_described():
+    p = plans.parse(_plan(apps=["Preview.app", "ImageMagick"]))
+    assert p.apps == {"preview", "magick"} and len(p.steps) == 3
+    d = plans.describe(_plan())
+    assert "1. Open photo.png in Preview" in d and "3. Save" in d and "Sends, buys or deletes: nothing" in d
+    assert plans.parse(_plan(steps=[])) is None and plans.parse(_plan(apps=[])) is None and plans.parse("nope") is None
+
+
+def test_proposing_a_plan_always_asks(isolated):
+    cfg = {"tool_policy": {"plan": "allow"}}
+    decision, reason = security.decide("propose_plan", _plan(), cfg, False)
+    assert decision == "ask" and "1. Open photo.png" in reason
+
+
+def test_approved_plan_covers_ordinary_steps_only(isolated, monkeypatch):
+    monkeypatch.setattr(desktopctl, "review", lambda tool, args, tainted: (
+        ("ask", "includes Send") if "Send" in args else (("ask", "after outside content") if tainted and tool == "desktop_type" else None)))
+    p = plans.parse(_plan())
+    click = json.dumps({"app": "Preview", "element": "Rotate Left"})
+    assert plans.covers(p, "desktop_click", click, False)
+    assert not plans.covers(p, "desktop_click", json.dumps({"app": "Mail", "element": "x"}), False)  # app not in the plan
+    assert not plans.covers(p, "desktop_click", json.dumps({"app": "Preview", "element": "Send"}), False)  # consequential
+    assert not plans.covers(p, "desktop_type", json.dumps({"app": "Preview", "text": "hi"}), True)  # after outside content
+    assert not plans.covers(p, "app_script", json.dumps({"app": "photoshop"}), False)  # scripts always ask
+    assert not plans.covers(p, "project_run", json.dumps({"command": "make"}), False)
+    p.used = plans.MAX_ACTIONS
+    assert not plans.covers(p, "desktop_click", click, False)  # budget spent
+    p.used, p.at = 0, 0
+    assert not plans.covers(p, "desktop_click", click, False)  # expired
+    assert not plans.covers(None, "desktop_click", click, False)
+
+
+def test_agent_uses_the_plan_until_the_next_message(isolated, monkeypatch):
+    monkeypatch.setattr(desktopctl, "review", lambda *a: None)
+    asked = []
+
+    def approver(tool, args, reason):
+        asked.append(tool)
+        return True
+
+    agent = Agent(approver=approver, model="openai/gpt-test")
+    click = json.dumps({"app": "Preview", "element": "Rotate Left"})
+    assert agent.authorize("propose_plan", _plan())[0] and asked == ["propose_plan"]
+    ok, why = agent.authorize("desktop_click", click)
+    assert ok and "plan you approved" in why and asked == ["propose_plan"] and agent.plan.used == 1
+    rows = [r for r in agent.audit.entries()[-5:] if r.get("tool") == "desktop_click"]
+    assert rows and rows[-1]["decision"] == "plan"
+    assert agent.authorize("desktop_click", json.dumps({"app": "Mail", "element": "x"}))[0] and asked[-1] == "desktop_click"
+    agent.plan = None  # what chat() does on your next message
+    agent.authorize("desktop_click", click)
+    assert asked.count("desktop_click") == 2
+
+
+def test_refused_plan_covers_nothing(isolated, monkeypatch):
+    monkeypatch.setattr(desktopctl, "review", lambda *a: None)
+    agent = Agent(approver=lambda *a: False, model="openai/gpt-test")
+    assert not agent.authorize("propose_plan", _plan())[0] and agent.plan is None
+
+
+def test_small_models_get_the_relevant_tools(isolated):
+    agent = Agent(model="ollama_chat/qwen3:4b", understand="off")
+    agent.messages = [{"role": "user", "content": "Make a 3 second copy of ~/v/clip.mp4"}]
+    kw = agent._completion_kwargs()
+    names = [t["function"]["name"] for t in kw["tools"]]
+    assert len(names) <= 22 and "media_run" in names and "get_datetime" in names
+    assert all("\n\n" not in t["function"]["description"] for t in kw["tools"])
+    big = Agent(model="openai/gpt-test")
+    assert len(big._completion_kwargs()["tools"]) > 40
+    assert Agent(model="ollama/qwen3:4b")._completion_kwargs()["model"] == "ollama_chat/qwen3:4b"
+
+
+def test_benchmark_approver_stays_inside_its_folder(tmp_path):
+    task = next(t for t in bench.TASKS if t.id == "textedit-append")
+    stats = {"approvals": 0, "refused": 0}
+    ok = bench._approver(task, tmp_path, stats)
+    assert ok("propose_plan", _plan(), "")
+    assert ok("desktop_type", json.dumps({"app": "TextEdit", "text": "x"}), "")
+    assert not ok("desktop_type", json.dumps({"app": "Mail", "text": "x"}), "")
+    assert ok("media_run", json.dumps({"output": str(tmp_path / "o.mp4")}), "")
+    assert not ok("media_run", json.dumps({"output": "/Users/someone/o.mp4"}), "")
+    assert not ok("send_email", "{}", "")
+    assert stats == {"approvals": 6, "refused": 3}
+
+
+@pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.id)
+def test_benchmark_tasks_are_well_formed(task):
+    assert "{d}" in task.prompt and callable(task.setup) and callable(task.check)

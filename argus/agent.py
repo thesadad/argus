@@ -51,6 +51,7 @@ class Agent:
         self.tainted = False
         self._tools_supported = True
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
+        self.plan = None  # a plan you approved for this message (plans.py)
         self.audit = security.AuditLog(skills.store())
 
     # ------------------------------------------------------------------ settings
@@ -87,6 +88,11 @@ class Agent:
         base = system_prompt(self.cfg.get("persona", "witty"), self.cfg.get("personas"), personal)
         if self.cfg.get("purpose"):  # a chat the owner set up for one purpose, from their own menu
             base += "\n\n## What this chat is for (set by the owner)\n" + str(self.cfg["purpose"])[:2000]
+        if "propose_plan" in skills.enabled_skills(self.cfg) and not self.cfg.get("team_agent"):
+            from . import desktopctl, plans
+
+            if desktopctl.settings()["enabled"]:
+                base += "\n\n" + plans.PROMPT
         return base + ("\n" + prompt_block() if "use_skill" in skills.enabled_skills(self.cfg) else "")
 
     def save(self) -> Path | None:
@@ -109,6 +115,7 @@ class Agent:
         from . import screenctl
 
         screenctl.reset()  # a message from you: after a stop (Esc twice, mouse moved) Argus may use the screen again
+        self.plan = None  # a new message needs a new plan
         mode = self.understand_mode()
         if not attachments and mode != "off":
             handled = yield from self._understood_turn(text, only=mode == "only")
@@ -229,6 +236,13 @@ class Agent:
         else:
             decision, reason = security.decide(name, args, self.cfg, self.tainted)
         approved = decision == "allow"
+        if decision == "ask" and self.plan is not None:
+            from . import plans
+
+            why = plans.covers(self.plan, name, args, self.tainted)
+            if why:
+                self.plan.used += 1
+                decision, reason, approved = "plan", why, True
         if decision == "ask":
             answer = self.approver(name, args, reason) if self.approver else False
             approved = answer is True
@@ -236,6 +250,10 @@ class Agent:
                 reason = answer
             elif not self.approver:
                 reason += " - no way to ask you here, so it was denied"
+        if name == "propose_plan" and approved:
+            from . import plans
+
+            self.plan = plans.parse(args)
         self.audit.record("tool", tool=name, args=args, decision=decision, approved=approved, reason=reason,
                           tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
         return approved, reason
@@ -273,6 +291,8 @@ class Agent:
         }
         if self._tools_supported:
             kw["tools"] = skills.tool_schemas(self.cfg)
+            if self._small_context():
+                kw["tools"] = self._relevant_tools(kw["tools"])
         effort = self.cfg.get("effort")
         if effort in ("low", "medium", "high", "xhigh", "max"):  # most APIs know low / medium / high
             kw["reasoning_effort"] = {"xhigh": "high", "max": "high"}.get(effort, effort)
@@ -282,9 +302,50 @@ class Agent:
             kw["temperature"] = self.cfg["temperature"]
         if self.cfg.get("api_base"):
             kw["api_base"] = self.cfg["api_base"]
+        if self.model.startswith("ollama/"):  # LiteLLM's ollama/ route uses /api/generate and drops tool calls
+            kw["model"] = "ollama_chat/" + self.model.split("/", 1)[1]
         if self.model.startswith("ollama") and self.cfg.get("ollama_num_ctx"):
             kw["num_ctx"] = self.cfg["ollama_num_ctx"]  # Ollama's 4k default is too small for tool schemas
         return kw
+
+    def _small_context(self) -> bool:
+        """Local models get a small context window: all tool descriptions (~16k tokens) would fill it, and the model
+        then answers with nothing."""
+        return self.model.startswith(("ollama", "ollama_chat", "lm_studio", "llamafile")) or bool(self.cfg.get("tool_limit"))
+
+    CORE_TOOLS = ("get_datetime", "recall", "remember", "read_file", "web_search", "fetch_url", "propose_plan")
+
+    def _relevant_tools(self, schemas: list[dict]) -> list[dict]:
+        """The tools that matter for this conversation, so they fit a small model's context: the core ones, any
+        already used, and the best keyword matches for what you asked. Descriptions are cut to their first part."""
+        limit = int(self.cfg.get("tool_limit") or 22)
+        text = " ".join(str(m.get("content") or "") for m in self.messages if m.get("role") == "user")[-2000:].lower()
+        words = set(re.findall(r"[a-z][a-z0-9]{2,}", text))
+        for ext, extra in ((r"\.(mp4|mov|mkv|m4a|mp3|wav|webm|avi)\b", {"video", "audio", "media"}),
+                           (r"\.(png|jpe?g|gif|webp|heic|tiff?)\b", {"image", "images", "media"}),
+                           (r"\.(key|pptx|pages|docx|numbers|xlsx|txt|rtf)\b", {"app", "open", "document"})):
+            if re.search(ext, text):
+                words |= extra
+        used = {c["function"]["name"] for m in self.messages for c in (m.get("tool_calls") or [])}
+        scored = []
+        for sc in schemas:
+            f = sc["function"]
+            name, desc = f["name"], f.get("description") or ""
+            if name in self.CORE_TOOLS or name in used:
+                scored.append((1000, sc))
+                continue
+            nw = set(name.lower().split("_"))
+            dw = set(re.findall(r"[a-z][a-z0-9]{2,}", desc.lower()[:400]))
+            score = 6 * len(words & nw) + len(words & dw)
+            if score:
+                scored.append((score, sc))
+        scored.sort(key=lambda x: -x[0])
+        out = []
+        for _, sc in scored[:limit]:
+            f = dict(sc["function"])
+            f["description"] = (f.get("description") or "").split("\n\n")[0][:600]
+            out.append({**sc, "function": f})
+        return out
 
     def _chat_litellm(self) -> Iterator[dict]:
         import litellm
@@ -328,6 +389,11 @@ class Agent:
                 ]
             self.messages.append(entry)
             if not calls:
+                if not (msg.content or "").strip():
+                    used = getattr(getattr(full, "usage", None), "prompt_tokens", 0) or 0
+                    full_ctx = self.model.startswith("ollama") and used >= int(self.cfg.get("ollama_num_ctx") or 0) > 0
+                    yield {"type": "error", "text": f"{self.model} returned an empty answer"
+                           + (f" (its {used}-token context window was full; raise ollama_num_ctx or use a bigger model)." if full_ctx else ".")}
                 return
             shots: list[str] = []
             for c in calls:
@@ -411,10 +477,20 @@ class Agent:
             self.audit.record("tool", tool=name, args=args, decision=decision, approved=False, reason=reason,
                               tainted=self.tainted, model=self.model)
             return False
+        from . import plans
+
+        why = plans.covers(self.plan, name, args, self.tainted) if decision == "ask" else ""
+        if why:
+            self.plan.used += 1
+            self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
+                              tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
+            return True
         if decision == "allow":  # reached the prompt only because it isn't pre-approved: still confirm with you
             reason = f"{name} wants to run" + (" after reading untrusted content" if self.tainted else "")
         answer = self.approver(name, args, reason) if self.approver else False
         ok = answer is True
+        if ok and name == "propose_plan":
+            self.plan = plans.parse(args)
         self.audit.record("tool", tool=name, args=args, decision="ask", approved=ok,
                           reason=answer if isinstance(answer, str) else reason, tainted=self.tainted, model=self.model,
                           agent=self.cfg.get("team_agent", ""))

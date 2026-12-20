@@ -77,8 +77,13 @@
     pending++;
     const a = api(); if (a) a.show();
     const box = el("div", "bar-ask");
-    box.append(el("b", "", `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""));
-    const acts = el("div", "acts"), yes = el("button", "bar-btn primary", "Allow"), no = el("button", "bar-btn", "Don't allow");
+    if (ev.tool === "propose_plan") {
+      let o = {}; try { o = JSON.parse(ev.args) || {}; } catch (e) { /* shown as text */ }
+      const ol = el("ol", "plan-steps"); (o.steps || []).forEach((s) => ol.appendChild(el("li", "", String(s))));
+      box.append(el("b", "", o.goal ? `Plan: ${o.goal}` : "Argus has a plan"), ol,
+        el("div", "why", `Apps: ${(o.apps || []).join(", ")} · Sends, buys or deletes: ${o.will_send || "nothing"}. Approve once; sending, buying and deleting still ask.`));
+    } else box.append(el("b", "", `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""));
+    const acts = el("div", "acts"), yes = el("button", "bar-btn primary", ev.tool === "propose_plan" ? "Approve plan" : "Allow"), no = el("button", "bar-btn", ev.tool === "propose_plan" ? "Not this plan" : "Don't allow");
     const answer = async (allow) => {
       acts.replaceChildren(el("span", "bar-hint", allow ? "Allowed." : "Not allowed."));
       pending = Math.max(0, pending - 1);

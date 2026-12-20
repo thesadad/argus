@@ -268,6 +268,7 @@ TOOL_RISK = {
     "desktop_open": "desktop", "desktop_look": "net", "desktop_do": "desktop", "desktop_click_at": "desktop",
     # app bridges (bridges.py): media tools, creative-app scripts and project commands ask first ("apps")
     "media_info": "net", "media_run": "apps", "app_script": "apps", "project_run": "apps",
+    "propose_plan": "plan",  # plans.py: one OK for a task's steps; always asks
     "desktop_show": "read",  # draws on Argus's own overlay; touches nothing
 }
 # record = writes to shared team records (CRM, delegated tasks). Safe after taint because every read-back of
@@ -278,7 +279,7 @@ TOOL_RISK = {
 #           Docker it is treated as exec.
 DEFAULT_POLICY = {"read": "allow", "net": "allow", "exec": "ask", "persist": "allow", "egress": "allow",
                   "record": "allow", "queue": "allow", "workspace": "allow", "sandbox": "allow", "browse": "allow",
-                  "desktop": "ask", "apps": "ask", "mcp": "ask", "mcp_auto": "allow"}
+                  "desktop": "ask", "apps": "ask", "plan": "ask", "mcp": "ask", "mcp_auto": "allow"}
 # mcp = a tool from an MCP server you connected that may change something (it isn't marked read-only): asks first.
 # mcp_auto = the same, from a server you set to "Run without asking": allowed, but asks again after untrusted content.
 # (Read-only MCP tools are "net".)
@@ -318,6 +319,10 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, st
         extra = desktopctl.review(tool, args_json, tainted)
         if extra:
             return extra[0], f"Argus wants to {extra[1]}" if extra[0] == "ask" else extra[1]
+    if risk == "plan":
+        from . import plans
+
+        return "ask", "Argus wants to " + plans.describe(args_json)
     if risk == "apps":
         from . import bridges
 

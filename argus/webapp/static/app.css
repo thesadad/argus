@@ -1051,3 +1051,6 @@ button.agent-name { text-align: left; } button.agent-name:hover b { color: var(-
 .sa-key { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 100%; }
 .sa-key code { word-break: break-all; }
 .warn-text { color: var(--warn); }
+
+.approval.plan .plan-steps { margin: 8px 0 8px 20px; padding: 0; display: grid; gap: 4px; }
+.approval.plan .plan-steps li { line-height: 1.45; }
