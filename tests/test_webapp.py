@@ -381,8 +381,8 @@ def test_write_your_own_skill_and_browser_settings(web):
     assert "error" in web.post("/api/skills", json={"name": "Bad Name", "description": "x", "instructions": "y"}, headers=H).json()
     b = web.get("/api/browser/settings").json()
     assert b["max_sessions"] == 10 and not b["autonomous"]
-    b = web.patch("/api/browser/settings", json={"max_sessions": 99, "autonomous": True, "channel": "nope"}, headers=H).json()
-    assert b["max_sessions"] == 30 and b["autonomous"] and b["channel"] == "auto"
+    b = web.patch("/api/browser/settings", json={"max_sessions": 999, "autonomous": True, "channel": "nope"}, headers=H).json()
+    assert b["max_sessions"] == 200 and b["autonomous"] and b["channel"] == "auto"
     assert web.get("/api/security/key").json()["backend"] in ("file", "keyring")
 
 

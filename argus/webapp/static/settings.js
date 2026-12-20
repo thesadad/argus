@@ -121,7 +121,7 @@ const SET_FN = {
   async browser() {
     const d = await api("/api/browser/settings");
     const patch = async (body) => { const r = await api("/api/browser/settings", { method: "PATCH", body }); toast(r.error || "Saved", !!r.error); T.sig.x = ""; renderSettings(); };
-    const max = h("input", { class: "input ap-time", type: "number", min: 1, max: 30, value: d.max_sessions, onchange: (e) => patch({ max_sessions: +e.target.value }) });
+    const max = h("input", { class: "input ap-time", type: "number", min: 1, max: d.max_cap || 200, value: d.max_sessions, onchange: (e) => patch({ max_sessions: +e.target.value }) });
     const eng = h("select", { class: "input ap-time", onchange: (e) => patch({ channel: e.target.value }) },
       ...d.channels.map(c => h("option", { value: c.id, text: c.label + (c.available ? "" : " (not installed)"), disabled: !c.available })));
     eng.value = d.channel;
@@ -129,12 +129,16 @@ const SET_FN = {
       h("p", { class: "muted", text: "Your teammates and the chat share one browser. It opens by itself when someone needs it; you can watch live, pause and take over." }),
       setRow("Which browser", "Your installed Google Chrome is the most like your own browsing; sites treat it as a normal visitor.", eng),
       setRow("Stay signed in", "Sign in to a site once (Facebook, LinkedIn, your bank's read-only view…) and every teammate can use it. Sign-ins are kept encrypted in Argus's own profile, separate from your everyday Chrome.", setBtn("Sign in to a site", "key", () => browserSignIn())),
-      setRow("Sessions at the same time", "How many tabs agents may have open at once. More need more memory (about 150 MB each). Extra requests wait in line.", max),
+      setRow("Sessions at the same time", `How many tabs agents may have open at once, up to ${d.max_cap || 200}. Each needs about 70 MB for a simple page, 150-250 MB for most sites and 350 MB or more for heavy news or shopping sites. Extra requests wait in line.`, max),
+      setRow("Memory to keep free", `Argus pauses its idlest session, or says no to a new one, when less than this is free.${d.free_mb != null ? ` Free now: ${(d.free_mb / 1024).toFixed(1)} GB.` : ""}`,
+        h("span", { class: "row-inline" }, h("input", { class: "input ap-time", type: "number", min: 0, step: 100, value: d.min_free_mb, onchange: (e) => patch({ min_free_mb: +e.target.value }) }), h("span", { class: "muted small", text: "MB" }))),
       setRow("Pace per site", "Argus uses your own internet connection, no proxies. It waits this many seconds between page loads on the same site, and backs off by itself when a site says it's getting too many requests.",
         h("input", { class: "input ap-time", type: "number", min: 0, max: 30, step: 0.5, value: d.site_gap_s, onchange: (e) => patch({ site_gap_s: +e.target.value }) })),
       setRow("Keep a browser ready", "Starts the browser in the background so the first page opens at once. Uses about 200 MB of memory while Argus runs.", switchEl(d.prewarm, (v) => patch({ prewarm: v }))),
       setRow("Agents may click and type on their own", "Reading, scrolling, searching and ordinary clicks always run. Buying, sending, posting, deleting or submitting forms: when you're not watching, agents don't do these; they describe what they'd do in their report or ask you. Switch this on and teammates with \"Full authority\" go ahead.", switchEl(d.autonomous, (v) => patch({ autonomous: v }))),
-      setRow("Watch the browser", null, setBtn("Open", "globe", () => showView("browser"), true)));
+      setRow("Watch the browser", null, setBtn("Open", "globe", () => showView("browser"), true)),
+      h("div", { class: "section-title", text: "Signed agent identity" }),
+      signedAgent(d.signed_agent, patch));
   },
   async browserapi() {
     const d = await api("/api/bip/keys");
@@ -160,7 +164,9 @@ const SET_FN = {
         setBtn("Copy setup", "copy", () => { navigator.clipboard.writeText(mcpSnippet(d.base)); toast("Copied"); })),
       setRow("REST API", `${d.base}/bip/v1: sessions, act, extract, scrape, crawl, search, files, links. Same key.`,
         setBtn("Copy example", "copy", () => { navigator.clipboard.writeText(restSnippet(d.base)); toast("Copied"); })),
-      d.base.startsWith("http://127.0.0.1") ? h("p", { class: "muted small", text: "Reachable from this computer only. To use it from elsewhere, run Argus on a server with --public-url (docs/REMOTE.md)." }) : null);
+      d.base.startsWith("http://127.0.0.1") ? h("p", { class: "muted small", text: "Reachable from this computer only. To use it from elsewhere, run Argus on a server with --public-url (docs/REMOTE.md)." }) : null,
+      h("div", { class: "section-title", text: "Workers" }),
+      await workersPanel());
   },
 };
 
@@ -606,4 +612,78 @@ async function setUpdates() {
     e.target.closest("button").disabled = true; const r = await api("/api/update/check", { method: "POST" });
     toast(r.error || (r.available ? `Argus ${r.latest} is available` : r.check_error ? "Couldn't reach GitHub. Try again later." : "You have the latest version"), !!(r.error || r.check_error));
     updateBar(r); renderSettings(); }));
+}
+
+
+// Settings > Browser > Signed agent identity (Web Bot Auth): sites can check that requests come from this Argus.
+function signedAgent(sa, patch) {
+  const url = h("input", { class: "input", placeholder: "https://argus.example.com", value: sa.url || sa.suggested || "", spellcheck: false });
+  const result = h("p", { class: "muted small", "aria-live": "polite" });
+  const check = async () => {
+    result.textContent = "Checking with Cloudflare…";
+    const r = await api("/api/browser/signed-agent/check", { method: "POST", body: {} });
+    result.textContent = r.error ? r.error : `Cloudflare answered ${r.status}: ${r.verdict}.`;
+  };
+  return h("div", {},
+    h("p", { class: "muted", text: "Instead of hiding that it's automated, Argus can sign every request it makes with a key of this Argus's own. Sites and Cloudflare can then check it's really your Argus and choose to let it in. Nothing about your browsing is faked." }),
+    setRow("Address of this Argus", "Sites fetch your public key from here, so it must be https:// and reachable from the internet.",
+      h("span", { class: "row-inline" }, url, setBtn("Save", "check", () => patch({ signed_agent_url: url.value.trim() })))),
+    setRow("Sign requests as this Argus", sa.url ? "Adds Signature, Signature-Input and Signature-Agent headers to the browser's requests." : "Save the address first.",
+      switchEl(sa.on, (v) => patch({ signed_agent: v }))),
+    sa.url ? setRow("Your public key", null, h("span", { class: "sa-key" },
+      h("code", { class: "small", text: sa.keyid, title: "Key ID (JWK thumbprint)" }),
+      h("a", { href: sa.directory, target: "_blank", rel: "noopener", class: "small", text: "Key directory" }))) : null,
+    sa.url && !sa.served_here ? h("p", { class: "muted small warn-text", text: "That address isn't this server's own, so the key directory must be reachable there (for example through your reverse proxy)." }) : null,
+    sa.on ? setRow("Check it", "Sends one signed request to Cloudflare's checker. Until you register, the right answer is 401: signed correctly, key not registered yet.", setBtn("Check", "shield", check)) : null,
+    result,
+    h("details", { class: "small" }, h("summary", { text: "Register with Cloudflare so sites let Argus in" }),
+      h("ol", {},
+        h("li", { text: "Switch on signing above and make sure the Key directory link opens from the internet." }),
+        h("li", { text: "In the Cloudflare dashboard, open BotBase > Submission form. Choose Web Bot Auth and paste the Key directory link as the Signature URL." }),
+        h("li", { text: "When approved (it can take a day), sites on Cloudflare that allow verified bots let Argus in. Each site can still say no." }))));
+}
+
+
+// Settings > Browser API > Workers: more Argus servers for more browsers at once.
+async function workersPanel() {
+  const d = await api("/api/bip/workers");
+  if (d.error) return h("p", { class: "muted", text: d.error });
+  const cap = (c) => !c ? "paused" : !c.ok ? (c.error || "can't reach it") :
+    `${c.live}/${c.max} browsers${c.free_mb != null ? ` · ${(c.free_mb / 1024).toFixed(1)} GB free` : ""}${c.low_memory ? " · low on memory" : ""}`;
+  const row = (w) => h("div", { class: "set-row" },
+    h("div", { class: "set-row-t" }, h("b", { text: w.name }),
+      h("small", { class: "muted", text: `${w.url} · ${cap(w.capacity)}${w.from_env ? " · from ARGUS_POOL_WORKERS" : ""}` })),
+    w.from_env ? null : h("div", { class: "set-row-r" },
+      switchEl(w.enabled, async (v) => { const r = await api(`/api/bip/workers/${w.id}`, { method: "PATCH", body: { enabled: v } }); toast(r.error || (v ? "Using it again" : "Paused: no new sessions go there"), !!r.error); renderSettings(); }, "Use this worker"),
+      setBtn("Remove", "trash", async () => {
+        if (!confirm(`Remove "${w.name}"? Sessions already open there keep running until they close, but Argus stops sending calls to them.`)) return;
+        const r = await api(`/api/bip/workers/${w.id}`, { method: "DELETE" }); toast(r.error || "Removed", !!r.error); renderSettings();
+      })));
+  const here = d.here || {};
+  return h("div", {},
+    h("p", { class: "muted", text: "One Argus runs as many browsers as its memory allows. For more, run extra Argus servers as workers. Keys and limits stay here; new sessions open here while there's room, then on the worker with the most room. Sessions with saved sign-ins or DevTools always stay here." }),
+    setRow("This Argus", `${here.live || 0}/${here.max || 0} browsers${here.free_mb != null ? ` · ${(here.free_mb / 1024).toFixed(1)} GB free` : ""}`, null),
+    ...d.workers.map(row),
+    h("div", { class: "ap-bar" }, h("span", { class: "spacer" }), setBtn("Add a worker", "plus", addWorker, true)));
+}
+
+function addWorker() {
+  modal((box, close) => {
+    const name = h("input", { class: "input", placeholder: "worker 1" });
+    const url = h("input", { class: "input", placeholder: "http://worker1:7860", spellcheck: false });
+    const key = h("input", { class: "input", type: "password", placeholder: "argus_bk_…", autocomplete: "off", spellcheck: false });
+    const save = h("button", { class: "btn", onclick: async () => {
+      save.disabled = true; save.textContent = "Checking…";
+      const r = await api("/api/bip/workers", { method: "POST", body: { name: name.value, url: url.value, key: key.value } });
+      save.disabled = false; save.textContent = "Add";
+      if (r.error) return toast(r.error, true);
+      toast("Worker added"); close(); renderSettings();
+    } }, "Add");
+    box.append(h("h2", { text: "Add a worker" }),
+      h("p", { class: "muted", text: "Another Argus server, started with ARGUS_WORKER_KEY (see deploy/docker/compose.pool.yaml), or one where you made a Browser API key for this Argus." }),
+      h("div", { class: "field" }, h("label", { text: "Name" }), name),
+      h("div", { class: "field" }, h("label", { text: "Address" }), url),
+      h("div", { class: "field" }, h("label", { text: "Its Browser API key" }), key),
+      h("div", { class: "modal-actions" }, h("button", { class: "btn ghost", onclick: close }, "Cancel"), save));
+  });
 }

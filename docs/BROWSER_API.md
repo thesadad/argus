@@ -159,7 +159,76 @@ mouse movement to pass bot detection, or rotate addresses. Those exist to get pa
 check automated visitors. If a site still says no after pacing and backoff, the answer is a person (see 4), the site's
 own API, or asking the site.
 
-## 7. Using it from elsewhere
+## 7. Signed agent identity (Web Bot Auth)
+
+Instead of disguising the browser, Argus can say who it is. With **Settings > Browser > Signed agent identity** on,
+every request Argus' browsers make carries a signature ([Web Bot Auth](https://datatracker.ietf.org/doc/draft-meunier-web-bot-auth-architecture/),
+built on RFC 9421 HTTP message signatures):
+
+```
+Signature-Agent: "https://argus.example.com"
+Signature-Input: sig1=("@authority" "signature-agent");created=…;keyid="…";alg="ed25519";expires=…;nonce="…";tag="web-bot-auth"
+Signature: sig1=:…:
+```
+
+Sites and their CDNs check the signature against the public key that Argus serves at
+`https://argus.example.com/.well-known/http-message-signatures-directory`. A site can then allow Argus on purpose,
+rather than guessing from how it looks. The private key never leaves Argus. Each signature covers one site and lasts
+60 seconds, so it can't be replayed elsewhere.
+
+To set it up:
+
+1. Run Argus at a public https address (docs/REMOTE.md, or the Docker setup in 10 and `deploy/docker`). The key directory must be
+   reachable there.
+2. In Settings > Browser, enter that address, save, and switch the identity on.
+3. **Check** sends a signed request to Cloudflare's test page. "Key not known yet" means the signature is well
+   formed and Cloudflare hasn't registered your key. "Verified" means it's recognised.
+4. Register with the sites or CDNs you use. For Cloudflare: dashboard > Manage Account > Configurations >
+   Bot Submission Form > Verification method: Request Signature, with your key directory address. Registration is
+   reviewed; it doesn't make every site let Argus in, and site owners still decide.
+
+## 8. Low-memory reading mode
+
+Sessions opened for a one-off read (extract, scrape, crawl) skip images, video, fonts and requests to other sites
+(ads, trackers, embedded widgets). Following links still works. On news sites this cuts memory a lot: BBC News went
+from about 386 MB to 89 MB per session in our measurement, with the same text read. If a read comes back almost
+empty (the page needs what was skipped), Argus reads it once more in full. Send `"lite": false` to read in full from
+the start. Your own sessions can ask for it with `POST /bip/v1/sessions {"lite": true}`.
+
+Argus also keeps memory free for the computer: **Settings > Browser > Memory to keep free** (700 MB by default). When
+free memory drops below it, Argus pauses the idlest browser before starting another, or answers that it's out of
+memory instead of slowing the machine down.
+
+## 9. More browsers: workers
+
+One Argus runs up to 200 browsers at once (Settings > Browser > Sessions at the same time), as memory allows. Plan
+roughly:
+
+| | Low-memory reads | Typical mix | Heavy pages |
+|---|---|---|---|
+| Per browser | ~90 MB | 150-250 MB | ~360 MB |
+| 100 browsers | ~12 GB | 20-25 GB | ~36 GB |
+| 1000 browsers | ~110 GB | 200-250 GB | ~360 GB |
+
+Add 25% headroom, and about one CPU core for every 3-5 browsers loading pages at the same moment.
+
+For more than one machine holds, run other Argus servers as **workers**. The main Argus keeps keys, limits,
+sign-ins and the audit log; workers only run browsers. New sessions open on the main Argus while it has room, then
+on the worker with the most room. Calls for a session go to wherever it is, so your code doesn't notice. Sessions
+with saved sign-ins or DevTools always stay on the main Argus. One-off reads (extract, scrape, crawl) also move to a
+worker when the main one is full.
+
+With Docker, `deploy/docker/compose.pool.yaml` starts a main Argus and two workers. Each worker runs with
+`ARGUS_WORKER_KEY`, a long random key that only it and the main Argus know, and `ARGUS_API_HOSTS`, the name the main
+Argus reaches it by. Workers answer the Browser API only; they have no sign-in page. Other ways to add one:
+
+- `ARGUS_POOL_WORKERS=http://worker1:7860,http://worker2:7860` with `ARGUS_POOL_KEY` on the main Argus;
+- or **Settings > Browser API > Workers > Add a worker** with its address and a Browser API key made on it.
+
+Keep workers on a private network. Watch and person links for a session on a worker point at that worker's own
+address, so for those to work from outside, give the worker a public https address too.
+
+## 10. Using it from elsewhere
 
 Locally the API is reachable from your own computer only. To use it from other machines, run Argus on a server with
 `--public-url` behind HTTPS (docs/REMOTE.md), or with Docker:
@@ -173,7 +242,7 @@ The Caddy example in `deploy/Caddyfile` leaves `/bip/v1/`, `/mcp` and `/watch/` 
 those carry their own keys and tokens. **Settings > Browser > Keep a browser ready** starts a browser in the background,
 so the first page opens at once.
 
-## 8. Links
+## 11. Links
 
 A **watch link** shows the session live, read-only. A **control link** lets a person click, scroll and type in the
 page they were sent to (there's no address bar) until they press **Done**. Links:

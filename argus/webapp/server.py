@@ -24,6 +24,8 @@ import secrets
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from collections import deque
 from datetime import datetime
@@ -141,9 +143,10 @@ PUBLIC = {"/login", "/invite", "/api/invite/info", "/api/invite/accept", "/api/l
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    if request.headers.get("host", "") not in STATE["hosts"]:
-        return JSONResponse({"error": "host not allowed"}, status_code=421)
     path = request.url.path
+    host = request.headers.get("host", "")
+    if host not in STATE["hosts"] and not (host in STATE.get("api_hosts", ()) and (path.startswith("/bip/v1/") or path == "/mcp")):
+        return JSONResponse({"error": "host not allowed"}, status_code=421)
     if path.startswith("/bip/v1/") or path == "/mcp":  # API keys (Bearer), not cookies: no sign-in, no CSRF to guard
         resp = await call_next(request)
         resp.headers["Cache-Control"] = "no-store"
@@ -153,7 +156,7 @@ async def guard(request: Request, call_next):
     if request.method not in ("GET", "HEAD"):
         if request.headers.get("origin") not in STATE["origins"] or request.headers.get("x-argus") != "1":
             return JSONResponse({"error": "cross-site request blocked"}, status_code=403)
-    public = path in PUBLIC or path.startswith("/p/") or path.startswith("/watch/") or path == "/static/watch.js" or path.startswith("/static/login") or path.startswith("/static/vendor/") or path == "/static/app.css"
+    public = path in PUBLIC or path.startswith("/p/") or path.startswith("/watch/") or path == "/static/watch.js" or path == "/.well-known/http-message-signatures-directory" or path.startswith("/static/login") or path.startswith("/static/vendor/") or path == "/static/app.css"
     user = None if public else session_user(request.cookies.get(COOKIE))
     if not public and not user:
         if path.startswith("/api/"):
@@ -1171,6 +1174,55 @@ async def bip_keys_update(kid: str, request: Request):
         return JSONResponse({"error": "No such key."}, status_code=404)
     security.AuditLog(st()).record("browser_api_key_changed", key=k["name"], key_id=kid, by=request.state.user.get("name"))
     return k
+
+
+@app.get("/api/bip/workers")
+async def bip_workers_list():
+    from ..bip import gateway, pool
+
+    def go():
+        rows = []
+        for w in pool.workers(enabled_only=False):
+            rows.append({**w.public(), "capacity": w.capacity(fresh=True) if w.enabled else None})
+        here = gateway.Gate.__new__(gateway.Gate)
+        here.bip = _bip(autostart=False)
+        local = here.local_capacity() if _bip_running() else {"live": 0, "max": 0, "free": 0}
+        return {"workers": rows, "here": local}
+    return await asyncio.to_thread(go)
+
+
+@app.post("/api/bip/workers")
+async def bip_workers_add(request: Request):
+    from ..bip import pool
+
+    b = await request.json()
+    try:
+        w = await asyncio.to_thread(pool.add, str(b.get("name") or ""), str(b.get("url") or ""), str(b.get("key") or ""))
+    except (ValueError, pool.WorkerError) as e:
+        return _err(e)
+    security.AuditLog(st()).record("browser_worker_added", worker=w.name, url=w.url, by=request.state.user.get("name"))
+    return {"ok": True, "worker": w.public()}
+
+
+@app.patch("/api/bip/workers/{wid}")
+async def bip_workers_set(wid: str, request: Request):
+    from ..bip import pool
+
+    b = await request.json()
+    if not pool.set_enabled(wid, bool(b.get("enabled"))):
+        return JSONResponse({"error": "No such worker (workers from ARGUS_POOL_WORKERS are changed there)."}, status_code=404)
+    return {"ok": True}
+
+
+@app.delete("/api/bip/workers/{wid}")
+def bip_workers_remove(wid: str, request: Request):
+    from ..bip import pool
+
+    w = pool.find(wid)
+    if not w or not pool.remove(wid):
+        return JSONResponse({"error": "No such worker (workers from ARGUS_POOL_WORKERS are removed there)."}, status_code=404)
+    security.AuditLog(st()).record("browser_worker_removed", worker=w.name, by=request.state.user.get("name"))
+    return {"ok": True}
 
 
 @app.delete("/api/bip/keys/{kid}")
@@ -2294,16 +2346,51 @@ def browser_settings():
     return {"max_sessions": int(saved.get("max_sessions") or bcfg.get("max_sessions", 10)),
             "channel": saved.get("channel") or bcfg.get("engine") or "auto", "autonomous": bool(saved.get("autonomous")),
             "site_gap_s": float(saved.get("site_gap_s", bcfg.get("site_gap_s", 1.0))), "prewarm": bool(saved.get("prewarm")),
-            "channels": [{"id": c, "label": l, "available": _channel_installed(c)} for c, l in BROWSER_CHANNELS]}
+            "min_free_mb": int(saved.get("min_free_mb") or bcfg.get("min_free_mb", 700)),
+            "max_cap": _bip_engine().MAX_CAP, "free_mb": _bip_engine().free_mb(),
+            "channels": [{"id": c, "label": l, "available": _channel_installed(c)} for c, l in BROWSER_CHANNELS],
+            "signed_agent": _signed_agent_info(saved)}
+
+
+def _bip_engine():
+    from ..bip import engine
+
+    return engine
+
+
+def _signed_agent_info(saved: dict) -> dict:
+    from ..bip import botauth
+
+    url = str(saved.get("signed_agent_url") or "")
+    base = STATE.get("base") or ""
+    ident = botauth.identity(st())
+    return {"on": bool(saved.get("signed_agent")), "url": url,
+            "suggested": base if base.startswith("https://") else "",
+            "keyid": ident.keyid, "directory": (url.rstrip("/") + botauth.DIRECTORY_PATH) if url else "",
+            "served_here": bool(url) and botauth.authority(url) in STATE.get("hosts", set())}
 
 
 @app.patch("/api/browser/settings")
 async def browser_settings_set(request: Request):
+    from ..bip import botauth
+
     body = await request.json()
 
     def upd(s):
         if "max_sessions" in body:
-            s["max_sessions"] = max(1, min(30, int(body["max_sessions"] or 10)))
+            s["max_sessions"] = max(1, min(_bip_engine().MAX_CAP, int(body["max_sessions"] or 10)))
+        if "min_free_mb" in body:
+            s["min_free_mb"] = max(0, min(65536, int(body["min_free_mb"] or 0)))
+        if "signed_agent_url" in body:
+            url = str(body["signed_agent_url"] or "").strip().rstrip("/")
+            why = botauth.agent_url_ok(url) if url else ""
+            if why:
+                raise ValueError(why)
+            s["signed_agent_url"] = url
+        if "signed_agent" in body:
+            if body["signed_agent"] and botauth.agent_url_ok(s.get("signed_agent_url", "")):
+                raise ValueError("Set the https:// address of this Argus first: sites fetch your public key from it.")
+            s["signed_agent"] = bool(body["signed_agent"])
         if body.get("channel") in dict(BROWSER_CHANNELS):
             s["channel"] = body["channel"]
         if "autonomous" in body:
@@ -2316,7 +2403,47 @@ async def browser_settings_set(request: Request):
         st().update("browser_settings", upd, {})
     except (TypeError, ValueError) as e:
         return _err(e)
+    if "signed_agent" in body:
+        security.AuditLog(st()).record("signed_agent_" + ("on" if body["signed_agent"] else "off"),
+                                       by=request.state.user.get("name"))
     return browser_settings()
+
+
+@app.get("/.well-known/http-message-signatures-directory")
+def signed_agent_directory(request: Request):
+    """This Argus' public signing key, for sites that check signed agents (Web Bot Auth). Public, and signed itself."""
+    from ..bip import botauth
+
+    saved = st().get("browser_settings", {}) or {}
+    if not saved.get("signed_agent"):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    body, headers = botauth.directory(botauth.identity(st()), request.headers.get("host", ""))
+    return Response(body, headers=headers, media_type=botauth.DIRECTORY_TYPE)
+
+
+@app.post("/api/browser/signed-agent/check")
+async def signed_agent_check():
+    """Send one signed request to Cloudflare's checker: 200 = verified, 401 = well-formed but not registered yet."""
+    from ..bip import botauth
+
+    saved = st().get("browser_settings", {}) or {}
+    url = str(saved.get("signed_agent_url") or "")
+    if botauth.agent_url_ok(url):
+        return _err("Set the https:// address of this Argus first.")
+    target = "https://crawltest.com/cdn-cgi/web-bot-auth"
+    headers = {**botauth.request_headers(botauth.identity(st()), target, url), "User-Agent": "Mozilla/5.0 (Argus)"}
+
+    def go():
+        try:
+            with urllib.request.urlopen(urllib.request.Request(target, headers=headers), timeout=15) as r:
+                return r.status, r.read(300).decode(errors="replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(300).decode(errors="replace")
+        except Exception as e:
+            return 0, str(e)[:200]
+    code, text = await asyncio.to_thread(go)
+    verdict = {200: "verified", 401: "signed correctly, key not registered yet"}.get(code, "not accepted")
+    return {"status": code, "verdict": verdict, "detail": text.strip()}
 
 
 # --------------------------------------------------------------------------- updates
@@ -3151,7 +3278,12 @@ def configure_access(port: int, public_url: str = "", host: str = "127.0.0.1") -
     STATE["hosts"] = {f"127.0.0.1:{port}", f"localhost:{port}"}
     STATE["origins"] = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     STATE["base"], STATE["secure"] = f"http://127.0.0.1:{port}", False
+    # pool workers: names the main Argus reaches this server by (e.g. worker1:7860), for the Browser API only
+    STATE["api_hosts"] = {h.strip().lower() for h in os.environ.get("ARGUS_API_HOSTS", "").split(",") if h.strip()}
     _gateway_base()
+    from ..bip import keys
+
+    keys.ensure_env_key()  # ARGUS_WORKER_KEY on a pool worker (raises if it's too short)
     if public_url:
         u = urllib.parse.urlsplit(public_url.strip().rstrip("/"))
         if u.scheme != "https" or not u.hostname or u.path or u.query or u.username:
@@ -3161,7 +3293,7 @@ def configure_access(port: int, public_url: str = "", host: str = "127.0.0.1") -
         STATE["origins"] = {f"https://{netloc}"}
         STATE["base"], STATE["secure"] = f"https://{netloc}", True
         _gateway_base()
-    elif host not in ("127.0.0.1", "localhost", "::1"):
+    elif host not in ("127.0.0.1", "localhost", "::1") and not STATE["api_hosts"]:
         raise ValueError("listening beyond this machine needs --public-url (and HTTPS in front); see docs/REMOTE.md")
 
 

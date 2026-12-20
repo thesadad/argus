@@ -129,7 +129,7 @@ def build_app(engine: Engine, token: str, idle_minutes: float = 30):
             s = await engine.create(b.get("owner") or agent(request), name=str(b.get("name") or ""),
                                     profile=str(b.get("profile", "default") or ""), engine=str(b.get("engine") or ""),
                                     headless=b.get("headless"), task=str(b.get("task") or ""),
-                                    devtools=bool(b.get("devtools")), ttl_minutes=float(b.get("ttl_minutes") or 0))
+                                    devtools=bool(b.get("devtools")), ttl_minutes=float(b.get("ttl_minutes") or 0), lite=bool(b.get("lite")))
         except BipError as e:
             return err(e)
         return s.info()

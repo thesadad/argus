@@ -15,7 +15,7 @@ H = {"X-Argus": "1", "Origin": ORIGIN}
 
 class FakeBIP:
     """Just enough of bip.client.BIP. One shared world, so a test can look at what the gateway did."""
-    world = {"sessions": {}, "acts": [], "next": 0, "check": None, "outcome": "content_ok"}
+    world = {"sessions": {}, "acts": [], "next": 0, "check": None, "outcome": "content_ok", "live": 0, "short_lite": False}
 
     def __init__(self, agent="owner", autostart=False):
         self.agent = agent
@@ -28,19 +28,22 @@ class FakeBIP:
             raise BipError("No browser session " + sid)
         return dict(self.world["sessions"][sid])
 
-    def create(self, name="", profile="default", engine="", headless=None, task="", devtools=False, ttl_minutes=0):
+    def create(self, name="", profile="default", engine="", headless=None, task="", devtools=False, ttl_minutes=0,
+               lite=False):
         self.world["next"] += 1
         sid = f"{self.world['next']:012x}"
         self.world["sessions"][sid] = {"id": sid, "owner": self.agent, "status": "active", "url": "https://example.com/",
                                        "last_used": time.time(), "profile": profile, "devtools": devtools,
                                        "downloads": [], "holder": self.agent, "lease_left": 600,
-                                       "ttl_minutes": ttl_minutes, "task": task}
+                                       "ttl_minutes": ttl_minutes, "task": task, "lite": lite}
         return dict(self.world["sessions"][sid])
 
     def act(self, sid, action, **args):
         self.world["acts"].append((self.agent, sid, action, args))
         if action == "read":
-            return {"ok": True, "text": "Example (https://example.com/)\n\n# Hello\n\nBody text."}
+            if self.world["short_lite"] and self.world["sessions"][sid].get("lite"):
+                return {"ok": True, "text": "Example (https://example.com/)\n\nLoading…"}
+            return {"ok": True, "text": "Example (https://example.com/)\n\n# Hello\n\n" + "Body text. " * 40}
         if action == "links":
             return {"ok": True, "text": '[{"url": "https://example.com/a", "text": "A"}]'}
         if action == "fields":
@@ -86,6 +89,9 @@ class FakeBIP:
     def profiles(self):
         return []
 
+    def metrics(self):
+        return {"sessions_live": self.world["live"], "max_sessions": 10, "free_mb": 4000, "low_memory": False}
+
 
 @pytest.fixture
 def api(isolated, monkeypatch):
@@ -93,7 +99,8 @@ def api(isolated, monkeypatch):
     from argus.bip import gateway
     from argus.webapp import server
 
-    FakeBIP.world = {"sessions": {}, "acts": [], "next": 0, "check": None, "outcome": "content_ok"}
+    FakeBIP.world = {"sessions": {}, "acts": [], "next": 0, "check": None, "outcome": "content_ok", "live": 0,
+                     "short_lite": False}
     monkeypatch.setattr(gateway, "BIP", FakeBIP)
     monkeypatch.setattr(server, "_bip", lambda autostart=False: FakeBIP("owner"))
     server.STATE["hosts"] = {"testserver"}

@@ -26,6 +26,8 @@ from datetime import datetime
 PREFIX = "argus_bk_"
 DEFAULT_SCOPES = {"act": True, "consequential": False, "cdp": False, "share": True}
 DEFAULT_LIMITS = {"sessions": 3, "hours_per_day": 4}
+MAX_SESSIONS = 200
+ENV_KEY_ID = "envworkerkey"  # the key a pool's main Argus uses on a worker, set with ARGUS_WORKER_KEY
 _TOUCH: dict[str, float] = {}
 
 
@@ -71,7 +73,7 @@ def _clean_limits(limits: dict | None) -> dict:
             n = float((limits or {}).get(k, v))
         except (TypeError, ValueError):
             n = v
-        out[k] = max(0, min(n, 50 if k == "sessions" else 24))
+        out[k] = max(0, min(n, MAX_SESSIONS if k == "sessions" else 24))
         if k == "sessions":
             out[k] = max(1, int(out[k]))
     return out
@@ -156,3 +158,31 @@ def agent_of(k: dict) -> str:
 def from_bearer(header: str) -> dict | None:
     m = re.fullmatch(r"Bearer\s+(\S+)", (header or "").strip())
     return verify(m.group(1)) if m else None
+
+
+def ensure_env_key() -> dict | None:
+    """On a pool worker: make sure the key in ARGUS_WORKER_KEY works (the main Argus calls this worker with it).
+
+    The key can open and read pages and act, but not do consequential things on its own, use DevTools or any
+    saved sign-ins. Set it to a long random value starting with argus_bk_ (python -c "import secrets;
+    print('argus_bk_' + secrets.token_urlsafe(32))"). Unset it to remove the key."""
+    import os
+
+    token = os.environ.get("ARGUS_WORKER_KEY", "").strip()
+    rows = [k for k in _all() if k["id"] != ENV_KEY_ID]
+    if not token:
+        if len(rows) != len(_all()):
+            _save(rows)
+        return None
+    if not token.startswith(PREFIX) or len(token) < len(PREFIX) + 32:
+        raise ValueError("ARGUS_WORKER_KEY must start with argus_bk_ and have at least 32 random characters after it.")
+    rec = {"id": ENV_KEY_ID, "name": "Pool (ARGUS_WORKER_KEY)", "hash": _hash(token), "hint": token[-4:],
+           "created": datetime.now().isoformat(timespec="seconds"), "last_used": None,
+           "scopes": _clean_scopes({"act": True, "consequential": False, "cdp": False, "share": True}),
+           "limits": _clean_limits({"sessions": MAX_SESSIONS, "hours_per_day": 0}), "profiles": [],
+           "untrusted": True, "disabled": False}
+    old = next((k for k in _all() if k["id"] == ENV_KEY_ID), None)
+    if old and old["hash"] == rec["hash"]:
+        return public(old)
+    _save(rows + [rec])
+    return public(rec)

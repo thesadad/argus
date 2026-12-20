@@ -11,7 +11,7 @@ A session is one isolated browser context (its own cookies and tabs) that belong
   it expires or is handed over (handoff). Paused or taken-over sessions refuse every agent until you let go.
 - Profiles: saved sign-ins (cookies, local storage), encrypted in Argus' store. A session starts from a profile and,
   when it closes or suspends, writes its sign-ins back.
-- Capacity: at most `browser.max_sessions` live contexts (default 10, up to 30; Settings → Browser). When full, the idlest session whose lease has
+- Capacity: at most `browser.max_sessions` live contexts (default 10, up to 200; Settings → Browser, or ARGUS_MAX_SESSIONS). When full, the idlest session whose lease has
   expired is suspended to make room; otherwise the request waits up to 30 s, then is refused.
 - Recording: every action is appended to sessions/<id>/events.jsonl with timings, the page before and after, a
   stable description of the element (role, name, CSS path) and, by default, a small screenshot. Replays re-run them.
@@ -35,18 +35,59 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
 from .. import security
-from . import policy, scripts
+from . import botauth, policy, scripts
 
 LEASE_S = 600
 WAIT_S = 30
 FRAME_S = 15  # live view: keep streaming this long after the last viewer request
 LIVE = ("active", "paused", "taken_over")
+MAX_CAP = 200                                # browser.max_sessions can go this high on a big server
+LITE_SKIP = ("image", "media", "font")      # what a reading-only (lite) session doesn't download
+
+
+_TWO_LEVEL = {"co", "com", "org", "net", "gov", "ac", "edu", "or", "ne", "go"}
+
+
+def site_of(url: str) -> str:
+    """The site a URL belongs to (example.co.uk for www.example.co.uk), roughly the registrable domain."""
+    labels = (urllib.parse.urlsplit(url).hostname or "").lower().split(".")
+    n = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in _TWO_LEVEL else 2
+    return ".".join(labels[-n:])
+
+
+def free_mb() -> int | None:
+    """Memory this computer can still give out, in MB (None if unknown). Linux, macOS and Windows."""
+    try:
+        if os.path.exists("/proc/meminfo"):
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) // 1024
+        if sys.platform == "darwin":
+            out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=3).stdout
+            page = int(re.search(r"page size of (\d+)", out).group(1))
+            n = sum(int(m) for k, m in re.findall(r"Pages (free|inactive|speculative|purgeable):\s+(\d+)", out))
+            return n * page // 2**20
+        if sys.platform == "win32":
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("len", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                            ("avail", ctypes.c_ulonglong)] + [(f"x{i}", ctypes.c_ulonglong) for i in range(5)]
+            m = MS()
+            m.len = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return int(m.avail // 2**20)
+    except Exception:
+        return None
+    return None
 CHROMIUM = ("chrome", "msedge", "chromium")
 CHECK_AFTER = ("open", "click", "click_xy", "type", "press", "back", "wait", "snapshot", "read")
 
@@ -92,6 +133,7 @@ class Session:
         self.load_ms: list[float] = []
         self.waiting_for = ""      # why it's paused for you (a CAPTCHA on a site, say)
         self.devtools = False      # its own browser that Playwright / CDP clients may connect to
+        self.lite = False          # reading only: skip images, video and fonts (much less memory)
         self.dt_proc = None
         self.dt_port = 0
         self.dt_browser = None
@@ -105,7 +147,7 @@ class Session:
                 "tabs": len([p for p in self.ctx.pages if not p.is_closed()]) if self.ctx else len(self.urls),
                 "created": self.created, "last_used": self.last_used, "steps": self.step,
                 "metrics": dict(self.m), "avg_load_ms": int(sum(self.load_ms) / len(self.load_ms)) if self.load_ms else None,
-                "waiting_for": self.waiting_for, "devtools": self.devtools,
+                "waiting_for": self.waiting_for, "devtools": self.devtools, "lite": self.lite,
                 "expires": int(self.expires) if self.expires else None,
                 "downloads": [os.path.basename(d) for d in self.downloads][-50:]}
 
@@ -131,12 +173,17 @@ class Engine:
         self.site_next: dict[str, float] = {}   # host -> earliest next page load (pacing)
         self.site_cool: dict[str, tuple[float, str]] = {}  # host -> (until, why) after a 429 / 503
         self.site_stats: dict[str, collections.Counter] = {}  # host -> page outcomes (content_ok, blocked...)
+        self._ident = None  # this install's signing key (signed agent identity), loaded when first needed
         self._load_sessions()
 
     # ------------------------------------------------------------------ config
     @property
     def max_sessions(self) -> int:
-        return max(1, min(30, int(self._settings().get("max_sessions") or self.bcfg.get("max_sessions", 10))))
+        n = self._settings().get("max_sessions") or os.environ.get("ARGUS_MAX_SESSIONS") or self.bcfg.get("max_sessions", 10)
+        try:
+            return max(1, min(MAX_CAP, int(n)))
+        except (TypeError, ValueError):
+            return 10
 
     def _settings(self) -> dict:
         """What you chose in Settings → Browser (overrides argus.yaml)."""
@@ -234,7 +281,7 @@ class Engine:
 
     def _save_meta(self, s: Session) -> None:
         meta = {k: getattr(s, k) for k in ("id", "owner", "name", "profile", "engine", "headless", "task", "created",
-                                           "status", "urls", "step", "devtools", "expires")}
+                                           "status", "urls", "step", "devtools", "expires", "lite")}
         meta["metrics"] = dict(s.m)
         p = self._sdir(s.id) / "session.json"
         p.write_text(json.dumps(meta))
@@ -254,6 +301,7 @@ class Engine:
             s.created, s.urls, s.step = m.get("created", _now()), m.get("urls", []), m.get("step", 0)
             s.devtools = bool(m.get("devtools"))
             s.expires = float(m.get("expires") or 0)
+            s.lite = bool(m.get("lite"))
             s.m.update(m.get("metrics", {}))
             s.status = "suspended"  # the host restarted: everything resumes on demand
             self.sessions[s.id] = s
@@ -341,13 +389,14 @@ class Engine:
 
     async def create(self, owner: str, name: str = "", profile: str = "default", engine: str = "",
                      headless: bool | None = None, task: str = "", devtools: bool = False,
-                     ttl_minutes: float = 0) -> Session:
+                     ttl_minutes: float = 0, lite: bool = False) -> Session:
         sid = secrets.token_hex(6)
         if headless is None:
             headless = bool(self.bcfg.get("headless", True))
         s = Session(sid, owner or "owner", name or f"{owner or 'owner'}-{sid[:4]}", _safe_name(profile) if profile else "",
                     (engine or self._settings().get("channel") or self.bcfg.get("engine") or "auto").lower(), headless, task)
         s.devtools = bool(devtools)
+        s.lite = bool(lite)
         if ttl_minutes and float(ttl_minutes) > 0:
             s.expires = _now() + min(float(ttl_minutes), 7 * 24 * 60) * 60
         self.sessions[sid] = s
@@ -372,6 +421,17 @@ class Engine:
                                "browser.max_sessions.")
             self.host_m["queued"] += 1
             await asyncio.sleep(0.5)
+        floor = int(self._settings().get("min_free_mb") or self.bcfg.get("min_free_mb", 700))
+        free = free_mb()
+        if free is not None and free < floor:
+            idle = [x for x in self.sessions.values() if x.status == "active" and x.lease_until < _now() and x is not s]
+            if idle:  # make room by pausing the idlest session (it resumes where it was)
+                await self.suspend(min(idle, key=lambda x: x.last_used).id, reason="low memory")
+            elif free < floor:
+                self.host_m["refused_memory"] += 1
+                raise BipError(f"This computer has only {free} MB of memory free (Argus keeps {floor} MB spare). "
+                               "Close some sessions, add a worker (Settings > Browser API > Workers), or lower "
+                               "Settings > Browser > Memory to keep free.")
         kw = {"viewport": {"width": 1280, "height": 860}, "accept_downloads": True, "locale": "en-US"}
         state = self._get_state(s)
         if state:
@@ -412,8 +472,42 @@ class Engine:
             s.m["blocked_requests"] += 1
             s.net.append({"t": _now(), "method": route.request.method, "url": url[:300], "status": "blocked", "why": why})
             await route.abort("blockedbyclient")
+            return
+        if s.lite and self._lite_skip(route.request):
+            s.m["lite_skipped"] += 1
+            await route.abort("blockedbyclient")
+            return
+        signer = self._signer()
+        if signer and url.startswith(("https://", "http://")):
+            ident, agent_url = signer
+            headers = {**route.request.headers, **botauth.request_headers(ident, url, agent_url)}
+            await route.continue_(headers=headers)
         else:
             await route.continue_()
+
+    @staticmethod
+    def _lite_skip(req) -> bool:
+        """Lite (reading-only) sessions skip images, video, fonts and other sites' requests (ads, trackers,
+        widgets): on a news site that's about three quarters of the memory. Page navigations always go through."""
+        if req.resource_type in LITE_SKIP:
+            return True
+        try:
+            if req.is_navigation_request() and req.frame.parent_frame is None:
+                return False
+            home = req.frame.page.main_frame.url
+        except Exception:
+            return False
+        return home.startswith("http") and site_of(req.url) != site_of(home)
+
+    def _signer(self):
+        """(identity, agent address) when Settings > Browser > Sign requests as this Argus is on."""
+        st = self._settings()
+        agent_url = str(st.get("signed_agent_url") or "").strip()
+        if not st.get("signed_agent") or botauth.agent_url_ok(agent_url) or not self.store:
+            return None
+        if self._ident is None:
+            self._ident = botauth.identity(self.store)
+        return self._ident, agent_url.rstrip("/")
 
     def _watch(self, s: Session, page) -> None:
         starts: dict = {}
@@ -1270,7 +1364,11 @@ class Engine:
         for s in live:
             self._meter_live_time(s)
         today = datetime.now().strftime("%Y-%m-%d")
-        return {"sessions_live": len(live), "max_sessions": self.max_sessions,
+        free = free_mb()
+        floor = int(self._settings().get("min_free_mb") or self.bcfg.get("min_free_mb", 700))
+        return {"sessions_live": len(live), "max_sessions": self.max_sessions, "free_mb": free,
+                "low_memory": free is not None and free < floor,
+                "signed_agent": bool(self._signer()),
                 "sessions_total": sum(1 for s in self.sessions.values() if s.status != "closed"),
                 "browsers": {f"{k[0]}{'' if k[1] else ' (visible)'}": self.engine_used.get(k[0]) for k in self.browsers},
                 "host": dict(self.host_m), "today": self.usage.get(today, {}), "sites": self.sites(30),

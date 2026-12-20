@@ -282,7 +282,9 @@ VIEWER = [
 ]
 OWNER_ONLY = [("POST", r"/api/password"), ("GET", r"/api/security/key"), ("POST", r"/api/security/key"),
               ("GET", r"/api/bip/keys"), ("POST", r"/api/bip/keys"), ("PATCH", r"/api/bip/keys/\w+"),
-              ("DELETE", r"/api/bip/keys/\w+")]  # keys reach your own browser and sign-ins
+              ("DELETE", r"/api/bip/keys/\w+"),  # keys reach your own browser and sign-ins
+              ("GET", r"/api/bip/workers"), ("POST", r"/api/bip/workers"), ("PATCH", r"/api/bip/workers/\w+"),
+              ("DELETE", r"/api/bip/workers/\w+"), ("POST", r"/api/browser/signed-agent/check")]
 
 
 def _match(rules, method: str, path: str) -> bool:

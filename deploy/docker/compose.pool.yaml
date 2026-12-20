@@ -1,0 +1,70 @@
+# Argus with worker servers: more browsers at once than one machine holds.
+#
+# The main Argus keeps keys, limits, sign-ins and the audit log. New Browser API sessions open on it while it has room,
+# then on the worker with the most room. Workers only answer the Browser API, to the main Argus' worker key.
+#
+#   1. Point a DNS record (argus.example.com) at the main server; open ports 80 and 443 only.
+#   2. In deploy/docker/.env:
+#        ARGUS_PUBLIC_URL=https://argus.example.com
+#        ARGUS_WORKER_KEY=argus_bk_<at least 32 random characters>   # python -c "import secrets;print('argus_bk_'+secrets.token_urlsafe(32))"
+#   3. docker compose -f deploy/docker/compose.pool.yaml up -d --build
+#
+# Memory: plan 150-250 MB per browser (about 90 MB in low-memory reading mode), plus 25%. Set each worker's
+# Settings > Browser > "Sessions at the same time" to match (here: ARGUS_MAX_SESSIONS). Workers on other machines:
+# run this file's "worker1" service there and list their addresses in ARGUS_POOL_WORKERS, over a private network.
+x-worker: &worker
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  restart: unless-stopped
+  shm_size: "2gb"
+  expose: ["7860"]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  argus:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    restart: unless-stopped
+    environment:
+      ARGUS_PUBLIC_URL: ${ARGUS_PUBLIC_URL:?set ARGUS_PUBLIC_URL in deploy/docker/.env}
+      ARGUS_POOL_WORKERS: http://worker1:7860,http://worker2:7860
+      ARGUS_POOL_KEY: ${ARGUS_WORKER_KEY:?set ARGUS_WORKER_KEY in deploy/docker/.env}
+    volumes: [argus-data:/data]
+    shm_size: "1gb"
+    expose: ["7860"]
+    security_opt: ["no-new-privileges:true"]
+
+  worker1:
+    <<: *worker
+    environment:
+      ARGUS_WORKER_KEY: ${ARGUS_WORKER_KEY}
+      ARGUS_API_HOSTS: worker1:7860
+      ARGUS_MAX_SESSIONS: "40"
+    volumes: [worker1-data:/data]
+
+  worker2:
+    <<: *worker
+    environment:
+      ARGUS_WORKER_KEY: ${ARGUS_WORKER_KEY}
+      ARGUS_API_HOSTS: worker2:7860
+      ARGUS_MAX_SESSIONS: "40"
+    volumes: [worker2-data:/data]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [argus]
+    ports: ["80:80", "443:443"]
+    environment:
+      ARGUS_HOST: ${ARGUS_PUBLIC_URL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  argus-data:
+  worker1-data:
+  worker2-data:
+  caddy-data:

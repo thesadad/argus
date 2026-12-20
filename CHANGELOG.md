@@ -28,6 +28,16 @@ include breaking changes.
 - **Pace per site and backoff** (Settings > Browser): one page load per site per second by default, and a pause when a
   site answers 429 or 503, for as long as its Retry-After asks. No proxies.
 - **DevTools sessions:** keys with the DevTools scope can drive a session of their own with Playwright or raw CDP.
+- **Signed agent identity (Web Bot Auth):** Argus' browsers can sign every request with an Ed25519 key (RFC 9421), and
+  Argus serves the public key at `/.well-known/http-message-signatures-directory`, so sites and CDNs such as
+  Cloudflare can recognise and allow it on purpose. Off by default; Settings > Browser, with a Check button.
+- **Low-memory reading mode:** one-off reads skip images, video, fonts and other sites' requests (BBC News: about
+  386 MB down to 89 MB per browser) and read again in full if almost nothing came through. `"lite"` on sessions.
+- **Memory to keep free** (Settings > Browser, 700 MB by default): Argus pauses the idlest browser or says no instead
+  of slowing the computer down. Up to 200 browsers at once (was 30), also via `ARGUS_MAX_SESSIONS`.
+- **Workers:** more Argus servers for more browsers. Sessions and one-off reads move to the roomiest worker when the
+  main Argus is full; keys, limits and the audit log stay on the main one. Settings > Browser API > Workers,
+  `ARGUS_POOL_WORKERS`, `ARGUS_WORKER_KEY`, and `deploy/docker/compose.pool.yaml`.
 - **Keep a browser ready** (Settings > Browser) and a Docker setup for servers (`deploy/docker/`).
 - **Page outcomes:** every page load says whether it got the content, a human check, a refusal, "too many requests",
   not found or a site error, even when Chrome shows its own error page. Extract and crawl return the outcome instead of

@@ -45,7 +45,7 @@ from fastapi import APIRouter, File, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .. import security
-from . import keys, policy
+from . import keys, policy, pool
 from .client import BIP
 from .engine import BipError
 
@@ -54,7 +54,8 @@ ACT_ACTIONS = {"click", "type", "select", "press", "click_xy", "upload"}
 SID = re.compile(r"[a-f0-9]{12}")
 LINK_MINUTES = 30
 BASE = {"url": "http://127.0.0.1:7860"}  # the web app sets this to where people reach it
-IDEM: dict[tuple[str, str], tuple[float, str]] = {}  # (key id, Idempotency-Key) -> (when, session id), 24 h
+IDEM: dict[tuple[str, str], tuple[float, str]] = {}
+LITE_RETRY_CHARS = 300  # a lite read with less text than this is read again in full  # (key id, Idempotency-Key) -> (when, session id), 24 h
 
 
 class GateError(Exception):
@@ -119,11 +120,64 @@ class Gate:
 
     # -- limits and ownership
     def sessions(self) -> list[dict]:
-        return [s for s in self.bip.sessions() if s["owner"] == self.agent]
+        out = [s for s in self.bip.sessions() if s["owner"] == self.agent]
+        by_worker: dict[str, list[str]] = {}
+        for sid, e in pool.open_for(self.key["id"]).items():
+            by_worker.setdefault(e["worker"], []).append(sid)
+        for wid, sids in by_worker.items():
+            w = pool.find(wid)
+            try:
+                rows = w.call("GET", "/bip/v1/sessions", timeout=10) if w else []
+            except pool.WorkerError:
+                continue
+            for r in rows if isinstance(rows, list) else []:
+                if r.get("id") in sids:
+                    out.append({**r, "worker": w.name})
+                    if r.get("status") == "closed":
+                        pool.mark_closed(r["id"])
+        return out
+
+    # -- the pool: sessions on other Argus servers
+    def _remote(self, sid: str) -> "pool.Worker | None":
+        w, e = pool.where(sid)
+        if not e or e["key"] != self.key["id"]:
+            return None
+        if not w:
+            raise GateError("That session's worker was removed from the pool.", 410)
+        return w
+
+    def _wcall(self, w: "pool.Worker", method: str, path: str, body: dict | None = None, **kw):
+        try:
+            return w.call(method, path, body, **kw)
+        except pool.WorkerError as e:
+            extra = {k: e.body[k] for k in ("needs_person", "person_url", "human_check", "solve_url") if k in e.body}
+            raise GateError(str(e), e.status if 400 <= e.status < 500 else 502, **extra) from None
+
+    def local_capacity(self) -> dict:
+        try:
+            m = self.bip.metrics()
+        except (BipError, AttributeError):
+            return {"live": 0, "max": 0, "free": 0}
+        low = bool(m.get("low_memory"))
+        return {"live": m.get("sessions_live", 0), "max": m.get("max_sessions", 0), "free_mb": m.get("free_mb"),
+                "low_memory": low, "free": 0 if low else max(0, m.get("max_sessions", 0) - m.get("sessions_live", 0))}
+
+    def _worker_for_new(self, need_local: bool = False) -> "pool.Worker | None":
+        if need_local or not pool.workers():
+            return None
+        return pool.pick(self.local_capacity()["free"])
 
     def own(self, sid: str) -> dict:
         if not SID.fullmatch(sid or ""):
             raise GateError("No such session.", 404)
+        w = self._remote(sid)
+        if w:
+            try:
+                return {**self._wcall(w, "GET", f"/bip/v1/sessions/{sid}", timeout=15), "worker": w.name}
+            except GateError as e:
+                if e.status == 404:
+                    pool.mark_closed(sid)
+                raise
         try:
             info = self.bip.session(sid)
         except BipError:
@@ -135,15 +189,17 @@ class Gate:
     def today_seconds(self) -> float:
         day = datetime.now().strftime("%Y-%m-%d")
         try:  # the host counts open sessions up to now when asked
-            return float(((self.bip.usage(1) or {}).get(day) or {}).get(self.agent, {}).get("browser_seconds", 0))
+            here = float(((self.bip.usage(1) or {}).get(day) or {}).get(self.agent, {}).get("browser_seconds", 0))
         except BipError:
-            return 0.0
+            here = 0.0
+        return here + pool.seconds_today(self.key["id"])
 
     def usage(self) -> dict:
         live = [s for s in self.sessions() if s["status"] in ("active", "paused", "taken_over")]
         return {"ok": True, "key": self.key["name"], "limits": self.key["limits"], "scopes": self.key["scopes"],
                 "profiles": self.key["profiles"], "sessions_live": len(live),
-                "browser_hours_today": round(self.today_seconds() / 3600, 3)}
+                "browser_hours_today": round(self.today_seconds() / 3600, 3),
+                "capacity": self.local_capacity()}
 
     def _check_limits(self) -> None:
         lim = self.key["limits"]
@@ -158,7 +214,7 @@ class Gate:
 
     # -- sessions
     def create(self, task: str = "", profile: str = "", headless: bool = True, devtools: bool = False,
-               ttl_minutes: float = 0, idem: str = "") -> dict:
+               ttl_minutes: float = 0, idem: str = "", lite: bool = False, local: bool = False) -> dict:
         idem = str(idem or "")[:200]
         now = time.time()
         for k in [k for k, v in IDEM.items() if now - v[0] > 86400]:
@@ -175,19 +231,41 @@ class Gate:
             raise GateError("This key may not open DevTools sessions (the cdp scope is off).", 403)
         self._check_limits()
         try:
-            s = self.bip.create(task=str(task or f"API: {self.key['name']}")[:120], profile=profile,
-                                headless=True if headless is None else bool(headless), devtools=bool(devtools),
-                                ttl_minutes=max(0.0, min(float(ttl_minutes or 0), 7 * 24 * 60)))
-        except BipError as e:
-            raise GateError(str(e), 409) from None
+            ttl = max(0.0, min(float(ttl_minutes or 0), 7 * 24 * 60))
         except (TypeError, ValueError):
             raise GateError("ttl_minutes must be a number.") from None
+        w = self._worker_for_new(need_local=local or devtools or bool(profile))
+        if w:  # this Argus is full: open it on the roomiest worker
+            try:
+                r = w.call("POST", "/bip/v1/sessions", {"task": str(task or f"API: {self.key['name']}")[:120],
+                                                        "headless": True if headless is None else bool(headless),
+                                                        "ttl_minutes": ttl, "lite": bool(lite)},
+                           headers={"Idempotency-Key": idem} if idem else None, timeout=60)
+            except pool.WorkerError:
+                r = None  # try here instead (it waits in line for a free slot)
+            if r and r.get("id"):
+                pool.remember(r["id"], w, self.key["id"])
+                if idem:
+                    IDEM[(self.key["id"], idem)] = (now, r["id"])
+                _audit("browser_api_session", self.key, session=r["id"], worker=w.name)
+                return {**r, "worker": w.name}
+        try:
+            s = self.bip.create(task=str(task or f"API: {self.key['name']}")[:120], profile=profile,
+                                headless=True if headless is None else bool(headless), devtools=bool(devtools),
+                                ttl_minutes=ttl, lite=bool(lite))
+        except BipError as e:
+            raise GateError(str(e), 409) from None
         if idem:
             IDEM[(self.key["id"], idem)] = (now, s["id"])
         _audit("browser_api_session", self.key, session=s["id"], profile=profile or None, devtools=bool(devtools))
         return s
 
     def close(self, sid: str) -> dict:
+        w = self._remote(sid)
+        if w:
+            r = self._wcall(w, "DELETE", f"/bip/v1/sessions/{sid}")
+            pool.mark_closed(sid)
+            return r
         info = self.own(sid)
         try:
             return self.bip.close(sid, save_profile=bool(info.get("profile")))
@@ -223,6 +301,19 @@ class Gate:
         args = {k: v for k, v in (args or {}).items() if v is not None}
         if action not in READ_ACTIONS | ACT_ACTIONS:
             raise GateError(f"Unknown action {action!r}. Use one of: {', '.join(sorted(READ_ACTIONS | ACT_ACTIONS))}.")
+        w = self._remote(sid)
+        if w:  # on a worker: its own key and rules apply there too (the stricter of the two wins)
+            if action in ACT_ACTIONS and not self.key["scopes"].get("act"):
+                raise GateError("This key can open and read pages only (the act scope is off).", 403)
+            if action == "open":
+                url = str(args.get("url", "")).strip()
+                why = policy.blocked_reason(url if "://" in url else "https://" + url, policy.cfg_of(self._cfg()))
+                if why:
+                    raise GateError(f"Blocked: {why}", 403)
+            r = self._wcall(w, "POST", f"/bip/v1/sessions/{sid}/act", {"action": action, "args": args})
+            if r.get("human_check"):
+                _audit("browser_api_human_check", self.key, session=sid, worker=w.name, **r["human_check"])
+            return r
         self.own(sid)
         if action in ACT_ACTIONS and not self.key["scopes"].get("act"):
             raise GateError("This key can open and read pages only (the act scope is off).", 403)
@@ -272,6 +363,9 @@ class Gate:
         return skills._cfg()
 
     def screenshot(self, sid: str) -> bytes:
+        w = self._remote(sid)
+        if w:
+            return self._wcall(w, "GET", f"/bip/v1/sessions/{sid}/screenshot")
         r = self.act(sid, "screenshot")
         m = re.search(r"Image saved: (\S+)", r.get("text", ""))
         if not m or not Path(m.group(1)).is_file():
@@ -279,12 +373,27 @@ class Gate:
         return Path(m.group(1)).read_bytes()
 
     # -- reading without managing a session
-    def _temp(self, task: str) -> str:
-        return self.create(task=task, ttl_minutes=30)["id"]  # closed by the host even if this request dies
+    def _temp(self, task: str, lite: bool = True) -> str:
+        # closed by the host even if this request dies; lite: no images, video, fonts or other sites' requests
+        return self.create(task=task, ttl_minutes=30, lite=lite, local=True)["id"]
+
+    def _temp_worker(self, path: str, body: dict) -> dict | None:
+        """A one-off read goes to a worker when this Argus is full."""
+        w = self._worker_for_new()
+        if not w:
+            return None
+        r = self._wcall(w, "POST", path, body, timeout=600)
+        if isinstance(r, dict) and r.get("session"):  # kept for a person (human check): remember where it is
+            pool.remember(r["session"], w, self.key["id"])
+        return {**r, "worker": w.name} if isinstance(r, dict) else r
 
     def extract(self, url: str, fmt: str = "markdown", max_chars: int = 20000, links: bool = False,
-                keep_on_check: bool = True, fields: dict | None = None) -> dict:
-        sid = self._temp(f"read {url[:80]}")
+                keep_on_check: bool = True, fields: dict | None = None, lite: bool = True) -> dict:
+        remote = self._temp_worker("/bip/v1/scrape" if links else "/bip/v1/extract",
+                                   {"url": url, "format": fmt, "max_chars": max_chars, "fields": fields, "lite": lite})
+        if remote is not None:
+            return remote
+        sid = self._temp(f"read {url[:80]}", lite=lite)
         keep = False
         try:
             r = self.act(sid, "open", {"url": url})
@@ -307,6 +416,9 @@ class Gate:
             body = self.act(sid, "read", {"format": "text" if fmt == "text" else "markdown",
                                           "max_chars": max(500, min(int(max_chars or 20000), 200000))})["text"]
             title, _, content = body.partition("\n\n")
+            if lite and len(content.strip()) < LITE_RETRY_CHARS and not fields:
+                keep = False  # almost nothing came through: the page needs the parts lite skips. Once more, in full
+                return {**self.extract(url, fmt, max_chars, links, keep_on_check, fields, lite=False), "lite": False}
             out = {"ok": True, "url": r.get("url") or url, "outcome": outcome,
                    "title": re.sub(r"\s*\(https?://\S+\)$", "", title), "content": content}
             if fields:
@@ -322,6 +434,10 @@ class Gate:
                     pass
 
     def crawl(self, url: str, max_pages: int = 10, same_site: bool = True, max_chars: int = 8000) -> dict:
+        remote = self._temp_worker("/bip/v1/crawl", {"url": url, "max_pages": max_pages, "same_site": same_site,
+                                                     "max_chars": max_chars})
+        if remote is not None:
+            return remote
         max_pages = max(1, min(int(max_pages or 10), 50))
         start = url if "://" in url else "https://" + url
         root = urllib.parse.urlsplit(start)
@@ -456,7 +572,7 @@ async def create(request: Request):
     idem = request.headers.get("idempotency-key", "")
     return await _run(request, lambda g: g.create(str(b.get("task") or ""), str(b.get("profile") or ""),
                                                   b.get("headless", True), bool(b.get("devtools")),
-                                                  b.get("ttl_minutes") or 0, idem))
+                                                  b.get("ttl_minutes") or 0, idem, bool(b.get("lite"))))
 
 
 @router.get("/bip/v1/sessions/{sid}")
@@ -494,6 +610,14 @@ async def upload(sid: str, request: Request, file: UploadFile = File(...)):
     if len(data) > 50_000_000:
         return _fail(GateError("Files up to 50 MB.", 413))
     name = re.sub(r"[^\w.\- ]", "_", Path(file.filename or "upload").name)[:120] or "upload"
+    w = g._remote(sid)
+    if w:  # the session is on a worker: the file goes there
+        body, ctype = pool.multipart("file", name, data)
+        try:
+            return await asyncio.to_thread(g._wcall, w, "POST", f"/bip/v1/sessions/{sid}/files", None,
+                                           raw=body, content_type=ctype)
+        except GateError as e:
+            return _fail(e)
     d = _data_dir() / "bip" / "uploads" / sid
     d.mkdir(parents=True, exist_ok=True)
     (d / name).write_bytes(data)
@@ -508,6 +632,18 @@ async def downloads(sid: str, request: Request):
 
 @router.get("/bip/v1/sessions/{sid}/downloads/{name}")
 async def download(sid: str, name: str, request: Request):
+    def remote(g: Gate):
+        w = g._remote(sid)
+        if not w:
+            return None
+        return g._wcall(w, "GET", f"/bip/v1/sessions/{sid}/downloads/{urllib.parse.quote(name)}", timeout=300)
+    got = await _run(request, remote)
+    if isinstance(got, Response):
+        return got
+    if got is not None:
+        safe = re.sub(r"[^\w.\- ]", "_", name)
+        return Response(got, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}"'})
     r = await _run(request, lambda g: g.own(sid))
     if isinstance(r, Response):
         return r
@@ -522,6 +658,11 @@ async def links(sid: str, request: Request):
     b = await _json(request)
 
     def go(g: Gate):
+        w = g._remote(sid)
+        if w:
+            if not g.key["scopes"].get("share"):
+                raise GateError("This key may not make links (the share scope is off).", 403)
+            return g._wcall(w, "POST", f"/bip/v1/sessions/{sid}/links", b)
         g.own(sid)
         if not g.key["scopes"].get("share"):
             raise GateError("This key may not make links (the share scope is off).", 403)
@@ -537,14 +678,15 @@ async def extract(request: Request):
     b = await _json(request)
     fields = b.get("fields") if isinstance(b.get("fields"), dict) else None
     return await _run(request, lambda g: g.extract(str(b.get("url") or ""), str(b.get("format") or "markdown"),
-                                                   b.get("max_chars") or 20000, fields=fields))
+                                                   b.get("max_chars") or 20000, fields=fields,
+                                                   lite=b.get("lite", True) is not False))
 
 
 @router.post("/bip/v1/scrape")
 async def scrape(request: Request):
     b = await _json(request)
     return await _run(request, lambda g: g.extract(str(b.get("url") or ""), "markdown", b.get("max_chars") or 20000,
-                                                   links=True))
+                                                   links=True, lite=b.get("lite", True) is not False))
 
 
 @router.post("/bip/v1/crawl")
