@@ -46,7 +46,7 @@
     ctx.append(el("span", "", hint));
     keys.replaceChildren();
     if (info.hotkey && info.hotkey !== "off") { keys.append(el("kbd", "", prettyKey(info.hotkey))); keys.append(" opens · "); }
-    keys.append(el("kbd", "", "Tab")); keys.append(" switches · "); keys.append(el("kbd", "", "Esc")); keys.append(" closes");
+    keys.append(el("kbd", "", "Tab")); keys.append(" switches · "); keys.append(el("kbd", "", navigator.platform.startsWith("Mac") ? "⌘M" : "Ctrl+M")); keys.append(" talk · "); keys.append(el("kbd", "", "Esc")); keys.append(" closes");
   }
 
   async function loadDesk() {
@@ -110,9 +110,9 @@
     grow();
   }
 
-  async function send(text, quiet) {
+  async function send(text, quiet, spoken) {
     text = String(text || "").trim();
-    if (!text || busy) return;
+    if (!text || busy) return "";
     if (!quiet) autoSteps = 0;
     setBusy(true);
     out.hidden = false; foot.hidden = false;
@@ -146,8 +146,55 @@
       if (mode === "show" && answerText && autoSteps < MAX_AUTO) out.appendChild(el("div", "bar-hint", "Click where the pointer shows. Argus shows the next step when you do."));
       setBusy(false);
       grow();
+      if (spoken && answerText && !(live && live.on) && window.ArgusVoice) window.ArgusVoice.speak(answerText);
+    }
+    return answerText;
+  }
+
+  // ---- voice: push-to-talk and live mode
+  const micB = $("b-mic"), liveB = $("b-live");
+  let rec = null, live = null;
+  function micState(s) {
+    micB.classList.toggle("on", s === "listening");
+    micB.classList.toggle("wait", s === "thinking");
+    micB.setAttribute("aria-pressed", String(s === "listening"));
+    if (s === "listening") inp.placeholder = "Listening… pause when you're done";
+    else if (s === "thinking") inp.placeholder = "Turning your words into text…";
+    else setMode(mode);
+  }
+  async function talk() {
+    if (!window.ArgusVoice) return;
+    if (rec && rec.active) { rec.stop(); return; }
+    window.ArgusVoice.hush();
+    rec = new window.ArgusVoice.Recorder({ onPhase: micState, onLevel: (l) => micB.style.setProperty("--lvl", l.toFixed(2)) });
+    try {
+      const r = await rec.start();
+      micState("idle");
+      if (r.stop) { if (busy) stopB.onclick(); return; }
+      if (!r.text) return;
+      if (busy) { inp.value = r.text; return; }
+      send(r.text, false, true);
+    } catch (e) {
+      micState("idle");
+      out.hidden = false; out.appendChild(el("div", "bar-err", e.message || String(e))); grow();
     }
   }
+  micB.onclick = talk;
+  async function toggleLive() {
+    if (!window.ArgusVoice) return;
+    if (live && live.on) { live.stop(); return; }
+    live = new window.ArgusVoice.Live({
+      frontApp: () => info.front_app,
+      runTask: async (task, m) => { if (m && m !== mode) setMode(m); while (busy) await new Promise((r) => setTimeout(r, 300)); return (await send(task)) || "Done."; },
+      stopTask: async () => { if (busy) await stopB.onclick(); },
+      onState: (s) => { liveB.classList.toggle("on", s !== "off"); liveB.setAttribute("aria-pressed", String(s !== "off"));
+        liveB.textContent = { off: "Live", connecting: "Connecting…", listening: "Live · listening", hearing: "Live · hearing you", thinking: "Live · thinking", working: "Live · Argus is on it" }[s] || "Live"; },
+      onSaid: (who, text) => { if (who === "error") { out.hidden = false; out.appendChild(el("div", "bar-err", text)); grow(); } },
+    });
+    try { await live.start(); } catch (e) { out.hidden = false; out.appendChild(el("div", "bar-err", e.message || String(e))); grow(); }
+  }
+  liveB.onclick = toggleLive;
+  if (window.ArgusVoice) window.ArgusVoice.settings().then((c) => { liveB.hidden = !c.live; });
 
   // Follow along: when you click the pointer Argus showed, ask for the next step (even with the bar closed).
   async function follow() {
@@ -186,7 +233,8 @@
     if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(inp.value); }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); hide(true); }
+    if (e.key === "Escape") { e.preventDefault(); if (rec && rec.active) rec.stop(); else if (live && live.on) live.stop(); else hide(true); }
+    else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "m") { e.preventDefault(); talk(); }
     else if (e.key === "Tab" && !e.shiftKey && document.activeElement === inp) { e.preventDefault(); setMode(mode === "show" ? "do" : "show"); }
   });
   document.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => { setMode(b.dataset.mode); inp.focus(); }));

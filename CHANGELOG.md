@@ -7,6 +7,16 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Voice** (Settings → Voice). Press the mic in the chat or the Argus bar (or ⌘M / Ctrl+M) and speak; Argus listens
+  until you pause. Speech-to-text runs on this computer with faster-whisper (`pip install 'argus[voice]'`, model
+  downloads once) and falls back to your own OpenAI or Groq key only if it isn't installed or you choose it. Clips are
+  never stored. Saying just "stop" stops whatever Argus is doing. Answers can be read aloud with your computer's own
+  voices.
+- **Live conversation** in the Argus bar (needs an OpenAI key): a continuous voice conversation through OpenAI's
+  Realtime model over WebRTC. Argus mints a 10-minute key for the page, so your API key never reaches it. The live
+  model can't act itself: it hands each task to Argus (`ask_argus`), which runs it with the usual tools and
+  approvals, can look at the app in front only with the screen switch on (`look_at_screen`), and can stop Argus.
+  The desktop app now declares microphone use and lets only its own local page use the mic (never the camera).
 - **Screen and pointer** (Settings → Desktop apps, off by default): Argus can look at an app's window and click, drag,
   scroll and type at positions in it, for apps whose controls it can't read (photo, video and sound editors, design
   tools, games). New tools `desktop_look` (controls first, a screenshot when they aren't enough), `desktop_do`

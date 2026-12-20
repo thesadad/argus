@@ -70,6 +70,8 @@ if sys.platform == "darwin":
                     "LSApplicationCategoryType": "public.app-category.productivity",
                     "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0",
                     "NSUserNotificationAlertStyle": "banner",
+                    "NSMicrophoneUsageDescription": "Argus listens only while the mic button is lit, to turn what you "
+                                                    "say into text. Clips are never stored.",
                     "NSAppleEventsUsageDescription": "Argus operates the apps you allow in Settings → Desktop apps, "
                                                      "and only after you approve each action."},
     )

@@ -67,7 +67,7 @@ UPLOADS.mkdir(parents=True, exist_ok=True)
 IMAGES = Path(CFG["data_dir"]) / "images"
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; "
-       "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+       "connect-src 'self' https://api.openai.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 SEC_HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
                "Cross-Origin-Resource-Policy": "same-origin",
@@ -137,7 +137,7 @@ def _set_cookie(resp, token: str):
 
 # The OAuth callback is reached from the provider's site, so the SameSite=Strict session cookie isn't sent with it.
 # It is safe without one: it only accepts a single-use state that a signed-in session created minutes earlier.
-PUBLIC = {"/overlay", "/bar", "/static/overlay.js", "/static/bar.js", "/static/bar.css",  # no data: they ask the API
+PUBLIC = {"/overlay", "/bar", "/static/overlay.js", "/static/bar.js", "/static/bar.css", "/static/voice.js",  # no data: they ask the API
           "/login", "/invite", "/api/invite/info", "/api/invite/accept", "/api/login", "/api/login/info", "/api/login/reveal", "/api/login/link", "/auth/magic", "/favicon.svg", "/api/oauth/reddit/callback",
           "/api/oauth/mcp/callback"}
 
@@ -2351,6 +2351,79 @@ async def desktop_permission(request: Request):
     except desktopctl.DesktopError as e:
         return _err(e)
     return {"permissions": perms}
+
+
+# --------------------------------------------------------------------------- voice
+
+@app.get("/api/voice")
+def voice_get():
+    from argus import voice
+
+    return voice.status()
+
+
+@app.patch("/api/voice")
+async def voice_set(request: Request):
+    from argus import voice
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can change voice settings"}, status_code=403)
+    try:
+        voice.save_settings(await request.json())
+    except (voice.VoiceError, ValueError, TypeError) as e:
+        return _err(e)
+    return voice.status()
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request: Request):
+    """Push-to-talk: the recorded clip in the body. Never stored."""
+    from argus import voice
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can talk to Argus by voice"}, status_code=403)
+    body = await request.body()
+    try:
+        return await asyncio.to_thread(voice.transcribe, body, request.headers.get("content-type", "audio/webm"))
+    except voice.VoiceError as e:
+        return _err(e)
+    except Exception as e:  # a broken clip or a provider error: say so, don't crash the page
+        return _err(RuntimeError(f"couldn't turn that into text ({type(e).__name__})"))
+
+
+@app.post("/api/voice/live")
+async def voice_live(request: Request):
+    """Live mode: a short-lived OpenAI Realtime key for the page (your API key stays here)."""
+    from argus import voice
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can use live mode"}, status_code=403)
+    try:
+        front = str((await request.json()).get("front_app") or "")[:80]
+    except Exception:
+        front = ""
+    try:
+        r = await asyncio.to_thread(voice.live_session, re.sub(r"[^\w .&'()-]", "", front))
+    except voice.VoiceError as e:
+        return _err(e)
+    return JSONResponse(r, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/voice/look")
+async def voice_look(request: Request, app_name: str = ""):
+    """Live mode's look_at_screen: a picture of the app in front, only with the screen switch on and never a blocked app."""
+    import base64
+
+    from argus import desktopctl, screenctl
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner's screen"}, status_code=403)
+    try:
+        shot = await asyncio.to_thread(screenctl.capture, app_name)
+        data = base64.b64encode(Path(shot.path).read_bytes()).decode()
+    except desktopctl.DesktopError as e:
+        return _err(e)
+    return {"image": "data:image/jpeg;base64," + data, "app": app_name}
 
 
 @app.get("/api/overlay")

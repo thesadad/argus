@@ -270,6 +270,9 @@ svg.i.sm { width: 15px; height: 15px; } svg.i.lg { width: 22px; height: 22px; }
 .send { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: var(--bg); transition: transform .1s, opacity .15s; }
 .send:disabled { opacity: .25; cursor: default; }
 .send.stop { background: var(--elev-2); color: var(--text); }
+.icon-btn.mic { --lvl: 0; box-shadow: 0 0 0 calc(var(--lvl) * 6px) var(--accent-soft, rgba(124,108,255,.25)); transition: box-shadow .08s, background .15s; }
+.icon-btn.mic.on { background: var(--danger); color: #fff; }
+.icon-btn.mic.wait { opacity: .6; cursor: progress; }
 .disclaimer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
 
 /* drawer */

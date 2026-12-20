@@ -6,6 +6,7 @@
 <title>Argus bar</title>
 <link rel="stylesheet" href="/static/bar.css?v=__V__">
 <script src="/static/toollabels.js?v=__V__" defer></script>
+<script src="/static/voice.js?v=__V__" defer></script>
 <script src="/static/bar.js?v=__V__" defer></script>
 </head>
 <body class="bar">
@@ -13,6 +14,8 @@
     <div class="bar-row">
       <img class="bar-eye" id="b-eye" src="/favicon.svg?v=__V__" alt="">
       <input id="b-in" type="text" autocomplete="off" spellcheck="false" placeholder="Ask Argus…" aria-label="Ask Argus">
+      <button type="button" class="bar-btn mic" id="b-mic" title="Talk (Argus listens until you pause)" aria-label="Talk" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button type="button" class="bar-btn live" id="b-live" title="Live conversation (OpenAI Realtime)" aria-label="Live conversation" aria-pressed="false" hidden>Live</button>
       <div class="seg" role="radiogroup" aria-label="How Argus helps">
         <button type="button" data-mode="show" role="radio" title="Argus points; you click">Show me</button>
         <button type="button" data-mode="do" role="radio" title="Argus does it, asking first where it matters">Do it</button>

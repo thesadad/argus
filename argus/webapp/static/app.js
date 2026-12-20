@@ -15,6 +15,7 @@ const ICONS = {
   plug: '<path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
@@ -470,7 +471,7 @@ function schedule(m) { if (rafPending.has(m)) return; rafPending.add(m); request
 function scrollDown(force) { const c = $("chat"); if (force || c.scrollHeight - c.scrollTop - c.clientHeight < 240) c.scrollTop = c.scrollHeight; }
 
 // ---------------------------------------------------------------- send / stream
-async function send() {
+async function send(spoken) {
   const text = $("input").value.trim();
   if (!text || S.streaming) return;
   if (!S.brain) { openOnboarding(); return; }
@@ -493,7 +494,7 @@ async function send() {
       while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) handle(JSON.parse(line), m); }
     }
   } catch (e) { if (e.name !== "AbortError") m.error("Connection lost: " + e.message); }
-  finally { setStreaming(false); m.finish(); setDeep(false); loadConvs(); }
+  finally { setStreaming(false); m.finish(); setDeep(false); loadConvs(); if (spoken === true && window.ArgusVoice) window.ArgusVoice.speak(m.t.content || ""); }
 }
 function handle(ev, m) {
   switch (ev.type) {
@@ -515,6 +516,29 @@ function setStreaming(on) {
 }
 async function stopRun() { if (S.conv) await api("/api/stop", { method: "POST", body: { conversation_id: S.conv } }); S.ctrl?.abort(); }
 $("sendBtn").onclick = () => S.streaming ? stopRun() : send();
+
+// ---------------------------------------------------------------- voice (push-to-talk; ⌘M / Ctrl+M)
+let micRec = null;
+async function talk() {
+  if (!window.ArgusVoice) return;
+  if (micRec && micRec.active) { micRec.stop(); return; }
+  window.ArgusVoice.hush();
+  const b = $("micBtn"), inp = $("input"), ph = inp.placeholder;
+  micRec = new window.ArgusVoice.Recorder({
+    onPhase: (p) => { b.classList.toggle("on", p === "listening"); b.classList.toggle("wait", p === "thinking");
+      inp.placeholder = p === "listening" ? "Listening… pause when you're done" : "Turning your words into text…"; },
+    onLevel: (l) => b.style.setProperty("--lvl", l.toFixed(2)) });
+  try {
+    const r = await micRec.start();
+    if (r.stop) { if (S.streaming) stopRun(); toast("Stopped"); return; }
+    if (!r.text) return;
+    inp.value = (inp.value.trim() ? inp.value.trim() + " " : "") + r.text; autosize();
+    if (!S.streaming) send(true);
+  } catch (e) { toast(e.message || String(e)); }
+  finally { b.classList.remove("on", "wait"); inp.placeholder = ph; }
+}
+$("micBtn").onclick = talk;
+document.addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "m") { e.preventDefault(); talk(); } });
 
 // ---------------------------------------------------------------- composer
 const input = $("input");

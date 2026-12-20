@@ -11,7 +11,7 @@ const SET_SECTIONS = [
   ["Engine", [["briefing", "Daily briefing", "sun"], ["models", "Models", "cpu"], ["learning", "Learning", "brain"],
     ["memory", "Memory", "search"], ["knowledge", "Knowledge graph", "share"], ["evidence", "Evidence", "shield"],
     ["watches", "Watches", "radar"]]],
-  ["Abilities", [["mcp", "Connected apps", "plug"], ["skills", "Skills", "sparkles"], ["browser", "Browser", "globe"], ["browserapi", "Browser API", "code"], ["apps", "Desktop apps", "monitor"]]],
+  ["Abilities", [["mcp", "Connected apps", "plug"], ["skills", "Skills", "sparkles"], ["browser", "Browser", "globe"], ["browserapi", "Browser API", "code"], ["apps", "Desktop apps", "monitor"], ["voice", "Voice", "mic"]]],
 ];
 
 function settingsOpen(sec) {
@@ -102,6 +102,32 @@ const SET_FN = {
   evidence: (soft) => apEvidence(soft),
   watches: (soft) => apWatches(soft),
   apps: (soft) => apApps(soft),
+  async voice() {
+    const d = await api("/api/voice");
+    const save = async (patch) => { const r = await api("/api/voice", { method: "PATCH", body: patch }); toast(r.error || "Saved", !!r.error); if (window.ArgusVoice) window.ArgusVoice.settings(true); renderSettings(true); };
+    const sel = (opts, value, key) => { const e = h("select", { class: "input ap-time" }, ...opts.map(([v, t]) => h("option", { value: v, text: t }))); e.value = value; e.onchange = () => save({ [key]: e.value }); return e; };
+    const stt = sel([["auto", "Automatic"], ["local", "On this computer"], ["cloud", "Your AI provider"]], d.stt, "stt");
+    const where = d.local ? "On-device speech-to-text is installed: your voice never leaves this computer."
+      : "On-device speech-to-text isn't installed. Install it with pip install 'argus[voice]' (the model downloads once, about 140 MB)." + (d.cloud ? ` Until then Argus uses your ${d.cloud} key.` : "");
+    const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+    if (window.speechSynthesis && !voices.length) speechSynthesis.addEventListener("voiceschanged", () => { if (SET.sec === "voice" && T.view === "settings") renderSettings(true); }, { once: true });
+    const vsel = h("select", { class: "input ap-time" }, h("option", { value: "", text: "System default" }),
+      ...voices.filter((v) => !d.language || v.lang.toLowerCase().startsWith(d.language)).map((v) => h("option", { value: v.name, text: `${v.name} (${v.lang})` })));
+    vsel.value = d.voice || ""; vsel.onchange = () => save({ voice: vsel.value });
+    const lang = h("input", { class: "input ap-time", value: d.language || "", placeholder: "auto", maxlength: 3, style: "width:70px" });
+    lang.onchange = () => save({ language: lang.value.trim() });
+    return h("div", {},
+      h("p", { class: "muted", text: "Press the mic (or ⌘M / Ctrl+M) in the chat or the Argus bar and speak; Argus listens until you pause. Say “stop” to stop whatever Argus is doing." }),
+      setRow("Speech to text", where, stt),
+      setRow("Model size", "Bigger understands more accents and noise but is slower. Small is about 460 MB.", sel([["tiny", "Tiny (fastest)"], ["base", "Base"], ["small", "Small (most accurate)"]], d.local_model, "local_model")),
+      setRow("Language", "A code like en, bn or de, or empty to detect it each time.", lang),
+      setRow("Speak answers", "Read answers aloud after you talk to Argus, with your computer's own voices (nothing leaves it).", switchEl(!!d.speak, (v) => save({ speak: v }))),
+      setRow("Voice", null, vsel, setBtn("Try", "play", () => window.ArgusVoice && window.ArgusVoice.speak("Hi, I'm Argus. This is how I sound.", true))),
+      setRow("Live conversation", d.live
+        ? "In the Argus bar, Live starts a continuous voice conversation through OpenAI's Realtime model (uses your OpenAI key, billed by OpenAI). It hands every task to Argus, which still asks before anything that sends, buys or deletes."
+        : "Connect an OpenAI key in Settings → Models to talk with Argus continuously in the Argus bar.",
+        d.live ? sel(d.live_voices.map((v) => [v, v[0].toUpperCase() + v.slice(1)]), d.live_voice, "live_voice") : null));
+  },
   mcp: () => setMcp(),
   pages: () => setPages(),
   people: () => setPeople(),

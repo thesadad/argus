@@ -82,6 +82,34 @@ def _menu(win, comp=None) -> list:
     ]
 
 
+def _allow_mic_mac() -> bool:
+    """Let Argus's own page use the microphone in the Mac window (push-to-talk and live voice). pywebview's web view
+    has no handler for it, so WebKit would refuse. Only the local Argus origin and only the microphone (never the
+    camera); macOS still asks you once whether Argus may use the microphone."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import objc
+        from webview.platforms import cocoa
+    except Exception:
+        return False
+    sel = b"webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:"
+    delegate = cocoa.BrowserView.BrowserDelegate
+    if delegate.instancesRespondToSelector_(sel):
+        return True
+
+    def handler(self, webview, origin, frame, kind, decision):
+        host = str(origin.host() or "") if origin is not None else ""
+        ok = host in ("127.0.0.1", "localhost", "::1") and int(kind) == 1  # WKMediaCaptureTypeMicrophone
+        decision(1 if ok else 2)  # WKPermissionDecisionGrant / Deny
+
+    try:
+        objc.classAddMethods(delegate, [objc.selector(handler, selector=sel, signature=b"v@:@@@q@?")])
+        return True
+    except Exception:
+        return False
+
+
 def _window(url: str) -> bool:
     """Show Argus in a native window until it is closed. False if this computer can't show one."""
     try:
@@ -94,6 +122,7 @@ def _window(url: str) -> bool:
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     store = os.path.join(skills._cfg()["data_dir"], "window")
     os.makedirs(store, mode=0o700, exist_ok=True)
+    _allow_mic_mac()
     win = webview.create_window("Argus", url, width=1320, height=880, min_size=(760, 520),
                                 background_color="#0f0f14", text_select=True, zoomable=True)
     from . import companion
