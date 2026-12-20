@@ -168,6 +168,7 @@ class Platform:
     def key(self, combo: str): raise self.unsupported("pressing keys")
     def at(self, x, y) -> dict: return {"app": "", "role": "", "label": "", "secure": False}
     def esc_down(self) -> bool: return False
+    def button_down(self) -> bool: return False  # is your left mouse button down right now (no permission needed)
     def secure_input(self) -> bool: return False
     def activate(self, app: str): desktopctl.backend().call("focus", app=app)
 
@@ -290,6 +291,8 @@ class MacPlatform(Platform):
             import ApplicationServices as AX
 
             err, el = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateSystemWide(), x, y, None)
+            if not err and el is not None and AX.AXUIElementGetPid(el, None)[1] == os.getpid():
+                el = None  # Argus's own overlay: the window list above already says what's really there
             texts = []
             for _ in range(3):  # the element and up to two parents: a label inside a button names the button
                 if err or el is None:
@@ -312,6 +315,10 @@ class MacPlatform(Platform):
     def esc_down(self):
         Q = self.Q
         return bool(Q.CGEventSourceKeyState(Q.kCGEventSourceStateHIDSystemState, 53))
+
+    def button_down(self):
+        Q = self.Q
+        return bool(Q.CGEventSourceButtonState(Q.kCGEventSourceStateHIDSystemState, Q.kCGMouseButtonLeft))
 
     def secure_input(self):
         try:
@@ -459,6 +466,9 @@ class WinPlatform(Platform):
     def esc_down(self):
         return bool(self.u.GetAsyncKeyState(0x1B) & 0x8000)
 
+    def button_down(self):
+        return bool(self.u.GetAsyncKeyState(0x01) & 0x8000)
+
     def secure_input(self):
         try:
             raw = desktopctl._run(["powershell", "-NoProfile", "-Command",
@@ -558,6 +568,7 @@ def reset() -> None:
 def stop(why: str) -> None:
     with _LOCK:
         STATE["stop"] = why
+    overlay.note(f"Stopped: {why}")
 
 
 def _watch_esc() -> None:
@@ -761,8 +772,17 @@ def run(app: str, steps: list[dict]) -> list[str]:
     plat, done = platform(), []
     _awake()
     check()
-    plat.activate(app)
-    time.sleep(0.15)
+    overlay.acting(app)
+    try:
+        plat.activate(app)
+        time.sleep(0.15)
+        _steps(app, steps, approved, plat, done)
+    finally:
+        overlay.acting(None)
+    return done
+
+
+def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str]) -> None:
     for n, s in enumerate(steps, 1):
         check()
         op = s["op"]
@@ -776,6 +796,9 @@ def run(app: str, steps: list[dict]) -> list[str]:
                 if op != "move" and desktopctl.CONSEQUENTIAL.search(label) and label[:60] not in approved:
                     raise DesktopError(f"stopped before pressing \"{label[:60]}\": that one needs your OK. Use "
                                        f"desktop_click_at for it on its own")
+                if op != "move":
+                    overlay.action(x, y, f"{'Right-clicking' if op == 'right' else 'Clicking'} "
+                                         f"{chr(8220) + label[:40] + chr(8221) if label else 'here'}")
                 _glide(x, y)
                 check()
                 if op != "move":
@@ -789,6 +812,7 @@ def run(app: str, steps: list[dict]) -> list[str]:
                 x, y, what = _target(app, s)
                 _guard_spot(app, x, y, what)
                 x2, y2 = _shot(app).to_screen(s["x2"], s["y2"])
+                overlay.action(x2, y2, "Dragging here")
                 _glide(x, y)
                 plat.button(x, y, True)
                 steps_n = 12
@@ -811,6 +835,7 @@ def run(app: str, steps: list[dict]) -> list[str]:
                 else:
                     if plat.secure_input():
                         raise DesktopError("refused: a password field has the keyboard (Argus never types there)")
+                    overlay.action(None, None, f"Typing {chr(8220)}{text[:30]}{'…' if len(text) > 30 else ''}{chr(8221)}")
                     STATE["own_keys"] = True
                     try:
                         plat.type_text(text)
@@ -837,7 +862,6 @@ def run(app: str, steps: list[dict]) -> list[str]:
         done.append(preview(app, [s])[0] if op not in ("move", "wait") else op)
         STATE["active"] = time.time()
         time.sleep(0.06)  # let the app draw before the next step
-    return done
 
 
 # --------------------------------------------------------------------------- tools
@@ -919,3 +943,6 @@ def desktop_click_at(app: str, x: float, y: float, button: str = "left", count: 
     op = "right" if button == "right" else ("double" if int(count or 1) == 2 else "click")
     step = {"op": op, "x": float(x), "y": float(y)}
     return desktopctl._safe(lambda: "Done in {}: {}.".format(app, "; ".join(run(app, [step]))))
+
+
+from . import overlay  # noqa: E402  (what Argus draws on screen; it registers desktop_show)

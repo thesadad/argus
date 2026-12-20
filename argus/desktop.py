@@ -54,7 +54,7 @@ def _serve() -> str:
     return link
 
 
-def _menu(win) -> list:
+def _menu(win, comp=None) -> list:
     import webbrowser
 
     from webview.menu import Menu, MenuAction, MenuSeparator
@@ -66,6 +66,7 @@ def _menu(win) -> list:
     web = lambda url: (lambda: webbrowser.open(url))  # noqa: E731
     return [
         Menu("File", [MenuAction("New chat", js("showView && showView('chat'); newChat()")),
+                      *([MenuAction("Ask from the bar", comp.toggle)] if comp else []),
                       MenuSeparator(),
                       MenuAction("Reload", js("location.reload()"))]),
         Menu("Go", [MenuAction("Chat", view("chat")), MenuAction("Team", view("team")),
@@ -95,8 +96,11 @@ def _window(url: str) -> bool:
     os.makedirs(store, mode=0o700, exist_ok=True)
     win = webview.create_window("Argus", url, width=1320, height=880, min_size=(760, 520),
                                 background_color="#0f0f14", text_select=True, zoomable=True)
+    from . import companion
+
+    comp = companion.attach(webview, f"http://127.0.0.1:{PORT}", win)  # the bar (hotkey) and the on-screen overlay
     try:
-        webview.start(menu=_menu(win), private_mode=False, storage_path=store)
+        webview.start(comp.started if comp else None, menu=_menu(win, comp), private_mode=False, storage_path=store)
     except Exception as e:
         print(f"Argus: couldn't open a native window ({e}); using your browser instead.", file=sys.stderr)
         return False

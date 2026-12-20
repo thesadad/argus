@@ -91,6 +91,10 @@ def save_settings(patch: dict) -> dict:
         from . import screenctl
 
         screenctl.save_settings(patch)
+    if "hotkey" in patch or "overlay" in patch:
+        from . import overlay
+
+        overlay.save_settings(patch)
     return settings()
 
 
@@ -509,9 +513,11 @@ def screenshot(app: str) -> Path:
 def status() -> dict:
     from . import screenctl
 
+    from . import overlay
+
     sc = screenctl.settings()
     return {**settings(), "platform": backend().name, "always_blocked": sorted(ALWAYS_BLOCKED),
-            "screen": sc["screen"], "pointer_speed": sc["pointer_speed"]}
+            "screen": sc["screen"], "pointer_speed": sc["pointer_speed"], **overlay.settings()}
 
 
 # --------------------------------------------------------------------------- tools

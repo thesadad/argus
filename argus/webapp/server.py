@@ -137,7 +137,8 @@ def _set_cookie(resp, token: str):
 
 # The OAuth callback is reached from the provider's site, so the SameSite=Strict session cookie isn't sent with it.
 # It is safe without one: it only accepts a single-use state that a signed-in session created minutes earlier.
-PUBLIC = {"/login", "/invite", "/api/invite/info", "/api/invite/accept", "/api/login", "/api/login/info", "/api/login/reveal", "/api/login/link", "/auth/magic", "/favicon.svg", "/api/oauth/reddit/callback",
+PUBLIC = {"/overlay", "/bar", "/static/overlay.js", "/static/bar.js", "/static/bar.css",  # no data: they ask the API
+          "/login", "/invite", "/api/invite/info", "/api/invite/accept", "/api/login", "/api/login/info", "/api/login/reveal", "/api/login/link", "/auth/magic", "/favicon.svg", "/api/oauth/reddit/callback",
           "/api/oauth/mcp/callback"}
 
 
@@ -199,6 +200,18 @@ def index():
 @app.get("/login")
 def login_page():
     return _page("login.html")
+
+
+# The desktop app's overlay (a transparent window over the screen) and bar (opened with a hotkey). The pages are
+# public so a window that opens before the sign-in finishes never shows a login form; their data needs sign-in.
+@app.get("/overlay")
+def overlay_page():
+    return _page("overlay.html")
+
+
+@app.get("/bar")
+def bar_page():
+    return _page("bar.html")
 
 
 @app.get("/favicon.svg")
@@ -863,6 +876,9 @@ async def chat(request: Request):
         if item:
             conv["purpose"] = item["id"]
     persona = str(body.get("persona") or CFG["persona"])
+    bar = bool(body.get("bar")) and me.get("id", "owner") == "owner"  # asked from the bar over another app
+    bar_mode = "show" if body.get("mode") == "show" else "do"
+    front_app = re.sub(r"[^\w .&'()+-]", "", str(body.get("front_app") or ""))[:60].strip()
     if body.get("deep"):
         text = f"Use deep_search to research this thoroughly, then give a well-structured, cited answer:\n\n{text}"
     q: queue.Queue = queue.Queue()
@@ -886,6 +902,15 @@ async def chat(request: Request):
         purpose = next((m.get("prompt", "") for m in _menu() if m["kind"] == "chat" and m["id"] == conv.get("purpose")), "")
         cfg = {**CFG, "model": model, "persona": persona, "think": bool(body.get("think")), "effort": effort, "purpose": purpose}
         cfg.update(team.authority_cfg(business.authority(), cfg))  # the owner's "how much may Argus do alone" setting
+        if bar:
+            from argus import overlay
+
+            cfg["purpose"] = (purpose + "\n\n" if purpose else "") + overlay.bar_prompt(bar_mode, front_app)
+            if bar_mode == "show":  # "Show me": Argus may look and point, never click or type
+                cfg["only_tools"] = [t for t in (cfg.get("only_tools") or skills.enabled_skills(cfg))
+                                     if security.TOOL_RISK.get(t) != "desktop"]
+            overlay.clear()
+            overlay.working(True, front_app)
         if me.get("id", "owner") != "owner":  # someone else: no access to the owner's personal side
             from argus import people
 
@@ -942,6 +967,10 @@ async def chat(request: Request):
             turn["error"] = f"{type(e).__name__}: {security.redact(str(e))}"
             q.put({"type": "error", "text": turn["error"]})
         finally:
+            if bar:
+                from argus import overlay
+
+                overlay.working(False)
             conv["messages"] = agent.messages
             conv["tainted"] = agent.tainted
             conv["claude_session"] = agent.claude_session
@@ -2279,12 +2308,43 @@ async def desktop_get():
     return {**st, "apps": apps, "error": error}
 
 
+@app.get("/api/desktop/status")
+def desktop_status():
+    """Settings only (no app list): what the bar needs to explain what it can do."""
+    from argus import desktopctl
+
+    return desktopctl.status()
+
+
 @app.patch("/api/desktop")
 async def desktop_set(request: Request):
     from argus import desktopctl
 
-    desktopctl.save_settings(await request.json())
+    try:
+        desktopctl.save_settings(await request.json())
+    except desktopctl.DesktopError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
     return await desktop_get()
+
+
+@app.get("/api/overlay")
+async def overlay_get(request: Request, since: int = -1):
+    """What the overlay draws. Long poll: answers when something changed after version `since`."""
+    from argus import overlay
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner's screen has an overlay"}, status_code=403)
+    return await asyncio.to_thread(overlay.wait, since, 25 if since >= 0 else 0)
+
+
+@app.post("/api/overlay/clear")
+async def overlay_clear(request: Request):
+    from argus import overlay
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner's screen has an overlay"}, status_code=403)
+    overlay.clear()
+    return {"ok": True}
 
 
 @app.get("/api/desktop/read")

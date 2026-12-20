@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Argus bar</title>
+<link rel="stylesheet" href="/static/bar.css?v=__V__">
+<script src="/static/toollabels.js?v=__V__" defer></script>
+<script src="/static/bar.js?v=__V__" defer></script>
+</head>
+<body class="bar">
+  <div class="bar-card" id="b-card">
+    <div class="bar-row">
+      <img class="bar-eye" id="b-eye" src="/favicon.svg?v=__V__" alt="">
+      <input id="b-in" type="text" autocomplete="off" spellcheck="false" placeholder="Ask Argus…" aria-label="Ask Argus">
+      <div class="seg" role="radiogroup" aria-label="How Argus helps">
+        <button type="button" data-mode="show" role="radio" title="Argus points; you click">Show me</button>
+        <button type="button" data-mode="do" role="radio" title="Argus does it, asking first where it matters">Do it</button>
+      </div>
+      <button type="button" class="bar-btn danger" id="b-stop" hidden>Stop</button>
+    </div>
+    <div class="bar-ctx" id="b-ctx"></div>
+    <div class="bar-out" id="b-out" hidden aria-live="polite"></div>
+    <div class="bar-foot" id="b-foot" hidden>
+      <a id="b-open">Open in Argus</a><span>·</span><a id="b-new">New question</a><span class="sp"></span>
+      <span id="b-keys"></span>
+    </div>
+  </div>
+</body>
+</html>

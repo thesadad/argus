@@ -644,6 +644,12 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   call. It reads controls first and looks only when that isn't enough. Move the mouse or press Esc twice and it stops
   at once; buttons that send, buy, delete or publish always ask, even inside a batch; before each click it checks
   that the spot belongs to the app you approved. Off by default, separately from app control (Autopilot → Apps).
+- **Ask from any app.** In the desktop app, press ⌘⇧Space (Ctrl+Alt+Space on Windows) over any app and a small Argus
+  bar opens on top of it. **Show me** points at what to click, one step at a time, with a pointer, rings, arrows and
+  a caption drawn over the app; click where it points and the next step appears. It never touches anything. **Do it**
+  does the task with the screen and pointer tools, and you see a ring where each click lands. Approvals appear in the
+  bar, Stop is one click away, and the bar steps aside while Argus works. The drawing layer lets your clicks through
+  and is left out of screenshots. Change the shortcut or turn the drawing off in Autopilot → Apps.
 
 Agents can use this too: `start_goal`, `goal_status`, `watch_create`, `watch_alerts`, `evidence_for`, `check_claims`,
 `draft_skill`, `search_everything`, `briefing`, `meeting_prep` and, in the chat only, the `desktop_*` tools. Starting a goal, creating a watch and drafting a skill need your OK after outside content.

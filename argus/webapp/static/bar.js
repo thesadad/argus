@@ -1,0 +1,206 @@
+// The Argus bar: opened from any app with a hotkey (desktop app). "Show me" = Argus points on screen and you click;
+// "Do it" = Argus does it, asking first where it matters. Answers stream from /api/chat like the main chat.
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const inp = $("b-in"), out = $("b-out"), ctx = $("b-ctx"), foot = $("b-foot"), stopB = $("b-stop"), eye = $("b-eye"),
+    card = $("b-card"), keys = $("b-keys");
+  const api = () => (window.pywebview && window.pywebview.api) || null;
+  const params = new URLSearchParams(location.search);
+  const transparent = !!params.get("t");
+  if (transparent) document.body.classList.add("t");
+  const MAX_AUTO = 15; // "Show me" follows your clicks for at most this many steps in a row
+
+  let mode = localStorage.getItem("argus-bar-mode") === "show" ? "show" : "do";
+  let info = { front_app: params.get("app") || "", hotkey: "" }, desk = null;
+  let cid = null, busy = false, pending = 0, autoSteps = 0, lastFollowed = null, ctrl = null;
+  let answer = null, answerText = "", status = null;
+
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-argus": "1" }, body: JSON.stringify(body) });
+  const label = (t) => (typeof window.toolLabel === "function" ? window.toolLabel(t) : String(t || "").replace(/_/g, " "));
+  const prettyKey = (k) => String(k || "").split("+").map((p) => ({ cmd: "⌘", ctrl: navigator.platform.startsWith("Mac") ? "⌃" : "Ctrl+", alt: navigator.platform.startsWith("Mac") ? "⌥" : "Alt+", shift: navigator.platform.startsWith("Mac") ? "⇧" : "Shift+", space: "Space" }[p] || p.toUpperCase())).join("");
+
+  function grow() {
+    const a = api();
+    if (a) a.grow(Math.ceil(card.offsetHeight + (transparent ? 22 : 0)));
+  }
+  new ResizeObserver(grow).observe(card);
+
+  function setMode(m) {
+    mode = m;
+    localStorage.setItem("argus-bar-mode", m);
+    document.querySelectorAll(".seg button").forEach((b) => { const on = b.dataset.mode === m; b.classList.toggle("on", on); b.setAttribute("aria-checked", String(on)); });
+    const app = info.front_app;
+    inp.placeholder = m === "show" ? (app ? `What do you want to do in ${app}? Argus will point the way` : "What do you want to do? Argus will point the way")
+      : (app ? `What should Argus do in ${app}?` : "What should Argus do?");
+    renderCtx();
+  }
+
+  function renderCtx() {
+    ctx.replaceChildren();
+    if (info.front_app) ctx.append(el("span", "chip", info.front_app));
+    let hint = mode === "show" ? "Argus points, you click. It shows the next step when you do." : "Argus does it and asks before anything that sends, buys or deletes.";
+    if (desk && !desk.enabled) hint = "App control is off: turn it on in Argus → Autopilot → Apps to let Argus see this window.";
+    else if (desk && !desk.screen && mode === "show") hint = "Turn on “screen and pointer” in Autopilot → Apps so Argus can point at things.";
+    ctx.append(el("span", "", hint));
+    keys.replaceChildren();
+    if (info.hotkey && info.hotkey !== "off") { keys.append(el("kbd", "", prettyKey(info.hotkey))); keys.append(" opens · "); }
+    keys.append(el("kbd", "", "Tab")); keys.append(" switches · "); keys.append(el("kbd", "", "Esc")); keys.append(" closes");
+  }
+
+  async function loadDesk() {
+    try { const r = await fetch("/api/desktop/status", { cache: "no-store" }); if (r.ok) desk = await r.json(); } catch (e) { /* offline */ }
+    renderCtx();
+  }
+
+  function setBusy(on) {
+    busy = on;
+    eye.classList.toggle("busy", on);
+    stopB.hidden = !on;
+    inp.disabled = on;
+    if (!on) inp.focus();
+  }
+
+  function renderAnswer() {
+    if (!answer) return;
+    answer.replaceChildren(...answerText.replace(/\*\*/g, "").split(/\n{2,}/).filter((p) => p.trim()).map((p) => el("p", "", p.trim())));
+  }
+
+  function setStatus(text, blocked) {
+    if (!status) { status = el("div", "bar-step"); out.appendChild(status); }
+    status.className = "bar-step" + (blocked ? " blocked" : "");
+    status.textContent = text;
+  }
+
+  function approvalCard(ev) {
+    pending++;
+    const a = api(); if (a) a.show();
+    const box = el("div", "bar-ask");
+    box.append(el("b", "", `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""));
+    const acts = el("div", "acts"), yes = el("button", "bar-btn primary", "Allow"), no = el("button", "bar-btn", "Don't allow");
+    const answer = async (allow) => {
+      acts.replaceChildren(el("span", "bar-hint", allow ? "Allowed." : "Not allowed."));
+      pending = Math.max(0, pending - 1);
+      try { await post("/api/approve", { id: ev.id, allow }); } catch (e) { /* the request expires by itself */ }
+    };
+    yes.onclick = () => answer(true); no.onclick = () => answer(false);
+    acts.append(yes, no); box.append(acts);
+    box.dataset.id = ev.id;
+    out.appendChild(box);
+    yes.focus();
+  }
+
+  function handle(ev) {
+    switch (ev.type) {
+      case "conversation": cid = ev.id; break;
+      case "text": answerText += ev.text; renderAnswer(); break;
+      case "tool_call": setStatus(`${label(ev.name)}…`); break;
+      case "tool_result": if (status) status.textContent = label(ev.name); break;
+      case "blocked": setStatus(ev.reason || "Blocked", true); break;
+      case "approval": approvalCard(ev); break;
+      case "approval_done": {
+        const box = out.querySelector(`.bar-ask[data-id="${ev.id}"] .acts`);
+        if (box && box.querySelector("button")) { box.replaceChildren(el("span", "bar-hint", ev.allow ? "Allowed." : "Not allowed (no answer in time).")); pending = Math.max(0, pending - 1); }
+        break;
+      }
+      case "error": out.appendChild(el("div", "bar-err", ev.text)); break;
+      default: break;
+    }
+    grow();
+  }
+
+  async function send(text, quiet) {
+    text = String(text || "").trim();
+    if (!text || busy) return;
+    if (!quiet) autoSteps = 0;
+    setBusy(true);
+    out.hidden = false; foot.hidden = false;
+    if (!cid) out.replaceChildren();
+    if (status) { status.remove(); status = null; }
+    out.appendChild(el("div", "bar-msg-you", quiet ? "✓ Done. Next step…" : text));
+    answer = el("div", "bar-answer"); answerText = ""; out.appendChild(answer);
+    inp.value = "";
+    ctrl = new AbortController();
+    try {
+      const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, headers: { "content-type": "application/json", "x-argus": "1" },
+        body: JSON.stringify({ message: text, conversation_id: cid, bar: true, mode, front_app: info.front_app }) });
+      if (r.status === 401) throw new Error("Open Argus and sign in first.");
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Argus answered ${r.status}`); }
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (line) { try { handle(JSON.parse(line)); } catch (e) { /* a partial line */ } }
+        }
+      }
+    } catch (e) {
+      if (e.name !== "AbortError") out.appendChild(el("div", "bar-err", e.message || String(e)));
+    } finally {
+      if (status) { status.remove(); status = null; }
+      if (mode === "show" && answerText && autoSteps < MAX_AUTO) out.appendChild(el("div", "bar-hint", "Click where the pointer shows. Argus shows the next step when you do."));
+      setBusy(false);
+      grow();
+    }
+  }
+
+  // Follow along: when you click the pointer Argus showed, ask for the next step (even with the bar closed).
+  async function follow() {
+    let since = -1;
+    for (;;) {
+      try {
+        const r = await fetch(`/api/overlay?since=${since}`, { cache: "no-store" });
+        if (!r.ok) throw new Error(String(r.status));
+        const st = await r.json();
+        since = st.v;
+        if (lastFollowed === null) lastFollowed = st.followed;
+        if (st.followed > lastFollowed) {
+          lastFollowed = st.followed;
+          if (mode === "show" && cid && !busy && autoSteps < MAX_AUTO) { autoSteps++; send("Done. What's next?", true); }
+        }
+        const a = api(); if (a) a.step_aside(!!st.acting);
+      } catch (e) {
+        since = -1;
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+    }
+  }
+
+  function hide(giveBack) { const a = api(); if (a) a.hide(giveBack); }
+
+  window.barOpened = (i) => {
+    info = Object.assign(info, i || {});
+    setMode(mode);
+    loadDesk();
+    inp.disabled = busy;
+    inp.focus(); inp.select();
+    grow();
+  };
+
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(inp.value); }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); hide(true); }
+    else if (e.key === "Tab" && !e.shiftKey && document.activeElement === inp) { e.preventDefault(); setMode(mode === "show" ? "do" : "show"); }
+  });
+  document.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => { setMode(b.dataset.mode); inp.focus(); }));
+  stopB.onclick = async () => {
+    if (cid) { try { await post("/api/stop", { conversation_id: cid }); } catch (e) { /* stopping anyway */ } }
+    if (ctrl) ctrl.abort();
+  };
+  $("b-new").onclick = () => { cid = null; autoSteps = 0; out.replaceChildren(); out.hidden = true; foot.hidden = true; post("/api/overlay/clear", {}).catch(() => {}); inp.focus(); grow(); };
+  $("b-open").onclick = () => { const a = api(); if (a) a.open_main(cid || ""); else window.open("/", "_blank"); };
+  // Clicking into another app closes the bar when Argus isn't working or waiting for you (the pointer stays up).
+  window.addEventListener("blur", () => { setTimeout(() => { if (!busy && !pending && !document.hasFocus()) hide(false); }, 150); });
+  window.addEventListener("pywebviewready", () => { const a = api(); if (a) a.info().then((i) => { info = Object.assign(info, i || {}); setMode(mode); }); });
+
+  setMode(mode);
+  loadDesk();
+  follow();
+})();

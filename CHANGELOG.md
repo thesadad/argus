@@ -14,6 +14,11 @@ include breaking changes.
   approved and isn't a blocked app; send/buy/delete/publish buttons always ask, even inside a batch; moving the mouse
   or pressing Esc twice stops it; it never types into password fields. Pointer speed: easy to follow, fast or
   instant. macOS, Windows, and Linux on X11.
+- **Ask from any app** (desktop app): ⌘⇧Space (Ctrl+Alt+Space on Windows) opens a small Argus bar over the app
+  you're in. **Show me** draws a pointer, rings, arrows and a caption over the app and moves to the next step when you
+  click where it points; it can't click or type. **Do it** does the task, and a ring shows where each click lands.
+  Approvals and Stop are in the bar, which steps aside while Argus works. The drawing layer lets clicks through and is
+  left out of screenshots. Shortcut and drawing settings in Autopilot → Apps; also File → Ask from the bar.
 
 ## [0.5.1] - 2026-12-20
 

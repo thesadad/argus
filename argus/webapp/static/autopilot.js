@@ -627,6 +627,7 @@ async function apApps(soft) {
       ...[["watch", "Easy to follow"], ["fast", "Fast"], ["instant", "Instant"]].map(([v, label]) =>
         h("button", { class: "chip" + (d.pointer_speed === v ? " on" : ""), "aria-pressed": String(d.pointer_speed === v), onclick: () => save({ pointer_speed: v }, "Pointer speed: " + label.toLowerCase()) }, label))) : null,
     d.screen ? h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "Before every click Argus checks what's under that spot: it must be the app you asked about, never a blocked one. Buttons that send, buy, pay, delete or publish always ask you, even inside a batch. It never types while a password field has the keyboard. Only the last few screenshots are kept, in Argus' own data; a cloud AI model receives the ones it looks at. macOS asks once for Screen Recording and Accessibility." })) : null,
+    apBarSettings(d, save),
     h("div", { class: "ap-row3" }, apField("Only these apps", allowed), apField("Never these apps", blockedTa)),
     h("div", { class: "ap-bar" }, h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => save({ allowed: allowed.value, blocked: blockedTa.value }) }, "Save lists")),
     d.enabled ? h("div", { class: "section-title", text: "Open apps" }) : null,
@@ -634,6 +635,25 @@ async function apApps(soft) {
       onclick: () => look(a.name) }, a.name, a.front ? " ·" : ""))) : null,
     viewer,
     h("details", { class: "ap-log" }, h("summary", { text: "Always blocked" }), h("p", { class: "muted small", text: d.always_blocked.join(", ") })));
+}
+
+// The bar you open with a hotkey over any app, and the layer that draws Argus' pointer and highlights on screen.
+function apBarSettings(d, save) {
+  if (!("hotkey" in d)) return null;
+  const mac = d.platform === "macos";
+  const keys = mac ? [["cmd+shift+space", "⌘⇧Space"], ["ctrl+alt+space", "⌃⌥Space"], ["cmd+alt+space", "⌘⌥Space"], ["off", "Off"]]
+    : [["ctrl+alt+space", "Ctrl+Alt+Space"], ["ctrl+shift+space", "Ctrl+Shift+Space"], ["off", "Off"]];
+  if (!keys.some(([v]) => v === d.hotkey)) keys.splice(keys.length - 1, 0, [d.hotkey, d.hotkey]);
+  return h("div", {},
+    h("div", { class: "section-title", text: "Ask from any app" }),
+    h("p", { class: "muted", text: "Press the shortcut in any app and a small Argus bar opens over it. \u201cShow me\u201d points at what to click, step by step, and never touches anything. \u201cDo it\u201d does the task, asking you first. Works in the Argus desktop app." }),
+    h("div", { class: "ap-bar" }, h("span", { class: "muted", text: "Shortcut" }),
+      ...keys.map(([v, label]) => h("button", { class: "chip" + (d.hotkey === v ? " on" : ""), "aria-pressed": String(d.hotkey === v),
+        onclick: () => save({ hotkey: v }, v === "off" ? "The shortcut is off: open the bar from File \u2192 Ask from the bar" : "Shortcut: " + label) }, label))),
+    h("div", { class: "ap-bar" }, h("label", { class: "ap-check" },
+      switchEl(d.overlay, (v) => save({ overlay: v }, v ? "Argus shows its pointer and highlights on screen" : "On-screen pointer is off"), "Show Argus' pointer and highlights on screen"),
+      h("span", { text: "Show Argus' pointer and highlights on screen" }))),
+    d.overlay ? h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "The layer is see-through: your clicks pass through it, and it's left out of screenshots, so Argus never mistakes its own drawings for the app." })) : null);
 }
 
 window.renderAutopilot = renderAutopilot;
