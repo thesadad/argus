@@ -9,8 +9,11 @@ between could send a click to the wrong control. Here:
 * **The controls you read are the ones you act on:** Argus keeps the elements from the last read and checks each is
   still there and still the same control before it clicks or types; if the window changed, it finds the control
   again by its role and name, or says the window changed.
-* **Typing** sends text as Unicode, with real Return keys for line breaks, after making sure the app is in front.
-  It refuses while macOS reports secure input (a password field anywhere has the keyboard).
+* **Typing** goes into the control through Accessibility (exact, and the app can stay in the background); real keys
+  only as the fallback. It refuses while macOS reports secure input (a password field anywhere has the keyboard).
+* **You keep your Mac.** Reading, typing and most clicks work with the app in the background, without switching
+  Spaces. A step that needs the app in front (keys, some menus) waits until you pause typing, so your keystrokes
+  can't land in it; if you were working in another app, Argus gives the front back right after.
 * **Windows** on another Space or minimised are brought forward; an app with no window says so plainly.
 * **Menus** match names loosely ("Open..." finds "Open…") and say which items exist when one isn't found.
 
@@ -20,7 +23,9 @@ Same rules as before: desktopctl checks the switch, the blocked list and approva
 from __future__ import annotations
 
 import re
+import threading
 import time
+from contextlib import contextmanager
 
 import ApplicationServices as AS  # pyobjc-framework-ApplicationServices (a dependency on macOS)
 
@@ -125,30 +130,35 @@ def _not_front(app: str, what: str, extra: str = "") -> AXFail:
 
 def activate(app: str, wait: float = 1.5) -> bool:
     """Bring the app to the front (switching Space if its window is on another one). True once it's in front."""
-    from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps
-
     ra = running(app)
     if ra is None:
         return False
     if ra.isHidden():
         ra.unhide()
+    return _bring(ra, wait)
+
+
+def _bring(ra, wait: float = 1.5) -> bool:
+    from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps
+
     ra.activateWithOptions_(NSApplicationActivateIgnoringOtherApps | NSApplicationActivateAllWindows)
     if _wait_active(ra, 0.4):
         return True
+    import subprocess
+
     # macOS 14+ only lets the app in front hand over activation, so a background Argus asks the app itself to come
     # forward (an Apple Event, as "tell application … to activate" does). That also switches to its Space.
     bid = str(ra.bundleIdentifier() or "")
     if re.fullmatch(r"[A-Za-z0-9.\-]+", bid):
-        import subprocess
-
-        subprocess.run(["osascript", "-e", f'tell application id "{bid}" to activate'], capture_output=True, timeout=10)
-    if _wait_active(ra, min(wait, 0.6)):
-        return True
+        try:
+            subprocess.run(["osascript", "-e", f'tell application id "{bid}" to activate'], capture_output=True, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if _wait_active(ra, min(wait, 0.6)):
+            return True
     # macOS 26+ can refuse even that while you're working in another app. System Events (which you allowed when
     # Argus first pressed a key) can still bring it forward.
     pid = int(ra.processIdentifier())
-    import subprocess
-
     try:
         subprocess.run(["osascript", "-e", f"tell application \"System Events\" to set frontmost of (first process "
                         f"whose unix id is {pid}) to true"], capture_output=True, timeout=10)
@@ -202,14 +212,117 @@ def _wait_active(ra, wait: float) -> bool:
     return is_front(ra)
 
 
+# --------------------------------------------------------------------------- sharing the Mac with you
+# Argus presses keys through System Events and types through Accessibility, and neither counts as hardware input, so
+# the hardware event state tells your own typing apart from Argus's. Events Argus posts itself (the pointer, the typing
+# fallback) do count there: screenctl notes when it posts one, and those moments are left out.
+OWN = {"at": 0.0}
+QUIET = 1.0         # you count as typing until this long after your last key press
+TYPING_WAIT = 8.0   # how long a step that needs the front waits for you to pause
+BUSY = 20.0         # you count as working in another app if you typed or clicked this recently
+
+
+def since_you(kind: str = "key") -> float:
+    """Seconds since you last pressed a key ("key") or a mouse button ("click"); inf when that can't be told."""
+    try:
+        import Quartz as Q
+
+        types = (Q.kCGEventKeyDown,) if kind == "key" else (Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown)
+        idle = min(float(Q.CGEventSourceSecondsSinceLastEventType(Q.kCGEventSourceStateHIDSystemState, t)) for t in types)
+    except Exception:  # noqa: BLE001
+        return float("inf")
+    if abs((time.time() - idle) - OWN["at"]) < 0.3:  # that event was Argus's own
+        return float("inf")
+    return idle
+
+
+def busy() -> bool:
+    """Are you working in an app right now (typed or clicked in the last BUSY seconds)?"""
+    return min(since_you("key"), since_you("click")) < BUSY
+
+
+def wait_for_pause(app: str) -> None:
+    """Before bringing app to the front: wait until you stop typing, so your keystrokes can't land in it."""
+    end = time.time() + TYPING_WAIT
+    while since_you("key") < QUIET:
+        if time.time() > end:
+            raise AXFail(f"you're typing, so Argus didn't bring {app} to the front (your typing would have gone into "
+                         f"{app}). This step needs {app} in front: ask again when you pause")
+        time.sleep(0.1)
+
+
+class _Notes(threading.local):
+    def __init__(self):
+        self.items: list[str] = []
+
+
+NOTES = _Notes()  # what the tool should tell you about this step (read by desktopctl._safe)
+
+
+def take_notes() -> str:
+    out = " ".join(dict.fromkeys(NOTES.items))
+    NOTES.items = []
+    return out
+
+
+@contextmanager
+def front(app: str, what: str, give_back: bool = True, required: bool = True):
+    """Have the app in front for the steps inside. If it isn't already: wait for a pause in your typing, bring it
+    forward, and afterwards give the front back to the app you were working in (if you were). Yields True when the
+    app is in front (False only when required=False and macOS kept another app there)."""
+    ra = running(app)
+    if ra is not None and is_front(ra):
+        yield True
+        return
+    prev, was_busy = front_pid(), busy()
+    wait_for_pause(app)
+    t0 = time.time()
+    if not activate(app):
+        if required:
+            raise _not_front(app, what)
+        yield False
+        return
+    ra = running(app)
+    hand_back = give_back and was_busy and prev and ra is not None and prev != int(ra.processIdentifier())
+    try:
+        yield True
+    finally:
+        if hand_back:
+            time.sleep(0.25)  # let the app take in what it was sent while it's still in front
+        if since_you("key") < time.time() - t0:
+            NOTES.items.append(f"Heads-up: you typed while {app} was in front, so some of your keystrokes may have "
+                               f"gone into {app}. Read its window to check before going on.")
+        if hand_back:
+            _give_back(prev)
+
+
+def _give_back(pid: int) -> None:
+    try:
+        from AppKit import NSRunningApplication
+
+        ra = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if ra is not None and not ra.isTerminated():
+            _bring(ra, 1.0)
+    except Exception:  # noqa: BLE001 - handing the front back is a courtesy, never a failure
+        pass
+
+
 def windows(app: str, retry: bool = True) -> list:
     ra, el = _app_el(app)
     def real():  # a window on another Space can come back as the app element itself: keep real windows only
         return [w for w in (_get(el, "AXWindows") or []) if _get(w, "AXRole") == "AXWindow"]
 
     wins = real()
+    if not wins:
+        # AXWindows lists only windows on the Space you're looking at, but the app still names its main and focused
+        # windows wherever they are: use those rather than pull you over to another Space.
+        for attr in ("AXMainWindow", "AXFocusedWindow"):
+            w = _get(el, attr)
+            if w is not None and _get(w, "AXRole") == "AXWindow" and not any(w == x for x in wins):
+                wins.append(w)
     if not wins and retry:
-        # On another Space or the app is hidden: bring it forward, then look again.
+        # Hidden, or no window it will name: bring it forward (once you pause typing), then look again.
+        wait_for_pause(app)
         activate(app)
         end = time.time() + 1.2
         while time.time() < end and not wins:
@@ -333,14 +446,14 @@ def click(app: str, id_: str) -> str:
         raise AXFail(f"[{id_}] can't be pressed and has no position on screen")
     from . import screenctl
 
-    activate(app)
-    x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
-    p = screenctl.platform()
-    p.move(x, y)
-    time.sleep(0.05)
-    p.button(x, y, True)
-    p.button(x, y, False)
-    time.sleep(0.15)
+    with front(app, "click", give_back=False):
+        x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
+        p = screenctl.platform()
+        p.move(x, y)
+        time.sleep(0.05)
+        p.button(x, y, True)
+        p.button(x, y, False)
+        time.sleep(0.15)
     return "clicked"
 
 
@@ -398,29 +511,28 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
             return "replaced"
         if not replace and _insert(el, text, at_end=bool(id_) and _get(el, "AXFocused") is not True):
             return "inserted"
-    if not activate(app):
-        raise _not_front(app, "type")
-    if el is not None and id_:
-        if AS.AXUIElementSetAttributeValue(el, "AXFocused", True) != 0:
-            click(app, id_)
-        time.sleep(0.1)
-    p = screenctl.platform()
-    if p.secure_input() or focused_is_secure():
-        raise AXFail("refused: a password field has the keyboard")
-    if replace:
-        p.key("cmd+a")
-        time.sleep(0.05)
-    before = _get(el, "AXValue") if el is not None else None
-    p.type_text(text)
-    time.sleep(0.15)
-    if isinstance(before, str) and _get(el, "AXValue") == before:
-        # The keys went nowhere (macOS can leave the keyboard with another window): try System Events, then say so
-        # rather than report typing that didn't happen.
-        if _keystroke(text):
-            time.sleep(0.15)
-        if _get(el, "AXValue") == before:
-            raise AXFail(f"the typing didn't reach {app} (macOS kept the keyboard elsewhere). Click {app}'s window "
-                         "once, then ask again")
+    with front(app, "type"):
+        if el is not None and id_:
+            if AS.AXUIElementSetAttributeValue(el, "AXFocused", True) != 0:
+                click(app, id_)
+            time.sleep(0.1)
+        p = screenctl.platform()
+        if p.secure_input() or focused_is_secure():
+            raise AXFail("refused: a password field has the keyboard")
+        if replace:
+            p.key("cmd+a")
+            time.sleep(0.05)
+        before = _get(el, "AXValue") if el is not None else None
+        p.type_text(text)
+        time.sleep(0.15)
+        if isinstance(before, str) and _get(el, "AXValue") == before:
+            # The keys went nowhere (macOS can leave the keyboard with another window): try System Events, then say
+            # so rather than report typing that didn't happen.
+            if _keystroke(text):
+                time.sleep(0.15)
+            if _get(el, "AXValue") == before:
+                raise AXFail(f"the typing didn't reach {app} (macOS kept the keyboard elsewhere). Click {app}'s "
+                             "window once, then ask again")
     return "typed"
 
 
@@ -437,12 +549,20 @@ def _keystroke(text: str) -> bool:
 
 
 def key(app: str, combo: str) -> None:
+    """Keys go to the app in front, so the app comes forward for them (once you pause typing) and, if you were
+    working in another app, goes back behind it right after."""
     from . import screenctl
 
-    if not activate(app):
-        raise _not_front(app, "press keys", " (menus, clicks and typing into fields work without that)")
-    screenctl.platform().key(combo)
-    time.sleep(0.1)
+    if not running(app):
+        raise AXFail(f"{app} isn't running. Open it with desktop_open first.")
+    try:
+        with front(app, "press keys"):
+            screenctl.platform().key(combo)
+            time.sleep(0.1)
+    except AXFail as e:
+        if "kept another app in front" in str(e):
+            raise AXFail(str(e).rstrip(".") + " (menus, clicks and typing into fields work without that).") from None
+        raise
 
 
 def _menu_children(el) -> list:
@@ -465,22 +585,23 @@ def _pick(items: list, want: str, where: str):
 
 def menu(app: str, path: list[str]) -> None:
     ra, el = _app_el(app)
-    front = activate(app)
-    bar = _get(el, "AXMenuBar")
-    if bar is None:
-        raise AXFail(f"{app} has no menu bar")
-    node, where = bar, "the menu bar"
-    for part in path:
-        node = _pick(_menu_children(node), part, where)
-        where = f"the {part} menu"
-    if _get(node, "AXEnabled") is False:
-        if not front:
-            raise AXFail(f"{' > '.join(path)} isn't available while {app} is in the background, and macOS kept another "
-                         f"app in front. Click {app}'s window once, then ask again.")
-        raise AXFail(f"{' > '.join(path)} is greyed out in {app} right now (select something it applies to first)")
-    if AS.AXUIElementPerformAction(node, "AXPress") != 0:
-        raise AXFail(f"{app} didn't respond to {' > '.join(path)}")
-    time.sleep(0.2)
+    dialog = path[-1].rstrip().endswith(("…", "..."))  # it opens a dialog you'll answer: keep the app in front for it
+    with front(app, "use the menus", give_back=not dialog, required=False) as in_front:
+        bar = _get(el, "AXMenuBar")
+        if bar is None:
+            raise AXFail(f"{app} has no menu bar")
+        node, where = bar, "the menu bar"
+        for part in path:
+            node = _pick(_menu_children(node), part, where)
+            where = f"the {part} menu"
+        if _get(node, "AXEnabled") is False:
+            if not in_front:
+                raise AXFail(f"{' > '.join(path)} isn't available while {app} is in the background, and macOS kept "
+                             f"another app in front. Click {app}'s window once, then ask again.")
+            raise AXFail(f"{' > '.join(path)} is greyed out in {app} right now (select something it applies to first)")
+        if AS.AXUIElementPerformAction(node, "AXPress") != 0:
+            raise AXFail(f"{app} didn't respond to {' > '.join(path)}")
+        time.sleep(0.2)
 
 
 def wait_for_window(app: str, timeout: float = 10.0) -> str:

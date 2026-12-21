@@ -138,11 +138,11 @@ def test_desktop_do_never_types_into_the_wrong_app(monkeypatch):
     from argus import desktopctl, overlay, screenctl
 
     class Plat(screenctl.Platform):
-        front = True
+        up = True
         sent: list = []
 
-        def activate(self, app): return self.front
-        def front_is(self, app): return self.front
+        def activate(self, app): return self.up
+        def front_is(self, app): return self.up
         def key(self, combo): self.sent.append(combo)
         def type_text(self, text, *a): self.sent.append(text)
         def secure_input(self): return False
@@ -157,12 +157,12 @@ def test_desktop_do_never_types_into_the_wrong_app(monkeypatch):
     monkeypatch.setattr(screenctl.sys, "platform", "linux")
     screenctl.reset()
 
-    Plat.front = False
+    Plat.up = False
     with pytest.raises(desktopctl.DesktopError, match="isn't in front"):
         screenctl.run("TextEdit", screenctl.parse("key cmd+s"))
     assert plat.sent == []
 
-    Plat.front = True
+    Plat.up = True
     calls = iter([True, False])
     monkeypatch.setattr(Plat, "front_is", lambda self, app: next(calls, False))
     with pytest.raises(desktopctl.DesktopError, match="isn't in front"):
@@ -175,7 +175,7 @@ def test_desktop_do_says_done_when_only_the_picture_afterwards_fails(monkeypatch
     would do them again (typing a line twice)."""
     from argus import desktopctl, screenctl
 
-    monkeypatch.setattr(screenctl, "run", lambda app, steps: ['type "x"'])
+    monkeypatch.setattr(screenctl, "run", lambda app, steps, give_back=True: ['type "x"'])
     monkeypatch.setattr(screenctl, "settings", lambda: {"screen": True})
 
     def no_picture(app):

@@ -357,10 +357,19 @@ class MacBackend(Backend):
             except Exception:
                 pass
         if op == "open":
-            _run(["open", "-a", args["app"]] + ([args["file"]] if args.get("file") else []))
             ax = _macax()
+            # While you're working in another app, the app opens behind it (Argus reads and types into it there);
+            # otherwise it comes to the front, once you pause typing.
+            quiet = bool(ax) and ax.busy()
+            if ax and not quiet:
+                try:
+                    ax.wait_for_pause(args["app"])
+                except ax.AXFail:
+                    quiet = True
+            _run(["open", *(["-g"] if quiet else []), "-a", args["app"]] + ([args["file"]] if args.get("file") else []))
             if ax:
-                return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0)}
+                return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0),
+                        "background": quiet}
             return {"ok": True}
         ax = _macax()
         if ax and op in ("read", "click", "type", "key", "menu", "focus"):
@@ -757,10 +766,15 @@ def status() -> dict:
 # --------------------------------------------------------------------------- tools
 
 def _safe(fn):
+    ax = _macax() if sys.platform == "darwin" else None
+    if ax:
+        ax.take_notes()  # notes left over from a step that failed before reporting
     try:
-        return fn()
+        out = fn()
     except DesktopError as e:
-        return f"Error: {e}"
+        out = f"Error: {e}"
+    note = ax.take_notes() if ax else ""
+    return f"{out}\n\n{note}" if note else out
 
 
 @skill
@@ -861,6 +875,9 @@ def desktop_open(app: str, file: str = "") -> str:
     def go():
         r = act("open", app, **({"file": file} if file else {}))
         what = f"Opened {file} in {app}" if file else f"Opened {app}"
+        if r.get("background"):
+            what += " behind the app the owner is working in (read and type into it as usual; it comes forward " \
+                    "by itself for a step that needs it)"
         if "window" not in r:
             return what + "."
         if r["window"]:

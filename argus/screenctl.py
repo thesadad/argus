@@ -34,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -124,6 +125,9 @@ def capture(app: str) -> Shot:
     """A picture of the app's front window (the whole screen if it has none), scaled for the model."""
     _need_screen(app)
     plat = platform()
+    if plat.front_is(app) is False:  # a picture of the screen shows what's on top: the app has to be
+        with plat.front(app):
+            time.sleep(0.15)
     box = plat.window_bounds(app) or (0.0, 0.0, *plat.screen_size())
     x, y, w, h = box
     img = plat.grab(x, y, w, h)
@@ -173,7 +177,20 @@ class Platform:
     def secure_input(self) -> bool: return False
     def activate(self, app: str): desktopctl.backend().call("focus", app=app)
     def front_is(self, app: str) -> bool | None: return None  # None: this platform can't tell
-    def type_into(self, app: str, text: str): self.type_text(text)  # where the app's cursor is
+    background_typing = False  # can type_into reach the app without it being in front?
+
+    def type_into(self, app: str, text: str):
+        """Type where the app's cursor is. Keys go to whatever is in front, so never unless the app is."""
+        if self.front_is(app) is False:
+            raise _not_front(app)
+        self.type_text(text)
+
+    @contextmanager
+    def front(self, app: str, give_back: bool = False):
+        """The app in front for the steps inside (or a DesktopError)."""
+        if self.activate(app) is False:
+            raise _not_front(app)
+        yield
 
 
 MAC_CODES = {**{c: i for c, i in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])}, "b": 11, "q": 12, "w": 13,
@@ -229,6 +246,9 @@ class MacPlatform(Platform):
         return float(p.x), float(p.y)
 
     def _post(self, ev):
+        from . import macax
+
+        macax.OWN["at"] = time.time()  # Argus's own input: not yours (see macax.since_you)
         self.Q.CGEventPost(self.Q.kCGHIDEventTap, ev)
 
     def move(self, x, y):
@@ -362,13 +382,25 @@ class MacPlatform(Platform):
         except Exception:  # noqa: BLE001
             return self.front_is(app)
 
+    background_typing = True
+
     def type_into(self, app, text):
-        """Into the app's own text control through Accessibility (can't land in another app, and every character
-        is exact); real keystrokes only as the fallback, checked afterwards."""
+        """Into the app's own text control through Accessibility (can't land in another app, every character is
+        exact, and the app can stay in the background); real keystrokes only as the fallback, checked afterwards."""
         from . import macax
 
         try:
             macax.type_text(app, text)
+        except macax.AXFail as e:
+            raise DesktopError(str(e)) from None
+
+    @contextmanager
+    def front(self, app, give_back=False):
+        from . import macax
+
+        try:
+            with macax.front(app, "use", give_back=give_back):
+                yield
         except macax.AXFail as e:
             raise DesktopError(str(e)) from None
 
@@ -672,6 +704,7 @@ def _glide(x: float, y: float) -> None:
 
 # --------------------------------------------------------------------------- steps
 
+POINTER_OPS = ("click", "double", "right", "move", "drag", "scroll")
 STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press)\b\s*(.*)$", re.I | re.S)
 
 
@@ -817,19 +850,27 @@ def _not_front(app: str) -> DesktopError:
                         f"wrong app. Click {app}'s window once, then ask again")
 
 
-def run(app: str, steps: list[dict]) -> list[str]:
-    """Do the steps, checking before each one that you haven't taken over and that the spot is still right."""
+def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
+    """Do the steps, checking before each one that you haven't taken over and that the spot is still right.
+    give_back=False keeps the app in front afterwards (a picture of it comes next)."""
     _need_screen(app) if any("x" in s for s in steps) else desktopctl._need(app)
     approved = _APPROVED.pop(_call_id(app, steps), set())
     plat, done = platform(), []
     _awake()
     check()
     overlay.acting(app)
+    pointer = any(s["op"] in POINTER_OPS and "element" not in s for s in steps)
+    keys = any(s["op"] == "key" for s in steps)
+    typing = any(s["op"] == "type" and "element" not in s for s in steps) and not plat.background_typing
     try:
-        if plat.activate(app) is False:
-            raise _not_front(app)
-        time.sleep(0.15)
-        _steps(app, steps, approved, plat, done)
+        if pointer or keys or typing:
+            # The pointer needs the window in front and visible, so it stays there; keys only need it for a moment,
+            # so if you were working in another app it goes back in front afterwards.
+            with plat.front(app, give_back=give_back and not pointer):
+                time.sleep(0.15)
+                _steps(app, steps, approved, plat, done)
+        else:
+            _steps(app, steps, approved, plat, done)  # all through Accessibility: the app can stay where it is
     finally:
         overlay.acting(None)
     return done
@@ -881,8 +922,6 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 plat.scroll(x, y, s["amount"])
             elif op == "type":
                 text = s["text"]
-                if "element" not in s and plat.front_is(app) is False:
-                    raise _not_front(app)
                 if security.find_secret(text):
                     raise DesktopError("refused: the text contains a secret")
                 if "element" in s:
@@ -976,9 +1015,10 @@ def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
     """
     def go():
         parsed = parse(steps)
-        done = run(app, parsed)
+        picture = bool(look_after) and settings()["screen"]
+        done = run(app, parsed, give_back=not picture)  # a picture needs the app in front: then it stays there
         out = f"Done in {app}: " + "; ".join(done) + "."
-        if look_after and settings()["screen"]:
+        if picture:
             time.sleep(0.25)
             try:
                 out += "\n\n" + security.wrap_untrusted(_image_note(capture(app)), f"the {app} window")

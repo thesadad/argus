@@ -7,6 +7,13 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Argus works alongside you on your Mac.** If you're using another app, Argus opens apps behind it and reads,
+  types and clicks through Accessibility there, without switching Spaces or taking your keyboard. A step that needs
+  the app in front (key shortcuts, most menu commands) waits until you pause typing, brings it forward for a moment,
+  then gives the front back to the app you were in. Menu items that open a dialog ("Export…") keep the app in front
+  for you to answer. If you typed while an app was in front, Argus says your keystrokes may have gone into it. Found in
+  the benchmark: a TextEdit run picked up stray text ("St", "ain"), most likely typed by hand in another app while Argus had
+  TextEdit in front.
 - **Settings → Desktop apps → Check setup**: a live test with no AI. It opens a scratch file in TextEdit, types a line, saves it, reads it back from disk, then closes and deletes it, and says exactly what to fix if a step fails.
 - **Plan first, then do.** For a task with several steps in desktop apps or media edits, Argus first shows a numbered
   plan: the goal, the steps, the apps, and anything it will send, buy or delete. Approve it once and the plan's ordinary
