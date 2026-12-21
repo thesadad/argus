@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 ROOT = Path(SPECPATH).parent
 ICON = {"darwin": "argus.icns", "win32": "argus.ico"}.get(sys.platform, "argus.png")
@@ -19,7 +19,7 @@ hidden = []
 for pkg in ("litellm", "tiktoken", "tokenizers", "ddgs", "trafilatura", "justext", "certifi", "mcp", "docx", "pptx",
             "openpyxl", "fpdf", "magika", "markitdown", "courlan", "htmldate", "dateparser", "tld",
             "playwright",  # playwright: its driver (Node + the Playwright server) that drives Chrome
-            "faster_whisper"):  # when installed (argus[voice]): without its assets every clip fails with NoSuchFile
+            "faster_whisper"):  # requirements-voice.lock: without its assets every clip fails with NoSuchFile
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -32,6 +32,12 @@ for _sub in ("pptx.oxml", "pptx.shapes", "docx.parts"):
     _spec = _ilu.find_spec(_sub)
     if _spec and _spec.origin:
         datas.append((_spec.origin, _sub.replace(".", "/")))
+# On-device speech-to-text (requirements-voice.lock): CTranslate2 runs the speech model, av (FFmpeg) decodes the clip.
+# Each loads its shared libraries from where its wheel put them, so they must keep that place in the app. On Windows
+# ctranslate2 loads every DLL in its own folder (ctranslate2.dll, the OpenMP runtime): collect them there. The others
+# are found by PyInstaller's dependency analysis, which keeps their folders: macOS <package>/.dylibs, Linux
+# ctranslate2.libs and av.libs. On Windows the av hook collects av.libs. packaging/smoke.py loads all of them.
+binaries = collect_dynamic_libs("ctranslate2") if _ilu.find_spec("ctranslate2") else []
 for pkg in ("argus", "litellm", "uvicorn", "keyring.backends", "tiktoken_ext", "ddgs", "mcp", "markitdown", "magika",
             "playwright", "webview", "websockets", "UserNotifications", "ApplicationServices", "Quartz"):
     try:
@@ -42,6 +48,7 @@ for pkg in ("argus", "litellm", "uvicorn", "keyring.backends", "tiktoken_ext", "
 a = Analysis(
     [str(ROOT / "packaging" / "launch.py")],
     pathex=[str(ROOT)],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hidden,
     excludes=["tkinter", "pytest", "IPython", "PyInstaller"],

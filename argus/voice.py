@@ -1,9 +1,9 @@
 """Voice: talk to Argus, hear it answer, and a live voice mode.
 
 * **Push-to-talk.** The chat and the bar record your voice in the page (the microphone is only on while the mic
-  button is lit) and send the clip here. Speech-to-text runs **on this computer** by default (faster-whisper; the
-  model downloads once, ~140 MB). If that isn't installed, or you choose it, the clip goes to your own OpenAI or
-  Groq key instead. Clips are never stored.
+  button is lit) and send the clip here. Speech-to-text runs **on this computer** by default (faster-whisper, in
+  every download; from source, requirements-voice.lock; the model downloads once, ~140 MB). If that isn't
+  installed, or you choose it, the clip goes to your own OpenAI or Groq key instead. Clips are never stored.
 * **"Stop".** Saying just "stop" (or "cancel", "stop it", "that's enough") stops whatever Argus is doing, like
   pressing Stop or Esc twice.
 * **Spoken answers** use your computer's own voices in the page (speechSynthesis): nothing leaves the computer.
@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 
-from . import skills
+from . import runtime, skills
 
 DEFAULTS = {"stt": "auto", "speak": False, "voice": "", "rate": 1.0, "local_model": "base", "language": "",
             "live_model": "gpt-realtime-2.1", "live_voice": "marin"}
@@ -78,13 +78,36 @@ def save_settings(patch: dict) -> dict:
     return settings()
 
 
-def local_available() -> bool:
+def _load_error() -> Exception | None:
+    """Why on-device speech-to-text can't run here (not installed, or a library in it won't load), or None."""
     try:
         import faster_whisper  # noqa: F401
+    except Exception as e:  # noqa: BLE001 - a missing package and a library that won't load both mean "not here"
+        return e
+    return None
 
-        return True
-    except Exception:
-        return False
+
+def local_available() -> bool:
+    return _load_error() is None
+
+
+def local_missing() -> str:
+    """What to tell you when on-device speech-to-text can't run here, or "" when it can. The desktop app has no pip and
+    every download includes it, so app users are sent to the download. From source it's the lock file: `pip install
+    'argus[voice]'` in a Python without Argus installs an unrelated PyPI package that is also called argus."""
+    err = _load_error()
+    if err is None:
+        return ""
+    why = f"couldn't start ({type(err).__name__}: {str(err)[:160]})"
+    if runtime.FROZEN:
+        from .updater import RELEASES
+
+        why = "isn't in this copy of Argus" if isinstance(err, ModuleNotFoundError) else why
+        return (f"On-device speech-to-text {why}. Every download includes it: download Argus again from "
+                f"{RELEASES}/latest and install it over this one.")
+    why = "isn't installed" if isinstance(err, ModuleNotFoundError) else why
+    return (f"On-device speech-to-text {why}. Install it in your Argus folder with: "
+            ".venv/bin/pip install -r requirements-voice.lock (the model downloads once, about 140 MB).")
 
 
 def cloud_engine() -> tuple[str, str] | None:
@@ -98,7 +121,8 @@ def cloud_engine() -> tuple[str, str] | None:
 
 def status() -> dict:
     c = cloud_engine()
-    return {**settings(), "local": local_available(), "cloud": c[1] if c else "",
+    missing = local_missing()
+    return {**settings(), "local": not missing, "local_missing": missing, "cloud": c[1] if c else "",
             "live": bool(os.environ.get("OPENAI_API_KEY")), "live_voices": list(LIVE_VOICES)}
 
 
@@ -165,10 +189,10 @@ def transcribe(audio: bytes, mime: str = "audio/webm") -> dict:
     if mode == "auto":
         mode = "local" if local_available() else ("cloud" if cloud_engine() else "")
     if not mode:
-        raise VoiceError("speech-to-text isn't set up. Install it on this computer with: pip install 'argus[voice]' "
-                         "(or connect an OpenAI or Groq key and choose 'Your AI provider' in Settings → Voice).")
+        raise VoiceError(f"{local_missing()} Or connect an OpenAI or Groq key and choose 'Your AI provider' in "
+                         "Settings → Voice.")
     if mode == "local" and not local_available():
-        raise VoiceError("on-device speech-to-text isn't installed: pip install 'argus[voice]'")
+        raise VoiceError(local_missing())
     t = time.time()
     fd, path = tempfile.mkstemp(suffix=_suffix(mime), prefix="argus-voice-")
     try:

@@ -133,8 +133,8 @@ const SET_FN = {
     const save = async (patch) => { const r = await api("/api/voice", { method: "PATCH", body: patch }); toast(r.error || "Saved", !!r.error); if (window.ArgusVoice) window.ArgusVoice.settings(true); renderSettings(true); };
     const sel = (opts, value, key) => { const e = h("select", { class: "input ap-time" }, ...opts.map(([v, t]) => h("option", { value: v, text: t }))); e.value = value; e.onchange = () => save({ [key]: e.value }); return e; };
     const stt = sel([["auto", "Automatic"], ["local", "On this computer"], ["cloud", "Your AI provider"]], d.stt, "stt");
-    const where = d.local ? "On-device speech-to-text is installed: your voice never leaves this computer."
-      : "On-device speech-to-text isn't installed. Install it with pip install 'argus[voice]' (the model downloads once, about 140 MB)." + (d.cloud ? ` Until then Argus uses your ${d.cloud} key.` : "");
+    const where = d.local ? "On-device speech-to-text is installed: your voice never leaves this computer. The speech model downloads once, the first time you talk (Base is about 140 MB)."
+      : (d.local_missing || "On-device speech-to-text isn't available.") + (d.cloud ? ` Until then Argus uses your ${d.cloud} key.` : "");
     const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
     if (window.speechSynthesis && !voices.length) speechSynthesis.addEventListener("voiceschanged", () => { if (SET.sec === "voice" && T.view === "settings") renderSettings(true); }, { once: true });
     const vsel = h("select", { class: "input ap-time" }, h("option", { value: "", text: "System default" }),

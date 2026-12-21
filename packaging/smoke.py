@@ -4,6 +4,8 @@
     python packaging/smoke.py dist/Argus/Argus.exe                    (Windows)
     python packaging/smoke.py dist/Argus/Argus                        (Linux)
 
+Every download includes on-device speech-to-text (requirements-voice.lock), so a build without it fails. Add
+--no-voice to test a build you made without it on purpose.
 Uses a throwaway data folder and a file key, never your real ~/.argus or keychain.
 """
 from __future__ import annotations
@@ -18,6 +20,7 @@ import urllib.request
 from pathlib import Path
 
 app = str(Path(sys.argv[1]).resolve())
+want_voice = "--no-voice" not in sys.argv[2:]
 tmp = Path(tempfile.mkdtemp(prefix="argus-smoke-"))
 env = {**os.environ, "ARGUS_DATA_DIR": str(tmp / "data"), "ARGUS_KEY_BACKEND": "file", "ARGUS_CONFIG": str(tmp / "none.yaml")}
 
@@ -45,20 +48,35 @@ print("docs", "Hello from Argus" in text)
 out = subprocess.run([app, "--argus-python", "-I", "-"], input=docs, capture_output=True, text=True, env=env, timeout=180)
 check("documents (Word, PowerPoint, PDF, reading files)", "docs True" in out.stdout, (out.stdout + out.stderr)[-400:])
 
-# On-device speech-to-text, when the build includes it: its voice-activity model must be in the app, or every clip
-# fails with NoSuchFile.
-voice = """
+# On-device speech-to-text the way a clip goes through it in the app, short of downloading a speech model:
+# CTranslate2's library (it runs the model), FFmpeg through av (Argus decodes the clip and resamples it to 16 kHz
+# mono) and the voice-activity model on onnxruntime (without its file every clip fails with NoSuchFile).
+voice = f"""
 try:
-    import faster_whisper
-except ImportError:
-    print("voice not included")
-else:
-    from faster_whisper.vad import get_vad_model
-    get_vad_model()
-    print("voice ok")
+    import av, ctranslate2, faster_whisper
+except ImportError as e:
+    raise SystemExit("voice not included: " + repr(e))
+import math, struct, wave
+from faster_whisper.vad import get_speech_timestamps, get_vad_model
+from argus.voice import _decode
+kinds = ctranslate2.get_supported_compute_types("cpu")
+assert "int8" in kinds, kinds  # Argus runs the model in int8 on the CPU
+with wave.open({str(tmp / 'tone.wav')!r}, "wb") as w:  # 1 s of a 440 Hz tone, 44.1 kHz stereo, like a microphone
+    w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+    w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(8000 * math.sin(2 * math.pi * 440 * i / 44100))
+                                                              for i in range(44100))))
+samples = _decode({str(tmp / 'tone.wav')!r})
+assert 15800 <= len(samples) <= 16200, len(samples)
+get_vad_model()
+get_speech_timestamps(samples)
+print("voice ok: CTranslate2", ctranslate2.__version__, "av", av.__version__,
+      "faster-whisper", faster_whisper.__version__)
 """
 out = subprocess.run([app, "--argus-python", "-I", "-"], input=voice, capture_output=True, text=True, env=env, timeout=180)
-check("voice", "voice ok" in out.stdout or "voice not included" in out.stdout, (out.stdout + out.stderr)[-400:])
+if not want_voice and "voice not included" in out.stderr:
+    print("skip voice (not in this build: --no-voice)", flush=True)
+else:
+    check("voice", "voice ok" in out.stdout, (out.stdout + out.stderr)[-400:])
 
 out = subprocess.run([app, "audit"], capture_output=True, text=True, env=env, timeout=180)
 check("cli", out.returncode == 0, (out.stdout + out.stderr)[-300:])

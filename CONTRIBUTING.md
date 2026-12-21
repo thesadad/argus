@@ -49,7 +49,7 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first. It maps every module an
 ## Building the desktop app
 
 ```bash
-.venv/bin/pip install "pyinstaller==6.22.*"
+.venv/bin/pip install -r requirements-voice.lock "pyinstaller==6.22.*"   # every download has on-device speech-to-text
 .venv/bin/python packaging/build.py            # builds the download for this computer, in dist/
 python3 packaging/smoke.py dist/Argus.app/Contents/MacOS/Argus   # macOS; Windows: dist/Argus/Argus.exe
 ```

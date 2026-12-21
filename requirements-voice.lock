@@ -1,0 +1,7 @@
+# On-device speech-to-text (faster-whisper), pinned like requirements.lock and installed together with it:
+#   pip install -r requirements.lock -r requirements-voice.lock
+# The release workflow does this, so every download includes it. faster-whisper's other dependencies
+# (huggingface_hub, tokenizers, onnxruntime, tqdm, numpy, PyYAML) are pinned in requirements.lock.
+av==19.1.0
+ctranslate2==4.9.4
+faster-whisper==1.2.1

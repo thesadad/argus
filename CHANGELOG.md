@@ -63,10 +63,9 @@ include breaking changes.
   - `project_run`: build and test commands in project folders you add. Asks first unless the command starts with
     one you chose to always allow; chained commands never count, and it asks again after outside content.
 - **Voice** (Settings → Voice). Press the mic in the chat or the Argus bar (or ⌘M / Ctrl+M) and speak; Argus listens
-  until you pause. Speech-to-text runs on this computer with faster-whisper (`pip install 'argus[voice]'`, model
-  downloads once) and falls back to your own OpenAI or Groq key only if it isn't installed or you choose it. Clips are
-  never stored. Saying just "stop" stops whatever Argus is doing. Answers can be read aloud with your computer's own
-  voices.
+  until you pause. Speech-to-text runs on this computer with faster-whisper (in every download; the model downloads
+  once) and falls back to your own OpenAI or Groq key only if it isn't installed or you choose it. Clips are never
+  stored. Saying just "stop" stops whatever Argus is doing. Answers can be read aloud with your computer's own voices.
 - **Live conversation** in the Argus bar (needs an OpenAI key): a continuous voice conversation through OpenAI's
   Realtime model over WebRTC. Argus mints a 10-minute key for the page, so your API key never reaches it. The live
   model can't act itself: it hands each task to Argus (`ask_argus`), which runs it with the usual tools and
@@ -91,6 +90,15 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Changed
+- **Downloads include on-device speech-to-text, so voice works with nothing to install**, and they are bigger: about
+  23 MB on Apple Silicon, 37 MB on Intel Macs, 40 MB on Windows and 60 MB on Linux more than 0.5.0's 325, 327, 221 and
+  299 MB (Apple Silicon measured on a local build; the others estimated from the package sizes and each installer's
+  compression). The release build installs `requirements-voice.lock` (faster-whisper, CTranslate2 and PyAV, pinned)
+  next to `requirements.lock`, and the smoke test now fails an app whose speech-to-text is missing or won't load
+  (`--no-voice` for a build without it on purpose). If it's ever missing, Settings → Voice says to download Argus
+  again, not to run `pip install 'argus[voice]'`, which an app can't do and which, in a Python without Argus, installs
+  an unrelated PyPI package also called argus. From source: `.venv/bin/pip install -r requirements-voice.lock`. The
+  speech model still downloads once, the first time you talk (Base is about 140 MB).
 - **Settings is simpler.** Desktop apps, Models and Learning are plain rows: the name and one line on the left, the
   switch or menu on the right. Rarely used parts (which apps, what Argus sees) fold away. Dropdowns are drawn like the
   other fields, with rounded corners and a small chevron, instead of the square macOS box.

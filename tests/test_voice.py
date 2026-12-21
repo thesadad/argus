@@ -29,15 +29,42 @@ def test_settings_validate(isolated):
 
 
 def test_transcribe_without_any_engine_says_how(isolated, monkeypatch):
-    monkeypatch.setattr(voice, "local_available", lambda: False)
+    monkeypatch.setattr(voice, "_load_error", lambda: ModuleNotFoundError("No module named 'faster_whisper'"))
+    monkeypatch.setattr(voice.runtime, "FROZEN", False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    with pytest.raises(voice.VoiceError, match=r"argus\[voice\]"):
+    # from source: the pinned lock file, not `pip install 'argus[voice]'`, which in a Python without Argus installs an
+    # unrelated PyPI package also called argus
+    with pytest.raises(voice.VoiceError,
+                       match=r"isn't installed.*pip install -r requirements-voice\.lock.*Your AI provider"):
         voice.transcribe(b"abc", "audio/webm")
     with pytest.raises(voice.VoiceError, match="empty"):
         voice.transcribe(b"", "audio/webm")
     with pytest.raises(voice.VoiceError, match="too long"):
         voice.transcribe(b"x" * (voice.MAX_CLIP + 1), "audio/webm")
+
+
+def test_app_users_are_sent_to_the_download_not_pip(isolated, monkeypatch):
+    """The desktop app can't pip install anything; every download includes on-device speech-to-text."""
+    monkeypatch.setattr(voice.runtime, "FROZEN", True)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(voice, "_load_error", lambda: ModuleNotFoundError("No module named 'faster_whisper'"))
+    voice.save_settings({"stt": "local"})
+    with pytest.raises(voice.VoiceError) as e:
+        voice.transcribe(b"abc", "audio/webm")
+    msg = str(e.value)
+    assert "isn't in this copy of Argus" in msg and "releases/latest" in msg and "pip" not in msg
+    d = voice.status()
+    assert d["local"] is False and d["local_missing"] == msg
+
+    # Included but a library won't load (an old OS, a damaged install): say why, and still no pip.
+    monkeypatch.setattr(voice, "_load_error", lambda: ImportError("dlopen(libavcodec.dylib): image not found"))
+    msg = voice.local_missing()
+    assert "couldn't start" in msg and "libavcodec" in msg and "releases/latest" in msg and "pip" not in msg
+
+    monkeypatch.setattr(voice, "_load_error", lambda: None)
+    assert voice.local_missing() == "" and voice.status()["local"] is True
 
 
 def test_transcribe_routes_and_deletes_the_clip(isolated, monkeypatch):
@@ -138,3 +165,24 @@ def test_desktop_app_carries_the_voice_activity_model():
     data = spec[spec.index("for pkg in ("):spec.index("datas += collect_data_files(pkg)")]
     assert '"faster_whisper"' in data
     assert "get_vad_model()" in (root / "packaging" / "smoke.py").read_text()
+
+
+def test_downloads_include_on_device_speech_to_text():
+    """The release workflow installs the pinned voice packages with the rest, the build keeps their libraries, and the
+    smoke test fails a build without them, so no download ships without on-device speech-to-text."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    lock = (root / "requirements-voice.lock").read_text()
+    pins = dict(line.split("==") for line in lock.splitlines() if line.strip() and not line.startswith("#"))
+    assert set(pins) == {"av", "ctranslate2", "faster-whisper"}
+    # faster-whisper's other dependencies are pinned in the main lock, so the install is the same every time
+    main = (root / "requirements.lock").read_text().lower()
+    for dep in ("huggingface_hub==", "tokenizers==", "onnxruntime==", "tqdm==", "numpy==", "pyyaml=="):
+        assert dep in main, dep
+    release = (root / ".github" / "workflows" / "release.yml").read_text()
+    assert "pip install -r requirements.lock -r requirements-voice.lock" in release
+    assert '"requirements-voice.lock"' in release  # changing it builds and smoke-tests the downloads
+    assert 'collect_dynamic_libs("ctranslate2")' in (root / "packaging" / "argus.spec").read_text()
+    smoke = (root / "packaging" / "smoke.py").read_text()
+    assert "--no-voice" in smoke and "get_supported_compute_types" in smoke and "_decode(" in smoke
