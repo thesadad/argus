@@ -217,3 +217,136 @@ def test_opening_an_app_while_you_work_keeps_it_behind(monkeypatch):
     monkeypatch.setattr(macax, "wait_for_pause", lambda app: None)
     desktopctl.MacBackend().call("open", app="TextEdit", file="/tmp/note.txt")
     assert cmds[-1] == ["open", "-a", "TextEdit", "/tmp/note.txt"]  # you're watching: it comes to the front
+
+
+class _Keys:
+    def __init__(self, events):
+        self.events = events
+
+    def key(self, combo):
+        self.events.append(("key", combo))
+
+
+@mac
+def test_cursor_keys_move_the_cursor_through_accessibility_without_the_front(mac_front, monkeypatch):
+    from argus import macax
+
+    sel = []
+    vals = {"AXValue": "first line\nsecond line\n", "AXSelectedTextRange": (3, 0), "AXNumberOfCharacters": 23}
+    monkeypatch.setattr(macax, "_text_el", lambda app: "field")
+    monkeypatch.setattr(macax, "_get", lambda el, attr: vals.get(attr))
+    monkeypatch.setattr(macax, "_select", lambda el, start, length=0: sel.append((start, length)) or True)
+    monkeypatch.setattr(macax, "_param", lambda el, attr, arg: {"AXLineForIndex": 0, "AXRangeForLine": (0, 11),
+                                                                "AXStringForRange": "\n"}[attr])
+    monkeypatch.setattr(screenctl, "platform", lambda: _Keys(mac_front["events"]))
+    assert macax.key("TextEdit", "cmd+End") == "Moved the cursor to the end of the text"  # End alone only scrolls on a Mac
+    assert macax.key("TextEdit", "ctrl+home") == "Moved the cursor to the start of the text"
+    assert macax.key("TextEdit", "cmd+a") == "Selected all the text in the field"
+    assert macax.key("TextEdit", "end") == "Moved the cursor to the end of the line"  # before the line break
+    assert sel == [(23, 0), (0, 0), (0, 23), (10, 0)]
+    assert mac_front["events"] == [] and mac_front["front"] == 100  # TextEdit never came forward
+
+    vals["AXSelectedTextRange"] = (23, 0)  # on the empty line after the last line break: it stays there
+    assert macax.key("TextEdit", "cmd+right") == "Moved the cursor to the end of the line" and sel[-1] == (23, 0)
+
+    assert macax.key("TextEdit", "cmd+z") == ""  # no way around the front for this one: in front for a moment
+    assert [e if isinstance(e, tuple) and e[0] == "key" else e[0] for e in mac_front["events"]] == \
+        ["activate", ("key", "cmd+z"), "give back"]
+
+
+@mac
+def test_save_goes_through_the_apps_scripting_only_when_macos_allows_it(mac_front, monkeypatch):
+    from argus import macax
+
+    class Ra(_App):
+        def bundleIdentifier(self):
+            return "com.apple.TextEdit"
+
+    calls = []
+
+    class Done:
+        returncode, stdout = 0, "saved\n"
+
+    monkeypatch.setattr(macax, "running", lambda app: Ra(200))
+    monkeypatch.setattr(macax, "doc_path", lambda app: "/tmp/note.txt")
+    monkeypatch.setattr(macax.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done())
+    monkeypatch.setattr(desktopctl, "may_prompt", lambda: False)
+
+    monkeypatch.setattr(macax, "automation_allowed", lambda bid: 0)
+    assert macax.key("TextEdit", "cmd+s") == "Saved note.txt"
+    assert macax.menu("TextEdit", ["File", "Save"]) == "Saved note.txt"
+    assert calls[0][:4] == ["osascript", "-l", "JavaScript", "-e"] and calls[0][5] == "com.apple.TextEdit"
+    assert "/tmp/note.txt" in calls[0][6:] and mac_front["events"] == []
+
+    monkeypatch.setattr(macax, "automation_allowed", lambda bid: -1744)  # macOS would ask, and Argus may not ask now
+    assert macax.save_quietly("TextEdit") == "" and len(calls) == 2
+    monkeypatch.setattr(macax, "automation_allowed", lambda bid: 0)
+    monkeypatch.setattr(macax, "doc_path", lambda app: "")  # a new document: the real Save asks where to put it
+    assert macax.save_quietly("TextEdit") == "" and len(calls) == 2
+
+
+class _QuietPlat(_BgPlat):
+    """Like the Mac: a cursor move or save can be done with the app left where it is, unless `loud` says the app
+    won't let it this time."""
+
+    def __init__(self):
+        super().__init__()
+        self.loud, self.up = False, False
+
+    @contextmanager
+    def front(self, app, give_back=False):
+        self.fronts.append(give_back)
+        self.up = True
+        try:
+            yield
+        finally:
+            self.up = not give_back
+
+    def front_is(self, app):
+        return self.up
+
+    def may_be_quiet(self, keys):
+        return keys in ("cmd+down", "cmd+s")
+
+    def quiet_key(self, app, keys):
+        if self.loud or not self.may_be_quiet(keys):
+            return ""
+        self.sent.append(f"quietly {keys}")
+        return "done"
+
+
+def test_cursor_moves_and_saves_in_a_batch_leave_the_app_where_it_is(monkeypatch):
+    from argus import overlay
+
+    plat = _QuietPlat()
+    monkeypatch.setattr(screenctl, "platform", lambda: plat)
+    monkeypatch.setattr(desktopctl, "_need", lambda app: None)
+    monkeypatch.setattr(screenctl, "_awake", lambda: None)
+    monkeypatch.setattr(overlay, "acting", lambda app: None)
+    monkeypatch.setattr(overlay, "action", lambda *a: None)
+    screenctl.reset()
+
+    screenctl.run("TextEdit", screenctl.parse("key cmd+down\ntype second line\nkey cmd+s"))
+    assert plat.fronts == [] and plat.sent == ["quietly cmd+down", "second line", "quietly cmd+s"]
+    plat.loud = True  # the app said no this time: the real key, with the app in front just for it
+    screenctl.run("TextEdit", screenctl.parse("key cmd+s"))
+    assert plat.fronts == [True] and plat.sent[-1] == "cmd+s" and plat.up is False
+
+
+@mac
+def test_a_picture_of_an_app_behind_yours_brings_it_forward_just_for_the_picture(mac_front, monkeypatch, tmp_path):
+    from argus import macax
+
+    seen = iter([None, None, 77])  # not on screen (behind your app, another Space) until it comes forward
+    shots = []
+    monkeypatch.setattr(desktopctl, "mac_permissions", lambda ask=(): {"accessibility": True, "screen": True})
+    monkeypatch.setattr(desktopctl.MacBackend, "_window_id", staticmethod(lambda app: next(seen, 77)))
+    monkeypatch.setattr(desktopctl.MacBackend, "_capture", staticmethod(lambda wid, path: shots.append(wid) or path))
+    desktopctl.MacBackend().screenshot("Keynote", tmp_path / "k.png")
+    kinds = [e if isinstance(e, str) else e[0] for e in mac_front["events"]]
+    assert shots == [77] and kinds == ["activate", "give back"] and mac_front["front"] == 100
+
+    monkeypatch.setattr(desktopctl, "mac_permissions", lambda ask=(): {"accessibility": True, "screen": False})
+    with pytest.raises(desktopctl.DesktopError, match="Screen Recording"):  # nothing moves for a picture that can't work
+        desktopctl.MacBackend().screenshot("Keynote", tmp_path / "k2.png")
+    assert len(mac_front["events"]) == 2

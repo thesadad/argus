@@ -7,13 +7,19 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
-- **Argus works alongside you on your Mac.** If you're using another app, Argus opens apps behind it and reads,
-  types and clicks through Accessibility there, without switching Spaces or taking your keyboard. A step that needs
-  the app in front (key shortcuts, most menu commands) waits until you pause typing, brings it forward for a moment,
-  then gives the front back to the app you were in. Menu items that open a dialog ("Export…") keep the app in front
-  for you to answer. If you typed while an app was in front, Argus says your keystrokes may have gone into it. Found in
-  the benchmark: a TextEdit run picked up stray text ("St", "ain"), most likely typed by hand in another app while Argus had
-  TextEdit in front.
+- **Argus works alongside you on your Mac.** If you're using another app, Argus opens apps behind it and reads, types
+  and clicks through Accessibility there, without switching Spaces or taking your keyboard. A step that needs the app
+  in front (key shortcuts, most menu commands) waits until you pause typing, brings it forward for a moment, then
+  gives the front back to the app you were in. Menu items that open a dialog ("Export…") keep the app in front for you
+  to answer. If you typed while an app was in front, Argus says your keystrokes may have gone into it. Found in the
+  benchmark: a TextEdit run picked up stray text ("St", "ain"), most likely typed by hand in another app while Argus
+  had TextEdit in front.
+- **Faster steps after you approve a plan** (Settings → Desktop apps, on by default). Your main model makes the
+  plan; once you approve it, a faster model carries out the steps: with Claude Code the same session continues on
+  Claude Haiku, with API models your `action_model` (or helper model). Anything the plan doesn't cover still asks. In
+  the benchmark, adding a line in TextEdit took 39 s instead of 76 s.
+- **Argus remembers menu items that worked** in each app and lists them when it reads that app's window, so it goes
+  straight to them next time. Menus whose items change (Window, Open Recent) aren't kept.
 - **Settings → Desktop apps → Check setup**: a live test with no AI. It opens a scratch file in TextEdit, types a line, saves it, reads it back from disk, then closes and deletes it, and says exactly what to fix if a step fails.
 - **Plan first, then do.** For a task with several steps in desktop apps or media edits, Argus first shows a numbered
   plan: the goal, the steps, the apps, and anything it will send, buy or delete. Approve it once and the plan's ordinary
@@ -63,8 +69,17 @@ include breaking changes.
 - `desktop_open` can open a document in an app (`file`), e.g. a deck Argus made in Keynote, instead of typing a path
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
-- **Argus couldn't bring an app to the front while you were working in another app, or thought it had failed when it hadn't.** macOS 26+ refuses focus requests from background processes, and AppKit's own answer about which app is in front goes stale without an event loop (Argus's server has none), so typing and keys stopped with "macOS kept another app in front". Argus now falls back to System Events to bring the app forward and checks the front window with the window server.
 ### Fixed
+- **Cursor moves, select-all and save brought the app to the front**, taking 3 to 10 s each while you worked in
+  another app, and your typing could land in it. On macOS Argus now moves the cursor and selects through
+  Accessibility and saves through the app's own scripting, with the app left behind yours: about 0.05 s per move and
+  0.3 s per save. ⌘End and End go to the end as in most apps (in Mac text views they only scroll, which once made
+  Argus type a line at the start of a note).
+- Screenshots of an app opened behind yours failed with "no visible window". The app now comes forward just for the
+  picture, then goes back. Without Screen Recording permission Argus says so without moving anything.
+- `argus bench desktop` left a copy of its deck open in Keynote after every run (a .pptx opens there as an untitled
+  document). It now closes the documents its tasks opened.
+- **Argus couldn't bring an app to the front while you were working in another app, or thought it had failed when it hadn't.** macOS 26+ refuses focus requests from background processes, and AppKit's own answer about which app is in front goes stale without an event loop (Argus's server has none), so typing and keys stopped with "macOS kept another app in front". Argus now falls back to System Events to bring the app forward and checks the front window with the window server.
 - **`desktop_do` reported its steps as an error when only the screenshot afterwards failed** (for example, Screen Recording not allowed), so the AI did them again. It now says the steps were done and that there was no picture.
 - **Typing and keys in a batch (`desktop_do`) could go nowhere, or to another app, while Argus said "Done".** Argus asked macOS to bring the app forward but never checked; on recent macOS the app can look active while its window never gets the keyboard, so posted keys were dropped. Typing in a batch now goes into the app's own text control through Accessibility (as `desktop_type` already did) and is checked afterwards; keys go through System Events, which delivers them to the window in front; and every key and typing step first checks the app is still in front, stopping with an error if not.
 - The benchmark marked a correct "2 passed, 0 failed" answer as a failure because a later remark said "no config file". It now judges pytest's counts, or else the answer's first sentences.

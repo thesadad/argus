@@ -70,7 +70,7 @@ class DesktopError(RuntimeError):
 def settings() -> dict:
     cfg = skills._cfg().get("desktop_apps") or {}
     saved = skills.store().get("desktop_settings", {}) or {}
-    s = {"enabled": False, "allowed": [], "blocked": [], **{k: v for k, v in cfg.items()
+    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, **{k: v for k, v in cfg.items()
                                                               if k in ("enabled", "allowed", "blocked")}, **saved}
     s["allowed"] = [str(a).strip() for a in s.get("allowed") or [] if str(a).strip()]
     s["blocked"] = [str(a).strip() for a in s.get("blocked") or [] if str(a).strip()]
@@ -81,6 +81,8 @@ def save_settings(patch: dict) -> dict:
     cur = skills.store().get("desktop_settings", {}) or {}
     if "enabled" in patch:
         cur["enabled"] = bool(patch["enabled"])
+    if "fast_steps" in patch:
+        cur["fast_steps"] = bool(patch["fast_steps"])
     for k in ("allowed", "blocked"):
         if k in patch:
             v = patch[k]
@@ -383,11 +385,9 @@ class MacBackend(Backend):
                     how = ax.type_text(args["app"], args["text"], el, bool(args.get("replace")))
                     return {"ok": True, "how": how, "value": ax.value_of(args["app"], el) if el else None}
                 if op == "key":
-                    ax.key(args["app"], args["keys"])
-                    return {"ok": True}
+                    return {"ok": True, "how": ax.key(args["app"], args["keys"])}
                 if op == "menu":
-                    ax.menu(args["app"], list(args["path"]))
-                    return {"ok": True}
+                    return {"ok": True, "how": ax.menu(args["app"], list(args["path"]))}
                 ax.activate(args["app"])
                 return {"ok": True}
             except ax.AXFail as e:
@@ -407,19 +407,40 @@ class MacBackend(Backend):
             raise DesktopError(out["error"])
         return out
 
-    def screenshot(self, app: str, path: Path) -> Path:
-        wid = None
+    @staticmethod
+    def _window_id(app: str):
         try:
             import Quartz
 
             for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID):
                 if str(w.get("kCGWindowOwnerName", "")).lower() == app.lower() and w.get("kCGWindowLayer", 1) == 0:
-                    wid = w.get("kCGWindowNumber")
-                    break
+                    return w.get("kCGWindowNumber")
         except Exception:
             pass
+        return None
+
+    def screenshot(self, app: str, path: Path) -> Path:
+        if mac_permissions().get("screen") is False:  # before moving anything: a picture can't work yet
+            raise DesktopError(perm_msg("screen"))
+        wid, ax = self._window_id(app), _macax()
+        if wid is None and ax:  # opened behind your app (maybe on another Space): forward just for the picture
+            try:
+                with ax.front(app, "take a picture of its window"):
+                    end = time.time() + 2.0
+                    while wid is None and time.time() < end:
+                        time.sleep(0.15)
+                        wid = self._window_id(app)
+                    if wid is not None:
+                        time.sleep(0.2)  # let it finish drawing
+                        return self._capture(wid, path)
+            except ax.AXFail as e:
+                raise DesktopError(str(e)) from None
         if wid is None:
-            raise DesktopError(f"no visible window of {app}")
+            raise DesktopError(f"no visible window of {app} (desktop_read reads its window without a picture)")
+        return self._capture(wid, path)
+
+    @staticmethod
+    def _capture(wid, path: Path) -> Path:
         _run(["screencapture", "-x", "-o", f"-l{wid}", str(path)])
         if not path.exists() or path.stat().st_size < 1000:
             raise DesktopError(perm_msg("screen"))
@@ -799,7 +820,13 @@ def desktop_read(app: str, window: int = 0) -> str:
         app: the app's name as desktop_apps shows it (e.g. "Notes", "Numbers", "Mail")
         window: which window (0 = front)
     """
-    return _safe(lambda: security.wrap_untrusted(format_tree(read(app, window)), f"the {app} window"))
+    def go():
+        text = format_tree(read(app, window))
+        known = remembered_menus(app)
+        if known:
+            text += "\nMenu items that worked in this app before (desktop_menu): " + "; ".join(known)
+        return security.wrap_untrusted(text, f"the {app} window")
+    return _safe(go)
 
 
 @skill
@@ -838,13 +865,45 @@ def desktop_type(app: str, text: str, element: str = "", replace: bool = False) 
 
 @skill
 def desktop_key(app: str, keys: str) -> str:
-    """Press a key or shortcut in a desktop app, e.g. "return", "tab", "cmd+s", "ctrl+f".
+    """Press a key or shortcut in a desktop app, e.g. "return", "tab", "cmd+s", "ctrl+f". On macOS, cursor moves
+    (cmd+up, cmd+down, home, end), select all (cmd+a) and save (cmd+s) leave the app where it is; other keys bring
+    it to the front for a moment.
 
     Args:
         app: the app's name
         keys: the key, with modifiers joined by +
     """
-    return _safe(lambda: act("key", app, keys=keys) and f"Pressed {keys} in {app}.")
+    return _safe(lambda: f"{act('key', app, keys=keys).get('how') or 'Pressed ' + keys} in {app}.")
+
+
+MENU_MEMORY = "desktop_menu_paths"
+_DYNAMIC_MENUS = re.compile(r"^(window|history|bookmarks)$|recent|favorites", re.I)  # items that come and go
+
+
+def remember_menu(app: str, parts: list[str]) -> None:
+    """A menu path that worked in this app, so next time the model can go straight to it (desktop_read lists them).
+    Menus whose items change (Window, Open Recent…) aren't kept."""
+    if any(_DYNAMIC_MENUS.search(p) for p in parts[:-1]) or _DYNAMIC_MENUS.search(parts[0]):
+        return
+    try:
+        mem = skills.store().get(MENU_MEMORY, {}) or {}
+        paths = mem.get(_key(app), {})
+        path = " > ".join(p.strip()[:60] for p in parts)
+        paths[path] = {"n": int((paths.get(path) or {}).get("n", 0)) + 1, "at": int(time.time())}
+        mem[_key(app)] = dict(sorted(paths.items(), key=lambda kv: (-kv[1]["n"], -kv[1]["at"]))[:20])
+        if len(mem) > 60:  # the apps used longest ago go first
+            mem = dict(sorted(mem.items(), key=lambda kv: -max(v["at"] for v in kv[1].values()))[:60])
+        skills.store().put(MENU_MEMORY, mem)
+    except Exception:  # noqa: BLE001 - remembering is a nicety; the menu was chosen either way
+        pass
+
+
+def remembered_menus(app: str, limit: int = 8) -> list[str]:
+    try:
+        paths = (skills.store().get(MENU_MEMORY, {}) or {}).get(_key(app), {})
+    except Exception:  # noqa: BLE001
+        return []
+    return [p for p, _ in sorted(paths.items(), key=lambda kv: (-kv[1].get("n", 0), -kv[1].get("at", 0)))[:limit]]
 
 
 @skill
@@ -858,7 +917,11 @@ def desktop_menu(app: str, path: str) -> str:
     parts = [p.strip() for p in path.split(">") if p.strip()]
     if len(parts) < 2:
         return "Error: give at least a menu and an item, like \"File > Save\""
-    return _safe(lambda: act("menu", app, path=parts) and f"Chose {' > '.join(parts)} in {app}.")
+    def go():
+        how = act("menu", app, path=parts).get("how")
+        remember_menu(app, parts)
+        return f"{how or 'Chose ' + ' > '.join(parts)} in {app}."
+    return _safe(go)
 
 
 @skill

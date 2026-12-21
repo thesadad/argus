@@ -52,6 +52,7 @@ class Agent:
         self._tools_supported = True
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
         self.plan = None  # a plan you approved for this message (plans.py)
+        self._acted = False  # acted (beyond reading) since that plan was approved: no hand-over then
         self.audit = security.AuditLog(skills.store())
 
     # ------------------------------------------------------------------ settings
@@ -62,6 +63,21 @@ class Agent:
     @property
     def is_claude_code(self) -> bool:
         return self.model.startswith("claude-code")
+
+    def action_model(self) -> str:
+        """The faster model that carries out a plan you approved ("" = the main model does it all). Settings →
+        Desktop apps → "Faster steps": your `action_model`, else Claude Haiku with Claude Code, else your helper
+        model. Claude Code hands its session only to another Claude Code model."""
+        from . import desktopctl
+
+        if not desktopctl.settings().get("fast_steps", True):
+            return ""
+        want = str(self.cfg.get("action_model") or ("claude-code/haiku" if self.is_claude_code
+                                                     else self.cfg.get("helper_model") or ""))
+        if not want or self.is_claude_code != want.startswith("claude-code"):
+            return ""
+        same = want.partition("/")[2] == self.model.partition("/")[2] if self.is_claude_code else want == self.model
+        return "" if same else want
 
     def set(self, key: str, value) -> None:
         self.cfg[key] = value
@@ -283,8 +299,11 @@ class Agent:
         return parts
 
     def _completion_kwargs(self) -> dict:
+        model = self.model
+        if self.plan is not None and self.plan.active():  # you approved a plan: its steps run on the faster model
+            model = self.action_model() or model
         kw = {
-            "model": self.model,
+            "model": model,
             "messages": [{"role": "system", "content": self.system()}, *self.messages],
             "stream": True,
             "drop_params": True,
@@ -300,11 +319,11 @@ class Agent:
             kw["reasoning_effort"] = self.cfg.get("reasoning_effort", "medium")
         if self.cfg.get("temperature") is not None:
             kw["temperature"] = self.cfg["temperature"]
-        if self.cfg.get("api_base"):
+        if self.cfg.get("api_base") and model.split("/")[0] == self.model.split("/")[0]:  # same provider, same endpoint
             kw["api_base"] = self.cfg["api_base"]
-        if self.model.startswith("ollama/"):  # LiteLLM's ollama/ route uses /api/generate and drops tool calls
-            kw["model"] = "ollama_chat/" + self.model.split("/", 1)[1]
-        if self.model.startswith("ollama") and self.cfg.get("ollama_num_ctx"):
+        if model.startswith("ollama/"):  # LiteLLM's ollama/ route uses /api/generate and drops tool calls
+            kw["model"] = "ollama_chat/" + model.split("/", 1)[1]
+        if model.startswith("ollama") and self.cfg.get("ollama_num_ctx"):
             kw["num_ctx"] = self.cfg["ollama_num_ctx"]  # Ollama's 4k default is too small for tool schemas
         return kw
 
@@ -482,6 +501,7 @@ class Agent:
         why = plans.covers(self.plan, name, args, self.tainted) if decision == "ask" else ""
         if why:
             self.plan.used += 1
+            self._acted = True
             self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
             return True
@@ -491,6 +511,8 @@ class Agent:
         ok = answer is True
         if ok and name == "propose_plan":
             self.plan = plans.parse(args)
+        elif ok and self.plan is not None:
+            self._acted = True
         self.audit.record("tool", tool=name, args=args, decision="ask", approved=ok,
                           reason=answer if isinstance(answer, str) else reason, tainted=self.tainted, model=self.model,
                           agent=self.cfg.get("team_agent", ""))
@@ -512,7 +534,25 @@ class Agent:
                 text += "\n\nAttached files (read them with the argus read_file tool):\n" + "\n".join(ok)
         if self.cfg.get("think"):
             text = "Think hard about this.\n\n" + text
+        self.messages.append({"role": "user", "content": text})
+        answer: list[str] = []
+        self._acted = False  # did the model act (beyond reading) after you approved a plan?
+        fast = self.action_model()  # decided once, so the main model is never told to stop with nobody to go on
+        yield from self._claude_run(exe, text, self.model, answer, fast_next=bool(fast))
+        if fast and self.plan is not None and self.plan.active() and not self._acted and self.claude_session:
+            # The plan was made by your main model; a faster one carries it out in the same session (it has the
+            # whole conversation), so each step takes a moment instead of many seconds.
+            self.audit.record("plan_handoff", model=fast, steps=len(self.plan.steps))
+            yield from self._claude_run(exe, HANDOFF_PROMPT, fast, answer, handoff=True)
+        self.messages.append({"role": "assistant", "content": "".join(answer).strip()})
+
+    def _claude_run(self, exe: str, text: str, model: str, answer: list[str], handoff: bool = False,
+                    fast_next: bool = False) -> Iterator[dict]:
+        """One `claude -p` process (resuming this conversation's session), its events streamed as Argus events.
+        `handoff`: this run carries out an approved plan. `fast_next`: a faster model will, so stop after the plan."""
         env = {"ARGUS_DATA_DIR": self.cfg["data_dir"]}
+        if fast_next:
+            env["ARGUS_PLAN_HANDOFF"] = "1"  # propose_plan then says: stop after the plan, the faster model goes on
         agent_cfg = {k: self.cfg[k] for k in AGENT_CFG_KEYS if self.cfg.get(k)}
         if agent_cfg:  # the MCP server applies the same role, tool list and policy as this agent
             env["ARGUS_AGENT_CFG"] = json.dumps(agent_cfg)
@@ -541,21 +581,20 @@ class Agent:
                *cc.get("extra_args", [])]
         if bridge:
             cmd += ["--permission-prompt-tool", "mcp__argus__approve_tool_use"]
-        _, _, sub = self.model.partition("/")
+        _, _, sub = model.partition("/")
         if sub:
             cmd += [f"--model={sub}"]  # one argv item, so a model name can never be read as another flag
-        if self.cfg.get("effort") in ("low", "medium", "high", "xhigh", "max"):
+        if not handoff and self.cfg.get("effort") in ("low", "medium", "high", "xhigh", "max"):
             cmd += [f"--effort={self.cfg['effort']}"]
         if self.claude_session:
             cmd += ["--resume", self.claude_session]
 
-        self.messages.append({"role": "user", "content": text})
-        self.audit.record("claude_code_turn", model=self.model, allowed=",".join(allowed))
+        self.audit.record("claude_code_turn", model=model, allowed=",".join(allowed))
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 cwd=Path(self.cfg["data_dir"]) / "workspace")
         proc.stdin.write(text)
         proc.stdin.close()
-        answer, streamed, hidden = [], False, set()
+        mine, streamed, hidden = [], False, set()  # this process's text (also added to `answer`)
         try:
             for line in proc.stdout:
                 try:
@@ -569,6 +608,7 @@ class Agent:
                     d = ev.get("event", {}).get("delta", {})
                     if d.get("type") == "text_delta":
                         streamed = True
+                        mine.append(d["text"])
                         answer.append(d["text"])
                         yield {"type": "text", "text": d["text"]}
                     elif d.get("type") == "thinking_delta":
@@ -583,8 +623,12 @@ class Agent:
                             name = raw.replace("mcp__argus__", "")
                             if security.TOOL_RISK.get(name) in security.UNTRUSTED_OUTPUT:
                                 self.tainted = True
+                            if self.plan is not None and name != "propose_plan" and \
+                                    security.TOOL_RISK.get(name) not in ("read", "net"):
+                                self._acted = True
                             yield {"type": "tool_call", "name": name, "args": json.dumps(block.get("input", {}))}
                         elif block.get("type") == "text" and not streamed:
+                            mine.append(block["text"])
                             answer.append(block["text"])
                             yield {"type": "text", "text": block["text"]}
                     if streamed:
@@ -606,17 +650,19 @@ class Agent:
                 elif t == "result" and ev.get("is_error"):
                     yield {"type": "error", "text": security.redact(str(ev.get("result") or ev))}
             proc.wait()
-            if proc.returncode and not answer:
+            if proc.returncode and not mine:
                 yield {"type": "error", "text": security.redact((proc.stderr.read() or f"claude exited with {proc.returncode}").strip())}
         finally:
             if proc.poll() is None:
                 proc.terminate()
             if bridge:
                 bridge.close()
-        self.messages.append({"role": "assistant", "content": "".join(answer).strip()})
 
 
 # ---------------------------------------------------------------------------------------------- helpers
+HANDOFF_PROMPT = ("Carry out the plan the user just approved, one step at a time (steps in the plan's apps won't ask "
+                  "again). Check the result in the app before you say it's done. If something comes up that the plan "
+                  "didn't cover, stop and tell the user.")
 _UNREACHABLE = re.compile(r"connect|network|timed? ?out|resolve|unreachable|offline|api[ _-]?key|authenticat|unauthori[sz]ed"
                           r"|no such host|name or service|getaddrinfo|ollama.*(not running|refused)|refused", re.I)
 

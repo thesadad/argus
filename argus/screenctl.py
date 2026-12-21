@@ -34,7 +34,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,6 +178,9 @@ class Platform:
     def activate(self, app: str): desktopctl.backend().call("focus", app=app)
     def front_is(self, app: str) -> bool | None: return None  # None: this platform can't tell
     background_typing = False  # can type_into reach the app without it being in front?
+
+    def may_be_quiet(self, keys: str) -> bool: return False  # might this key be done without the app in front?
+    def quiet_key(self, app: str, keys: str) -> str: return ""  # do it so: what was done, or "" to press it
 
     def type_into(self, app: str, text: str):
         """Type where the app's cursor is. Keys go to whatever is in front, so never unless the app is."""
@@ -383,6 +386,19 @@ class MacPlatform(Platform):
             return self.front_is(app)
 
     background_typing = True
+
+    def may_be_quiet(self, keys):
+        from . import macax
+
+        return macax.may_be_quiet(keys)
+
+    def quiet_key(self, app, keys):
+        from . import macax
+
+        try:
+            return macax.quiet_key(app, keys)
+        except macax.AXFail:
+            return ""
 
     def type_into(self, app, text):
         """Into the app's own text control through Accessibility (can't land in another app, every character is
@@ -860,7 +876,7 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
     check()
     overlay.acting(app)
     pointer = any(s["op"] in POINTER_OPS and "element" not in s for s in steps)
-    keys = any(s["op"] == "key" for s in steps)
+    keys = any(s["op"] == "key" and not plat.may_be_quiet(s["keys"]) for s in steps)
     typing = any(s["op"] == "type" and "element" not in s for s in steps) and not plat.background_typing
     try:
         if pointer or keys or typing:
@@ -868,7 +884,7 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
             # so if you were working in another app it goes back in front afterwards.
             with plat.front(app, give_back=give_back and not pointer):
                 time.sleep(0.15)
-                _steps(app, steps, approved, plat, done)
+                _steps(app, steps, approved, plat, done, borrowed=True)
         else:
             _steps(app, steps, approved, plat, done)  # all through Accessibility: the app can stay where it is
     finally:
@@ -876,7 +892,8 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
     return done
 
 
-def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str]) -> None:
+def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str], borrowed: bool = False) -> None:
+    """borrowed: the app was brought in front for the whole batch, so if it isn't any more, you switched away (stop)."""
     for n, s in enumerate(steps, 1):
         check()
         op = s["op"]
@@ -938,13 +955,16 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
             elif op == "key":
                 if desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS and f"press {s['keys']}" not in approved:
                     raise DesktopError(f"stopped before pressing {s['keys']}: that one needs your OK")
-                if plat.front_is(app) is False:  # keys go to whatever is in front: never to the wrong app
-                    raise _not_front(app)
-                STATE["own_keys"] = True
-                try:
-                    plat.key(s["keys"])
-                finally:
-                    STATE["own_keys"] = False
+                if not plat.quiet_key(app, s["keys"]):  # a cursor move or save done with the app left where it is
+                    # This key needs the front after all: borrow it for just this key, unless the batch already had it.
+                    with nullcontext() if borrowed or plat.front_is(app) is not False else plat.front(app, give_back=True):
+                        if plat.front_is(app) is False:  # keys go to whatever is in front: never to the wrong app
+                            raise _not_front(app)
+                        STATE["own_keys"] = True
+                        try:
+                            plat.key(s["keys"])
+                        finally:
+                            STATE["own_keys"] = False
             elif op == "wait":
                 end = time.time() + s["seconds"]
                 while time.time() < end:

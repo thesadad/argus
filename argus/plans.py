@@ -18,6 +18,7 @@ A plan lasts for the message it was made for (a new message from you needs a new
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -121,6 +122,10 @@ def propose_plan(goal: str, steps: list, apps: list, will_send: str = "") -> str
         will_send: anything that will be sent, bought, paid, deleted or published, or empty for nothing
     """
     n = len([s for s in steps or [] if str(s).strip()])
+    if os.environ.get("ARGUS_PLAN_HANDOFF") == "1":  # Claude Code: a faster model carries it out (agent.action_model)
+        return (f"The user approved the plan ({n} steps in {', '.join(str(a) for a in apps)}). Don't start the steps "
+                "yourself: end your turn now with one short line saying you're starting. Argus carries out the steps "
+                "right after this, with a faster model.")
     return (f"The user approved the plan ({n} steps in {', '.join(str(a) for a in apps)}). Do the steps now without "
             "asking again; steps that send, buy, pay, delete or publish will still ask. If something unexpected comes "
             "up that the plan didn't cover, stop and tell the user.")

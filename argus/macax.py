@@ -22,7 +22,9 @@ Same rules as before: desktopctl checks the switch, the blocked list and approva
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -53,6 +55,9 @@ def _v(x):
         if t == AS.kAXValueCGSizeType:
             s = AS.AXValueGetValue(x, t, None)[1]
             return (float(s.width), float(s.height))
+        if t == AS.kAXValueCFRangeType:  # a span of text: (start, length) in UTF-16 units
+            r = AS.AXValueGetValue(x, t, None)[1]
+            return (int(r.location), int(r.length)) if hasattr(r, "location") else (int(r[0]), int(r[1]))
         return None
     return x
 
@@ -484,14 +489,181 @@ def _insert(el, text: str, at_end: bool) -> bool:
     before = _get(el, "AXValue")
     if not isinstance(before, str):
         return False
-    if at_end:
-        rng = AS.AXValueCreate(AS.kAXValueCFRangeType, (len(before), 0))
-        if AS.AXUIElementSetAttributeValue(el, "AXSelectedTextRange", rng) != 0:
-            return False
+    if at_end and not _select(el, _units(el, before)):
+        return False
     if AS.AXUIElementSetAttributeValue(el, "AXSelectedText", text) != 0:
         return False
     after = _get(el, "AXValue")
     return isinstance(after, str) and text.replace("\r", "") in after and after != before
+
+
+def _units(el, text: str) -> int:
+    """The control's text length as Accessibility counts it (UTF-16 units), so emoji don't throw positions off."""
+    n = _get(el, "AXNumberOfCharacters")
+    return int(n) if isinstance(n, int) else len(text.encode("utf-16-le")) // 2
+
+
+def _settable(el, attr: str) -> bool:
+    try:
+        err, ok = AS.AXUIElementIsAttributeSettable(el, attr, None)
+    except Exception:  # noqa: BLE001 - a control without it
+        return False
+    return not err and bool(ok)
+
+
+def _param(el, attr: str, arg):
+    try:
+        err, v = AS.AXUIElementCopyParameterizedAttributeValue(el, attr, arg, None)
+    except Exception:  # noqa: BLE001 - a control without it
+        return None
+    return None if err else _v(v)
+
+
+def _select(el, start: int, length: int = 0) -> bool:
+    """Put the cursor (or a selection) in a text control through Accessibility: works with the app in the background."""
+    rng = AS.AXValueCreate(AS.kAXValueCFRangeType, (start, length))
+    return AS.AXUIElementSetAttributeValue(el, "AXSelectedTextRange", rng) == 0
+
+
+def _text_el(app: str):
+    """The text control holding the app's cursor (it keeps it while the app is in the background), or None."""
+    _, appel = _app_el(app)
+    el = _get(appel, "AXFocusedUIElement")
+    if el is None or _secure(el) or not isinstance(_get(el, "AXValue"), str):
+        return None
+    return el if _settable(el, "AXSelectedTextRange") else None
+
+
+# Keys whose job Argus does itself, so the app can stay behind the one you're using: cursor moves and select-all
+# through Accessibility (they also mean the same in every app; in Mac text views End only scrolls), save through
+# the app's own scripting. Any other key needs the app in front for a moment.
+CURSOR_KEYS = {"cmd+down": "end", "cmd+end": "end", "ctrl+end": "end", "cmd+up": "start", "cmd+home": "start",
+               "ctrl+home": "start", "cmd+a": "all", "cmd+right": "line end", "end": "line end",
+               "cmd+left": "line start", "home": "line start"}
+SAVE_KEYS = {"cmd+s"}
+_SAID = {"end": "Moved the cursor to the end of the text", "start": "Moved the cursor to the start of the text",
+         "all": "Selected all the text in the field", "line end": "Moved the cursor to the end of the line",
+         "line start": "Moved the cursor to the start of the line"}
+
+
+def _combo(keys: str) -> str:
+    from .desktopctl import _combo as norm
+
+    return norm(keys)
+
+
+def may_be_quiet(keys: str) -> bool:
+    """Whether this key might be done without the app in front (decided for real when it's pressed)."""
+    c = _combo(keys)
+    return c in CURSOR_KEYS or c in SAVE_KEYS
+
+
+def quiet_key(app: str, keys: str) -> str:
+    """Do a key's job with the app left where it is: what was done, or "" when the real key is needed."""
+    c = _combo(keys)
+    if c in SAVE_KEYS:
+        return save_quietly(app)
+    what = CURSOR_KEYS.get(c)
+    el = _text_el(app) if what else None
+    if el is None:
+        return ""
+    text = _get(el, "AXValue")
+    n = _units(el, text)
+    cur = _get(el, "AXSelectedTextRange")
+    idx = cur[0] + (cur[1] if what == "line end" else 0) if isinstance(cur, tuple) else -1
+    if what in ("end", "start", "all"):
+        ok = _select(el, n if what == "end" else 0, n if what == "all" else 0)
+    elif idx >= n and (n == 0 or text.endswith(("\n", "\r"))):  # on the empty line after the last line break
+        ok = _select(el, n)
+    else:
+        line = _param(el, "AXLineForIndex", idx) if idx >= 0 else None
+        rng = _param(el, "AXRangeForLine", line) if isinstance(line, int) else None
+        if not isinstance(rng, tuple):
+            return ""
+        at = rng[0]
+        if what == "line end":
+            at = rng[0] + rng[1]
+            last = _param(el, "AXStringForRange", AS.AXValueCreate(AS.kAXValueCFRangeType, (at - 1, 1))) if at else ""
+            at -= 1 if last in ("\n", "\r", "\u2028", "\u2029") else 0
+        ok = _select(el, at)
+    return _SAID[what] if ok else ""
+
+
+_SAVE_JXA = """function run(argv) {
+  var a = Application(argv[0]), wants = argv.slice(1).map(function (w) { return w.normalize("NFC"); });
+  var ds = a.documents();
+  for (var i = 0; i < ds.length; i++) {
+    var p = "";
+    try { p = ds[i].path() || ""; } catch (e) {}
+    if (!p) { try { var f = ds[i].file(); p = f ? f.toString() : ""; } catch (e) {} }
+    if (p && wants.indexOf(p.normalize("NFC")) >= 0) { ds[i].save(); return "saved"; }
+  }
+  return "none";
+}"""
+
+
+def doc_path(app: str) -> str:
+    """The file of the document in the app's main window ("" for a new, unsaved one, or no document)."""
+    from urllib.parse import unquote, urlparse
+
+    _, appel = _app_el(app)
+    for attr in ("AXMainWindow", "AXFocusedWindow"):
+        w = _get(appel, attr)
+        url = str(_get(w, "AXDocument") or "") if w is not None else ""
+        if url.startswith("file://"):
+            return unquote(urlparse(url).path)
+    return ""
+
+
+def automation_allowed(bundle_id: str) -> int:
+    """macOS's answer, without asking you, to whether Argus may control this app with Apple Events: 0 yes,
+    -1743 you said no, -1744 macOS would ask you first; anything else, it couldn't tell."""
+    import ctypes
+
+    class AEDesc(ctypes.Structure):
+        _fields_ = [("descriptorType", ctypes.c_uint32), ("dataHandle", ctypes.c_void_p)]
+
+    def code(s: str) -> int:
+        return int.from_bytes(s.encode("ascii"), "big")
+
+    try:
+        cs = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        cs.AECreateDesc.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_long, ctypes.POINTER(AEDesc)]
+        cs.AEDisposeDesc.argtypes = [ctypes.POINTER(AEDesc)]
+        ask = cs.AEDeterminePermissionToAutomateTarget
+        ask.argtypes = [ctypes.POINTER(AEDesc), ctypes.c_uint32, ctypes.c_uint32, ctypes.c_bool]
+        ask.restype = ctypes.c_int32
+    except (OSError, AttributeError):
+        return -1
+    raw, desc = bundle_id.encode(), AEDesc()
+    if cs.AECreateDesc(code("bund"), raw, len(raw), ctypes.byref(desc)) != 0:
+        return -1
+    try:
+        return int(ask(ctypes.byref(desc), code("****"), code("****"), False))
+    finally:
+        cs.AEDisposeDesc(ctypes.byref(desc))
+
+
+def save_quietly(app: str) -> str:
+    """Save the document in the app's main window through the app's own scripting, so it stays in the background:
+    what was done, or "" when that can't be done here (a new document that needs a name and place, an app without
+    scripting, or macOS doesn't let Argus control the app; then the real keys or menu are used)."""
+    from .desktopctl import may_prompt
+
+    ra, path = running(app), doc_path(app)
+    bid = str(ra.bundleIdentifier() or "") if ra is not None else ""
+    if not path or not bid:
+        return ""
+    allowed = automation_allowed(bid)
+    if allowed != 0 and not (allowed == -1744 and may_prompt()):  # -1744: macOS asks you once, like any app would
+        return ""
+    wants = list(dict.fromkeys([path, os.path.realpath(path)]))
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", _SAVE_JXA, bid, *wants], capture_output=True,
+                           text=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+    return f"Saved {os.path.basename(path)}" if r.returncode == 0 and r.stdout.strip() == "saved" else ""
 
 
 def type_text(app: str, text: str, id_: str | None = None, replace: bool = False) -> str:
@@ -548,13 +720,17 @@ def _keystroke(text: str) -> bool:
     return r.returncode == 0
 
 
-def key(app: str, combo: str) -> None:
+def key(app: str, combo: str) -> str:
     """Keys go to the app in front, so the app comes forward for them (once you pause typing) and, if you were
-    working in another app, goes back behind it right after."""
+    working in another app, goes back behind it right after. Cursor moves, select-all and save are done without
+    that (see quiet_key): what was done then, or "" after a real key press."""
     from . import screenctl
 
     if not running(app):
         raise AXFail(f"{app} isn't running. Open it with desktop_open first.")
+    how = quiet_key(app, combo)
+    if how:
+        return how
     try:
         with front(app, "press keys"):
             screenctl.platform().key(combo)
@@ -563,6 +739,7 @@ def key(app: str, combo: str) -> None:
         if "kept another app in front" in str(e):
             raise AXFail(str(e).rstrip(".") + " (menus, clicks and typing into fields work without that).") from None
         raise
+    return ""
 
 
 def _menu_children(el) -> list:
@@ -583,8 +760,14 @@ def _pick(items: list, want: str, where: str):
     raise AXFail(f"there's no \"{want}\" in {where}. It has: " + ", ".join(n for _, n in names[:40]))
 
 
-def menu(app: str, path: list[str]) -> None:
+def menu(app: str, path: list[str]) -> str:
+    """Press a menu item. File > Save is done through the app's scripting when it can be, with the app left where
+    it is: what was done then, or "" after pressing the item."""
     ra, el = _app_el(app)
+    if [_norm(p) for p in path] == ["file", "save"]:
+        how = save_quietly(app)
+        if how:
+            return how
     dialog = path[-1].rstrip().endswith(("…", "..."))  # it opens a dialog you'll answer: keep the app in front for it
     with front(app, "use the menus", give_back=not dialog, required=False) as in_front:
         bar = _get(el, "AXMenuBar")
@@ -602,6 +785,7 @@ def menu(app: str, path: list[str]) -> None:
         if AS.AXUIElementPerformAction(node, "AXPress") != 0:
             raise AXFail(f"{app} didn't respond to {' > '.join(path)}")
         time.sleep(0.2)
+    return ""
 
 
 def wait_for_window(app: str, timeout: float = 10.0) -> str:

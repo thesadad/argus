@@ -183,17 +183,35 @@ def _pytest_cmd() -> str:
 
 # --------------------------------------------------------------------------- running
 
-def _close_docs(base: Path) -> bool:
+def _keynote_docs() -> list[str]:
+    """The ids of the documents open in Keynote before the benchmark (it never closes those)."""
+    if sys.platform != "darwin" or not _installed("Keynote"):
+        return []
+    script = "function run(){const a=Application('Keynote'); return a.running() ? JSON.stringify(a.documents().map(d=>d.id())) : '[]'}"
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=30)
+        ids = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return []
+    return [str(i) for i in ids] if isinstance(ids, list) else []
+
+
+def _close_docs(base: Path, keynote_before: list[str] | None = None) -> bool:
     """Close, without saving, any document the tasks left open in TextEdit or Keynote. False if that may not
-    have worked (a locked Mac can leave the apps unscriptable): then the files are kept, not deleted under them."""
+    have worked (a locked Mac can leave the apps unscriptable): then the files are kept, not deleted under them.
+    Keynote opens a .pptx as a new untitled document ("deck 2") with no file, so those are found as documents that
+    weren't open before the benchmark, named after its deck."""
     if sys.platform != "darwin":
         return True
-    script = ("function run(argv){for (const n of ['TextEdit','Keynote']){const a=Application(n); if(!a.running()) continue;"
+    script = ("function run(argv){const before=JSON.parse(argv[1]);"
+              "for (const n of ['TextEdit','Keynote']){const a=Application(n); if(!a.running()) continue;"
               "const where=d=>{for(const k of ['path','file']){try{const v=d[k](); if(v) return String(v)}catch(e){}} return ''};"
-              "a.documents().filter(d=>where(d).includes(argv[0]))"
+              "const ours=d=>n==='Keynote' && !where(d) && !before.includes(d.id()) && /^deck( \\d+)?$/.test(d.name());"
+              "a.documents().filter(d=>where(d).includes(argv[0]) || ours(d))"
               ".forEach(d=>d.close({saving:'no'}))}}")
     try:
-        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script, str(base)], capture_output=True, timeout=30)
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script, str(base), json.dumps(keynote_before or [])],
+                           capture_output=True, timeout=30)
     except (subprocess.TimeoutExpired, OSError):
         return False
     return r.returncode == 0
@@ -328,6 +346,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     skills._STORE = None
     skills.configure(load_config())
     results: list[Result] = []
+    keynote_before = _keynote_docs() if any(_desktop_task(t) for t in TASKS if not only or t.id in only) else []
     awake = None
     if sys.platform == "darwin":  # keep the display on, so the Mac doesn't lock itself in the middle of a task
         try:
@@ -355,7 +374,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
         if awake is not None:
             awake.terminate()
         opened = any(_desktop_task(t) for t in TASKS if any(r.id == t.id and not r.skipped for r in results))
-        closed = _close_docs(base) if opened else True
+        closed = _close_docs(base, keynote_before) if opened else True
         if not closed and not keep:
             keep = True
             print(f"Couldn't close the benchmark's documents in TextEdit or Keynote, so its files are kept in {base}. "

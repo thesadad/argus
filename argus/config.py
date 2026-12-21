@@ -30,6 +30,9 @@ DEFAULTS: dict = {
     # null = reuse "model" (unless it's claude-code, then skills fall back to non-LLM behaviour).
     "helper_model": None,
     "vision_model": None,            # null = helper/main model
+    # Carries out a plan you approved (Settings → Desktop apps → "Faster steps"). null = Claude Haiku with Claude
+    # Code, else helper_model. Claude Code can only hand over to another claude-code/ model.
+    "action_model": None,
     # Semantic memory (vectors.py). null = a local Ollama embedding model if installed, else Argus's built-in one.
     # A cloud embedding model sees what it embeds, so it's used only when you set it (never in "local only" mode).
     "embedding_model": None,
@@ -110,6 +113,7 @@ def load_config(**overrides) -> dict:
         "ARGUS_MODEL": "model",
         "ARGUS_PERSONA": "persona",
         "ARGUS_HELPER_MODEL": "helper_model",
+        "ARGUS_ACTION_MODEL": "action_model",
         "ARGUS_IMAGE_MODEL": "image_model",
         "ARGUS_API_BASE": "api_base",
         "ARGUS_DATA_DIR": "data_dir",
