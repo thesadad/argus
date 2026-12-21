@@ -72,6 +72,10 @@ if sys.platform == "darwin":
                     "NSUserNotificationAlertStyle": "banner",
                     "NSMicrophoneUsageDescription": "Argus listens only while the mic button is lit, to turn what you "
                                                     "say into text. Clips are never stored.",
-                    "NSAppleEventsUsageDescription": "Argus operates the apps you allow in Settings → Desktop apps, "
-                                                     "and only after you approve each action."},
+                    "NSAppleEventsUsageDescription": "Argus presses keys and chooses menu items in the apps you allow in "
+                                                     "Settings → Desktop apps. Anything that sends, buys, deletes or "
+                                                     "publishes asks you first.",
+                    "NSDocumentsFolderUsageDescription": "Argus opens and saves the documents you ask it to work on.",
+                    "NSDesktopFolderUsageDescription": "Argus opens and saves the files you ask it to work on.",
+                    "NSDownloadsFolderUsageDescription": "Argus opens the downloads you ask it to work on."},
     )
