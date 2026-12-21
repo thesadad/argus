@@ -721,12 +721,13 @@ def _glide(x: float, y: float) -> None:
 # --------------------------------------------------------------------------- steps
 
 POINTER_OPS = ("click", "double", "right", "move", "drag", "scroll")
-STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press)\b\s*(.*)$", re.I | re.S)
+STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press|open|menu)\b\s*(.*)$", re.I | re.S)
 
 
 def parse(steps: str | list) -> list[dict]:
-    """Steps as lines ("click 412 230", "type Hello", "key cmd+s", "click [0.3.1]", "type [0.2] Hello",
-    "drag 10 20 300 20", "scroll 400 300 5", "wait 1") or as a JSON list of {"do": ..., ...}."""
+    """Steps as lines ("open ~/note.txt", "menu File > Save", "click 412 230", "type Hello", "key cmd+s",
+    "click [0.3.1]", "type [0.2] Hello", "drag 10 20 300 20", "scroll 400 300 5", "wait 1") or as a JSON list of
+    {"do": ..., ...}."""
     if isinstance(steps, str) and steps.strip().startswith("["):
         try:
             steps = json.loads(steps)
@@ -736,7 +737,9 @@ def parse(steps: str | list) -> list[dict]:
     out = []
     for raw in lines:
         if isinstance(raw, dict):
-            raw = " ".join([str(raw.get("do") or raw.get("action") or "")] + [str(raw[k]) for k in ("element", "x", "y", "x2", "y2", "amount", "keys", "text", "seconds") if k in raw])
+            if isinstance(raw.get("path"), list):  # a menu path as a list: ["File", "Save"]
+                raw = {**raw, "path": " > ".join(str(x) for x in raw["path"])}
+            raw = " ".join([str(raw.get("do") or raw.get("action") or "")] + [str(raw[k]) for k in ("element", "x", "y", "x2", "y2", "amount", "keys", "text", "seconds", "file", "path") if k in raw])
         m = STEP.match(str(raw))
         if not m:
             raise DesktopError(f"I don't understand the step {str(raw)[:60]!r}")
@@ -765,6 +768,15 @@ def parse(steps: str | list) -> list[dict]:
             out.append({"op": "key", "keys": rest.strip()})
         elif op == "wait":
             out.append({"op": "wait", "seconds": max(0.0, min(nums[0] if nums else 0.5, 5.0))})
+        elif op == "open":  # open a document in the app (or just open the app)
+            f = rest.strip()
+            f = f[1:-1] if len(f) > 1 and f[0] == f[-1] and f[0] in "\"'" else f
+            out.append({"op": "open", **({"file": f} if f else {})})
+        elif op == "menu":
+            parts = [p.strip() for p in rest.split(">") if p.strip()]
+            if len(parts) < 2:
+                raise DesktopError(f"menu needs a menu and an item, like \"menu File > Save\": {raw!r}")
+            out.append({"op": "menu", "path": parts})
     if not out:
         raise DesktopError("no steps given")
     if len(out) > MAX_STEPS:
@@ -812,6 +824,10 @@ def preview(app: str, steps: list[dict]) -> list[str]:
             out.append(f"press {s['keys']}")
         elif s["op"] in ("drag", "scroll"):
             out.append(s["op"])
+        elif s["op"] == "open":
+            out.append(f"open {Path(s['file']).name}" if s.get("file") else f"open {app}")
+        elif s["op"] == "menu":
+            out.append("choose " + " > ".join(s["path"]))
     return out
 
 
@@ -820,8 +836,6 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
     app = str(args.get("app") or "")
     if tool == "desktop_look":
         return None
-    if not settings()["screen"]:
-        return "deny", "seeing the screen and using the pointer is off (turn it on in Settings → Desktop apps)"
     try:
         if tool == "desktop_click_at":
             steps = [{"op": {1: "click", 2: "double"}.get(int(args.get("count") or 1), "click")
@@ -830,8 +844,17 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
             steps = parse(args.get("steps") or "")
     except (DesktopError, KeyError, TypeError, ValueError) as e:
         return "deny", f"can't run those steps: {e}"
+    if not settings()["screen"] and any("x" in s for s in steps):  # keys, typing, menus and [ids] work without it
+        return "deny", "seeing the screen and using the pointer is off (turn it on in Settings → Desktop apps)"
     risky = []
     for s in steps:
+        if s["op"] == "open" and s.get("file"):
+            try:
+                desktopctl.openable_file(s["file"])
+            except DesktopError as e:
+                return "deny", str(e)
+        if s["op"] == "menu" and desktopctl.menu_risky(s["path"]):
+            risky.append(" > ".join(s["path"])[:60])
         if s["op"] in ("click", "double", "right") and "x" in s:
             try:
                 x, y, what = _target(app, s)
@@ -875,28 +898,36 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
     _awake()
     check()
     overlay.acting(app)
-    pointer = any(s["op"] in POINTER_OPS and "element" not in s for s in steps)
-    keys = any(s["op"] == "key" and not plat.may_be_quiet(s["keys"]) for s in steps)
-    typing = any(s["op"] == "type" and "element" not in s for s in steps) and not plat.background_typing
+    lead = 0  # opening the document comes first: the app may not be running before it
+    while lead < len(steps) and steps[lead]["op"] == "open":
+        lead += 1
+    rest = steps[lead:]
+    pointer = any(s["op"] in POINTER_OPS and "element" not in s for s in rest)
+    keys = any(s["op"] == "key" and not plat.may_be_quiet(s["keys"]) for s in rest)
+    typing = any(s["op"] == "type" and "element" not in s for s in rest) and not plat.background_typing
     try:
+        _steps(app, steps[:lead], approved, plat, done)
         if pointer or keys or typing:
             # The pointer needs the window in front and visible, so it stays there; keys only need it for a moment,
             # so if you were working in another app it goes back in front afterwards.
             with plat.front(app, give_back=give_back and not pointer):
                 time.sleep(0.15)
-                _steps(app, steps, approved, plat, done, borrowed=True)
-        else:
-            _steps(app, steps, approved, plat, done)  # all through Accessibility: the app can stay where it is
+                _steps(app, rest, approved, plat, done, borrowed=True, start=lead + 1)
+        else:  # all through Accessibility and the app's own scripting: the app can stay where it is
+            _steps(app, rest, approved, plat, done, start=lead + 1)
     finally:
         overlay.acting(None)
     return done
 
 
-def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str], borrowed: bool = False) -> None:
-    """borrowed: the app was brought in front for the whole batch, so if it isn't any more, you switched away (stop)."""
-    for n, s in enumerate(steps, 1):
+def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str], borrowed: bool = False,
+           start: int = 1) -> None:
+    """borrowed: the app was brought in front for the whole batch, so if it isn't any more, you switched away (stop).
+    start: the number of the first of these steps in the batch."""
+    for n, s in enumerate(steps, start):
         check()
         op = s["op"]
+        said = ""  # what the step did, when that says more than the step itself ("Saved note.txt")
         try:
             if op in ("click", "double", "right") and "element" in s:
                 desktopctl.act("click", app, element=s["element"])
@@ -952,10 +983,24 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                         plat.type_into(app, text)
                     finally:
                         STATE["own_keys"] = False
+            elif op == "open":
+                r = desktopctl.act("open", app, **({"file": s["file"]} if s.get("file") else {}))
+                if s.get("file") and r.get("window") == "":  # never type into a document that was open before
+                    raise DesktopError("it opened, but its window didn't come up yet (it may still be loading). "
+                                       "Read the app with desktop_read in a moment")
+            elif op == "menu":
+                label = " > ".join(s["path"])
+                if desktopctl.menu_risky(s["path"]) and label[:60] not in approved:
+                    raise DesktopError(f"stopped before choosing \"{label[:60]}\": that one needs your OK. Use "
+                                       f"desktop_menu for it on its own")
+                overlay.action(None, None, f"Choosing {label[:40]}")
+                said = desktopctl.act("menu", app, path=s["path"]).get("how") or ""
+                desktopctl.remember_menu(app, s["path"])
             elif op == "key":
                 if desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS and f"press {s['keys']}" not in approved:
                     raise DesktopError(f"stopped before pressing {s['keys']}: that one needs your OK")
-                if not plat.quiet_key(app, s["keys"]):  # a cursor move or save done with the app left where it is
+                said = plat.quiet_key(app, s["keys"])
+                if not said:  # not a cursor move or save that could be done with the app left where it is
                     # This key needs the front after all: borrow it for just this key, unless the batch already had it.
                     with nullcontext() if borrowed or plat.front_is(app) is not False else plat.front(app, give_back=True):
                         if plat.front_is(app) is False:  # keys go to whatever is in front: never to the wrong app
@@ -975,7 +1020,7 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
         except DesktopError as e:
             raise DesktopError(f"step {n} ({preview(app, [s])[0] if s else op}): {e}. Done before it: "
                                f"{'; '.join(done) or 'nothing'}") from None
-        done.append(preview(app, [s])[0] if op not in ("move", "wait") else op)
+        done.append(said[:1].lower() + said[1:] if said else preview(app, [s])[0] if op not in ("move", "wait") else op)
         STATE["active"] = time.time()
         time.sleep(0.06)  # let the app draw before the next step
 
@@ -1019,23 +1064,35 @@ def desktop_look(app: str, screen: bool = False) -> str:
 
 @skill
 def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
-    """Do several things in a desktop app in one go, one step per line. Faster than one tool call per click.
+    """Do several steps in one desktop app in one call, one step per line: open a document, choose menu items, press
+    keys, type, click. Much faster than one tool call per step. On macOS, keys, typing and menus work while the owner
+    is in another app (the app comes forward only for a moment if a key needs it).
 
-    Steps (x y are pixels in the latest desktop_look picture of this app; [id] is a control from desktop_look):
-        click 412 230 · double 412 230 · right 412 230 · click [0.3.1]
-        type Hello there (types where the cursor is) · type [0.2] Hello (into that field)
-        key cmd+s · drag 100 200 400 200 · scroll 400 300 5 (+ down, - up) · wait 1
-    Argus stops if you move the mouse or press Esc twice, and stops before any button that sends, buys, deletes or
+    Steps:
+        open ~/Documents/note.txt (opens that document in the app) · menu File > Export To > PDF…
+        key cmd+down · type Hello there (where the cursor is; \\n starts a new line) · type [0.2] Hello (into that
+        field) · click [0.3.1]
+        click 412 230 · double 412 230 · right 412 230 · drag 100 200 400 200 · scroll 400 300 5 (+ down, - up)
+        wait 1
+    [id] is a control from desktop_read or desktop_look. x y are pixels in the latest desktop_look picture of this
+    app; those steps need "screen and pointer" on in Settings. Example, adding a line to a note and saving:
+        open ~/notes/todo.txt
+        key cmd+down
+        type Buy milk
+        key cmd+s
+    After key cmd+down the cursor is after the last character: start the text with \\n only if the text doesn't
+    already end with a line break (most files do), or you leave an empty line.
+    Argus stops if you move the mouse or press Esc twice, and stops before anything that sends, buys, deletes or
     publishes unless you approved it.
 
     Args:
         app: the app's name
         steps: the steps, one per line (at most 25)
-        look_after: take a new screenshot afterwards to check the result
+        look_after: after steps at x y positions, take a new screenshot to check the result
     """
     def go():
         parsed = parse(steps)
-        picture = bool(look_after) and settings()["screen"]
+        picture = bool(look_after) and settings()["screen"] and any("x" in s for s in parsed)
         done = run(app, parsed, give_back=not picture)  # a picture needs the app in front: then it stays there
         out = f"Done in {app}: " + "; ".join(done) + "."
         if picture:

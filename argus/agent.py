@@ -660,9 +660,10 @@ class Agent:
 
 
 # ---------------------------------------------------------------------------------------------- helpers
-HANDOFF_PROMPT = ("Carry out the plan the user just approved, one step at a time (steps in the plan's apps won't ask "
-                  "again). Check the result in the app before you say it's done. If something comes up that the plan "
-                  "didn't cover, stop and tell the user.")
+HANDOFF_PROMPT = ("Carry out the plan the user just approved. Do each app's steps in one desktop_do call where you can "
+                  "(open the document, keys, typing, menu items, save) rather than one tool call per step; steps in the "
+                  "plan's apps won't ask again. Then check the result (desktop_read, or read_file for a file) before you "
+                  "say it's done. If something comes up that the plan didn't cover, stop and tell the user.")
 _UNREACHABLE = re.compile(r"connect|network|timed? ?out|resolve|unreachable|offline|api[ _-]?key|authenticat|unauthori[sz]ed"
                           r"|no such host|name or service|getaddrinfo|ollama.*(not running|refused)|refused", re.I)
 

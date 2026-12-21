@@ -209,7 +209,8 @@ def test_opening_an_app_while_you_work_keeps_it_behind(monkeypatch):
     cmds = []
     monkeypatch.setattr(desktopctl, "_run", lambda cmd, **kw: cmds.append(cmd) or "")
     monkeypatch.setattr(macax, "busy", lambda: True)
-    monkeypatch.setattr(macax, "wait_for_window", lambda app, timeout=10.0: "note.txt")
+    monkeypatch.setattr(macax, "window_titles", lambda app: [])
+    monkeypatch.setattr(macax, "wait_for_window", lambda app, timeout=10.0, **kw: "note.txt")
     r = desktopctl.MacBackend().call("open", app="TextEdit", file="/tmp/note.txt")
     assert cmds == [["open", "-g", "-a", "TextEdit", "/tmp/note.txt"]] and r["background"] is True
 

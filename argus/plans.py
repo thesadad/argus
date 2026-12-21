@@ -127,14 +127,16 @@ def propose_plan(goal: str, steps: list, apps: list, will_send: str = "") -> str
                 "yourself: end your turn now with one short line saying you're starting. Argus carries out the steps "
                 "right after this, with a faster model.")
     return (f"The user approved the plan ({n} steps in {', '.join(str(a) for a in apps)}). Do the steps now without "
-            "asking again; steps that send, buy, pay, delete or publish will still ask. If something unexpected comes "
-            "up that the plan didn't cover, stop and tell the user.")
+            "asking again, each app's steps in one desktop_do call where you can; steps that send, buy, pay, delete or "
+            "publish will still ask. If something unexpected comes up that the plan didn't cover, stop and tell the "
+            "user.")
 
 
 PROMPT = """## Desktop tasks
 When a task needs several actions in desktop apps (desktop_* tools) or media edits (media_run), call propose_plan
 first with concrete numbered steps, the apps, and anything you'll send, buy or delete. After the user approves, do the
-steps without asking them again (sending, buying and deleting still asks by itself). Prefer exact tools over clicking:
+steps without asking them again (sending, buying and deleting still asks by itself), each app's steps in one desktop_do
+call where you can (open a document, keys, typing, menu items). Prefer exact tools over clicking:
 media_run for video, audio and images; app_script for Blender, Photoshop and DaVinci Resolve; make documents with the
 document tools and open them with desktop_open(app, file=...). After acting, check the result (desktop_read or
 desktop_look) before saying it's done."""

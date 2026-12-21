@@ -120,6 +120,12 @@ def blocked(app: str) -> str | None:
     return None
 
 
+def menu_risky(parts: list[str]) -> bool:
+    """Whether a menu path sends, buys, deletes or publishes. The menu's own name isn't the command (Format > Bold
+    is formatting), its items are: Edit > Delete, Message > Send, File > Share > Mail."""
+    return bool(CONSEQUENTIAL.search(" > ".join(parts[1:] or parts)))
+
+
 def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     """Extra rules for desktop actions: ("deny"|"ask", why) or None. Called by security.decide; never touches an app."""
     try:
@@ -145,7 +151,9 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
         el = _TREES.get(_key(app), {}).get("items", {}).get(str(args.get("element") or ""))
         label = " ".join(str(el.get(k) or "") for k in ("name", "description")) if el else str(args.get("element") or "")
     elif tool == "desktop_menu":
-        label = str(args.get("path") or "")
+        parts = [x.strip() for x in str(args.get("path") or "").split(">") if x.strip()]
+        if menu_risky(parts):
+            return "ask", f"choose \"{' > '.join(parts)[:60]}\" in {app}"
     if label and CONSEQUENTIAL.search(label):
         return "ask", f"press \"{label.strip()[:60]}\" in {app}"
     if tool == "desktop_type" and tainted:
@@ -368,9 +376,11 @@ class MacBackend(Backend):
                     ax.wait_for_pause(args["app"])
                 except ax.AXFail:
                     quiet = True
+            before = ax.window_titles(args["app"]) if ax and args.get("file") else []
             _run(["open", *(["-g"] if quiet else []), "-a", args["app"]] + ([args["file"]] if args.get("file") else []))
-            if ax:
-                return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0),
+            if ax:  # with a file: wait for that document's window, not one that was open already
+                return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0,
+                                                                 file=args.get("file") or "", before=before),
                         "background": quiet}
             return {"ok": True}
         ax = _macax()

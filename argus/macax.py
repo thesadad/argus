@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import ApplicationServices as AS  # pyobjc-framework-ApplicationServices (a dependency on macOS)
 
@@ -788,14 +789,41 @@ def menu(app: str, path: list[str]) -> str:
     return ""
 
 
-def wait_for_window(app: str, timeout: float = 10.0) -> str:
-    """After opening: wait until the app has a window. Its title, or "" if none appeared in time."""
+def window_titles(app: str) -> list[str]:
+    """The titles of the app's windows ([] if it isn't running or shows none)."""
+    try:
+        return [str(_get(w, "AXTitle") or "") for w in windows(app, retry=False)]
+    except AXFail:
+        return []
+
+
+def _same_file(a: str, b: str) -> bool:
+    import unicodedata
+
+    def norm(p: str) -> str:
+        return unicodedata.normalize("NFC", os.path.realpath(p))
+    return norm(a) == norm(b)
+
+
+def wait_for_window(app: str, timeout: float = 10.0, file: str = "", before: list[str] | None = None) -> str:
+    """After opening: wait until the app has a window, and with `file`, until its front window is that document, so
+    steps right after go into it rather than into one that was open before. Its title, or "" if none came up in time.
+    `before`: the window titles from just before opening (window_titles)."""
+    names = {Path(file).name.lower(), Path(file).stem.lower()} if file else set()
     end = time.time() + timeout
     while time.time() < end:
         try:
             wins = windows(app, retry=False)
             if wins:
-                return str(_get(wins[0], "AXTitle") or "untitled")
+                title = str(_get(wins[0], "AXTitle") or "")
+                if not file:
+                    return title or "untitled"
+                path = doc_path(app)
+                if path:  # the app says which file its window shows
+                    if _same_file(path, file):
+                        return title or Path(file).name
+                elif title.lower() in names or title not in (before or []):  # imported (Keynote opening a .pptx)
+                    return title or "untitled"
         except AXFail:
             pass
         time.sleep(0.25)

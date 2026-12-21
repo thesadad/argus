@@ -20,6 +20,10 @@ include breaking changes.
   the benchmark, adding a line in TextEdit took 39 s instead of 76 s.
 - **Argus remembers menu items that worked** in each app and lists them when it reads that app's window, so it goes
   straight to them next time. Menus whose items change (Window, Open Recent) aren't kept.
+- **A plan's steps in one go.** `desktop_do` now also opens documents (`open ~/note.txt`) and chooses menu items
+  (`menu File > Save`), besides keys, typing and clicks, and works without "screen and pointer" when no step is at a
+  screen position. After you approve a plan, the model doing the steps is told to do each app's steps in one
+  `desktop_do` call. A batch of keys, typing and menu items leaves the app behind yours, and takes no screenshot.
 - **Settings → Desktop apps → Check setup**: a live test with no AI. It opens a scratch file in TextEdit, types a line, saves it, reads it back from disk, then closes and deletes it, and says exactly what to fix if a step fails.
 - **Plan first, then do.** For a task with several steps in desktop apps or media edits, Argus first shows a numbered
   plan: the goal, the steps, the apps, and anything it will send, buy or delete. Approve it once and the plan's ordinary
@@ -79,6 +83,12 @@ include breaking changes.
   picture, then goes back. Without Screen Recording permission Argus says so without moving anything.
 - `argus bench desktop` left a copy of its deck open in Keynote after every run (a .pptx opens there as an untitled
   document). It now closes the documents its tasks opened.
+- **Typing right after opening a document could go into another one** of the same app that was already open: Argus
+  waited for any window of the app, not that document's. It now waits until the front window shows the file it opened
+  (for a file the app imports, like a .pptx in Keynote, a new window).
+- **Menu items under Format asked first** (Format > Bold, Format > Make Plain Text): the check for commands that send
+  or delete matched the menu's own name ("format", as in erasing a disk). It now checks the item and its submenus, so
+  Edit > Delete and File > Share > Mail still ask.
 - **Argus couldn't bring an app to the front while you were working in another app, or thought it had failed when it hadn't.** macOS 26+ refuses focus requests from background processes, and AppKit's own answer about which app is in front goes stale without an event loop (Argus's server has none), so typing and keys stopped with "macOS kept another app in front". Argus now falls back to System Events to bring the app forward and checks the front window with the window server.
 - **`desktop_do` reported its steps as an error when only the screenshot afterwards failed** (for example, Screen Recording not allowed), so the AI did them again. It now says the steps were done and that there was no picture.
 - **Typing and keys in a batch (`desktop_do`) could go nowhere, or to another app, while Argus said "Done".** Argus asked macOS to bring the app forward but never checked; on recent macOS the app can look active while its window never gets the keyboard, so posted keys were dropped. Typing in a batch now goes into the app's own text control through Accessibility (as `desktop_type` already did) and is checked afterwards; keys go through System Events, which delivers them to the window in front; and every key and typing step first checks the app is still in front, stopping with an error if not.

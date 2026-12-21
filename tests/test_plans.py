@@ -175,15 +175,26 @@ def test_desktop_do_says_done_when_only_the_picture_afterwards_fails(monkeypatch
     would do them again (typing a line twice)."""
     from argus import desktopctl, screenctl
 
-    monkeypatch.setattr(screenctl, "run", lambda app, steps, give_back=True: ['type "x"'])
+    monkeypatch.setattr(screenctl, "run", lambda app, steps, give_back=True: ['click "Bold"', 'type "x"'])
     monkeypatch.setattr(screenctl, "settings", lambda: {"screen": True})
 
     def no_picture(app):
         raise desktopctl.DesktopError("macOS hasn't allowed Screen Recording for Argus")
 
     monkeypatch.setattr(screenctl, "capture", no_picture)
-    out = screenctl.desktop_do("TextEdit", "type x")
+    out = screenctl.desktop_do("TextEdit", "click 40 12\ntype x")
     assert out.startswith("Done in TextEdit") and "don't repeat them" in out
+
+
+def test_a_batch_without_pointer_steps_takes_no_picture_and_leaves_the_app_where_it_is(monkeypatch):
+    from argus import screenctl
+
+    runs = []
+    monkeypatch.setattr(screenctl, "run", lambda app, steps, give_back=True: runs.append(give_back) or ["typed"])
+    monkeypatch.setattr(screenctl, "settings", lambda: {"screen": True})
+    monkeypatch.setattr(screenctl, "capture", lambda app: pytest.fail("no picture after keys and typing"))
+    assert screenctl.desktop_do("TextEdit", "key cmd+down\ntype x\nkey cmd+s") == "Done in TextEdit: typed."
+    assert runs == [True]  # the front goes back to you, if the app needed it at all
 
 
 def test_setup_check_says_what_to_fix(monkeypatch):
