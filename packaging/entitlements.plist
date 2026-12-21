@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the Mac app may do under the hardened runtime. packaging/build.py signs with it when you have a signing
+     identity; ad-hoc builds (GitHub's machines) don't use the hardened runtime. -->
+<plist version="1.0">
+<dict>
+    <!-- Automation: keys and menu items through System Events, and scripting the apps you allow. Without it macOS
+         refuses every Apple event without asking. -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+    <!-- Voice input: the microphone, while the mic button is lit. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <!-- Playwright's driver is Node, whose JavaScript engine compiles code as it runs. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <!-- ctypes and PyObjC callbacks, which libffi may build in writable memory. -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <!-- Python modules from outside the app (a project's own environment) aren't signed by the same team. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

@@ -172,7 +172,9 @@ Start menu get a minimal `PATH`, so `runtime.gui_path()` adds the usual places f
 (`.github/workflows/release.yml`) does it on GitHub's machines for all four targets when a `vX.Y.Z` tag is pushed,
 runs `packaging/smoke.py` against each build (Python mode, documents, CLI, MCP server, web app), then publishes them
 with SHA-256 checksums. The README links use `/releases/latest/download/<file>`, so they always point at the newest
-release.
+release. Those builds are ad-hoc signed. On a Mac with an Apple Development identity, `build.py` signs with it instead
+(hardened runtime, `packaging/entitlements.plist`): macOS ties its permissions to the signature, and an ad-hoc one
+changes with every build.
 
 **Windows.** File locks use `msvcrt` instead of `fcntl`, background processes get their own process group, a timed-out
 sandbox is stopped with `taskkill /T`, and the code sandbox is Docker only. The app runs in UTF-8 mode on every

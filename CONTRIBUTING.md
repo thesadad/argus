@@ -59,6 +59,14 @@ have to build all four: pushing a `vX.Y.Z` tag runs `.github/workflows/release.y
 every download. If you add a dependency that loads data files at runtime (templates, models, fonts), add it to the
 `collect_data_files` list in `packaging/argus.spec` and to `packaging/smoke.py`.
 
+On a Mac, `build.py` signs `Argus.app` with your Apple Development identity if your keychain has one (Xcode →
+Settings → Accounts → Manage Certificates makes one, also with a free Apple ID). macOS then keeps the permissions you
+gave Argus (Accessibility, Screen Recording, Automation, folders) when you rebuild. It signs the nested code, then the
+app, with the hardened runtime and `packaging/entitlements.plist`. To use another identity, set `ARGUS_SIGN_IDENTITY`
+to its SHA-1 or part of its name, as `security find-identity -v -p codesigning` lists them; `ARGUS_SIGN_IDENTITY=-`
+signs ad-hoc. Without an identity, as on GitHub's machines, the app is ad-hoc signed and macOS asks for those
+permissions again after each rebuild.
+
 ## Commits and versions
 
 - Commit messages: a short summary line (imperative, under 72 characters), a blank line, then what changed and why.

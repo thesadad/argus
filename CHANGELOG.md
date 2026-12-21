@@ -96,6 +96,12 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **A Mac app you built yourself asked for its permissions again after every rebuild.** macOS ties Accessibility,
+  Screen Recording, Automation and folder access to the app's signature, and the build signed ad-hoc, which changes
+  with every build. `packaging/build.py` now signs with your Apple Development identity when your keychain has one (or
+  the one in `ARGUS_SIGN_IDENTITY`): the nested code first, then the app, with the hardened runtime. Allow the
+  permissions once more for the first build signed this way; after that, rebuilds keep them. Without an identity, as on
+  GitHub's machines, the app is ad-hoc signed as before.
 - **Small local models couldn't work in an app you named.** Asked to "make a single page ppt in keynote", qwen3:4b
   saved a plain file and described a design it didn't have. To fit a small model's context, Argus sends it only the
   tools that match your words. Common words like "you", "what" and "make" crowded out the app tools, so it had no way
