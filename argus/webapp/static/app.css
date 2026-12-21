@@ -1054,3 +1054,9 @@ button.agent-name { text-align: left; } button.agent-name:hover b { color: var(-
 
 .approval.plan .plan-steps { margin: 8px 0 8px 20px; padding: 0; display: grid; gap: 4px; }
 .approval.plan .plan-steps li { line-height: 1.45; }
+
+/* Settings → Desktop apps → Check setup: one row per step, icon beside wrapped text */
+.ap-check-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
+.ap-check-row > svg, .ap-check-row > .icon { flex: none; margin-top: 3px; }
+.ap-check-row .grow { flex: 1; min-width: 0; }
+.ap-check-row.bad b { color: var(--warn, #b45309); }

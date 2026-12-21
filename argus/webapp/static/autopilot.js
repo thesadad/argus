@@ -619,6 +619,7 @@ async function apApps(soft) {
     h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "Every click, keystroke and menu choice asks you first. Terminals, system settings, password managers, keychains and script editors are always blocked; Argus never types into password fields or types secrets; team agents never operate apps unattended. macOS asks once for Accessibility (and Screen Recording for screenshots)." })),
     d.error ? h("div", { class: "ap-note warn" }, icon("alert", "sm"), h("span", { text: d.error })) : null,
     apMacPerms(d),
+    apSelfTest(d),
     h("div", { class: "section-title", text: "Screen and pointer" }),
     h("p", { class: "muted", text: "For apps whose buttons Argus can't read (photo, video and sound editors, design tools, games), it can look at the window and click, drag, scroll and type at positions in it, several steps at a time. Move the mouse or press Esc twice and it stops at once." }),
     h("div", { class: "ap-bar" }, h("label", { class: "ap-check" },
@@ -658,6 +659,32 @@ function apMacPerms(d) {
         toast(`System Settings is open at ${name}: turn on ${d.host_app}, then come back here`);
       } }, "Allow in macOS"))),
     rows.some(([k]) => !p[k]) ? h("p", { class: "muted small", text: `In System Settings, turn on ${d.host_app}. If it isn't in the list, press + and add it. macOS may ask you to quit and reopen Argus afterwards.` }) : null);
+}
+
+/* Check setup: a live test with no AI. Argus opens a scratch file in TextEdit, types a line, saves it and reads
+   it back, so you see desktop control working (or exactly what to fix) in a few seconds. */
+function apSelfTest(d) {
+  const out = h("div", { class: "ap-selftest" });
+  const run = async (btn) => {
+    btn.disabled = true;
+    out.replaceChildren(h("p", { class: "muted" }, h("span", { class: "spin" }), " Checking… TextEdit opens for a moment; leave the mouse and keyboard alone."));
+    const r = await api("/api/desktop/selftest", { method: "POST", body: {} });
+    btn.disabled = false;
+    if (r.error) { out.replaceChildren(h("div", { class: "ap-note warn" }, icon("alert", "sm"), h("span", { text: r.error }))); return; }
+    out.replaceChildren(
+      ...r.steps.map(s => h("div", { class: "ap-check-row" + (s.ok === false ? " bad" : "") }, icon(s.ok === false ? "alert" : "check", "sm"),
+        h("span", { class: "grow" }, h("b", { text: s.name }), s.detail ? h("span", { class: "muted", text: " \u2014 " + s.detail }) : null),
+        s.seconds != null ? h("span", { class: "muted small", text: s.seconds + " s" }) : null)),
+      h("p", { class: r.ok ? "" : "muted", text: r.ok ? "Desktop control works. Try asking: \u201cIn TextEdit, make a new note that says hello.\u201d"
+                                                     : "Fix the step marked above, then run the check again." }));
+  };
+  const btn = h("button", { class: "btn", onclick: (e) => run(e.currentTarget) }, "Check setup");
+  return h("div", {},
+    h("div", { class: "section-title", text: "Check setup" }),
+    h("div", { class: "ap-bar" }, h("span", { class: "muted", text: d.platform === "macos"
+      ? "Opens a scratch file in TextEdit, types a line, saves and reads it back, then closes and deletes it. No AI involved."
+      : "Checks the settings above." }), h("span", { class: "spacer" }), btn),
+    out);
 }
 
 // The bar you open with a hotkey over any app, and the layer that draws Argus' pointer and highlights on screen.

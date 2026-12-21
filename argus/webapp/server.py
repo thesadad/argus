@@ -2353,6 +2353,16 @@ async def desktop_permission(request: Request):
     return {"permissions": perms}
 
 
+@app.post("/api/desktop/selftest")
+async def desktop_selftest(request: Request):
+    """Settings → Desktop apps → Check setup: a live test with no AI (TextEdit and a scratch file only)."""
+    from argus import desktopctl
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can run this"}, status_code=403)
+    return await asyncio.to_thread(desktopctl.self_test)
+
+
 # --------------------------------------------------------------------------- projects and tools (bridges.py)
 
 @app.get("/api/bridges")

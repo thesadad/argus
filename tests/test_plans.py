@@ -184,3 +184,20 @@ def test_desktop_do_says_done_when_only_the_picture_afterwards_fails(monkeypatch
     monkeypatch.setattr(screenctl, "capture", no_picture)
     out = screenctl.desktop_do("TextEdit", "type x")
     assert out.startswith("Done in TextEdit") and "don't repeat them" in out
+
+
+def test_setup_check_says_what_to_fix(monkeypatch):
+    from argus import desktopctl
+
+    monkeypatch.setattr(desktopctl, "settings", lambda: {"enabled": False})
+    monkeypatch.setattr(desktopctl.sys, "platform", "darwin")
+    monkeypatch.setattr(desktopctl, "mac_permissions", lambda ask=(): {"accessibility": False, "screen": False})
+    r = desktopctl.self_test()
+    assert r["ok"] is False and any("Turn on" in s["detail"] for s in r["steps"])
+    assert any("Allow in macOS" in s["detail"] for s in r["steps"])
+    assert not any(s["name"].startswith("Open") for s in r["steps"])  # no live test until the basics are right
+
+    monkeypatch.setattr(desktopctl.sys, "platform", "linux")
+    monkeypatch.setattr(desktopctl, "settings", lambda: {"enabled": True})
+    r = desktopctl.self_test()
+    assert r["ok"] and r["steps"][-1]["ok"] is None

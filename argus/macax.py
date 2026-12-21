@@ -142,17 +142,64 @@ def activate(app: str, wait: float = 1.5) -> bool:
         import subprocess
 
         subprocess.run(["osascript", "-e", f'tell application id "{bid}" to activate'], capture_output=True, timeout=10)
+    if _wait_active(ra, min(wait, 0.6)):
+        return True
+    # macOS 26+ can refuse even that while you're working in another app. System Events (which you allowed when
+    # Argus first pressed a key) can still bring it forward.
+    pid = int(ra.processIdentifier())
+    import subprocess
+
+    try:
+        subprocess.run(["osascript", "-e", f"tell application \"System Events\" to set frontmost of (first process "
+                        f"whose unix id is {pid}) to true"], capture_output=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
     return _wait_active(ra, wait)
+
+
+def _pump() -> None:
+    """Let AppKit catch up: without a running event loop (Argus's server and tools have none), isActive and the
+    frontmost app keep their old values and a successful switch looks like a failure."""
+    try:
+        from AppKit import NSDate, NSRunLoop
+
+        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def front_pid() -> int | None:
+    """The process that owns the frontmost window, straight from the window server. AppKit's own answer
+    (frontmostApplication, isActive) only updates on the main thread's event loop, which Argus's server threads
+    don't run, so a successful switch could look like a failure there."""
+    try:
+        import Quartz as Q
+
+        opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
+        for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:
+            if w.get("kCGWindowLayer", 1) == 0 and w.get("kCGWindowAlpha", 1) > 0:
+                return int(w.get("kCGWindowOwnerPID", 0)) or None
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def is_front(ra) -> bool:
+    pid = front_pid()
+    if pid is not None:
+        return pid == int(ra.processIdentifier())
+    _pump()
+    return bool(ra.isActive())
 
 
 def _wait_active(ra, wait: float) -> bool:
     end = time.time() + wait
     while time.time() < end:
-        if ra.isActive():
+        if is_front(ra):
             time.sleep(0.08)
             return True
-        time.sleep(0.05)
-    return bool(ra.isActive())
+        time.sleep(0.04)
+    return is_front(ra)
 
 
 def windows(app: str, retry: bool = True) -> list:

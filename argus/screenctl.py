@@ -374,10 +374,10 @@ class MacPlatform(Platform):
 
     def front_is(self, app):
         try:
-            from AppKit import NSWorkspace
+            from . import macax
 
-            front = NSWorkspace.sharedWorkspace().frontmostApplication()
-            return front is not None and desktopctl._key(str(front.localizedName() or "")) == desktopctl._key(app)
+            ra = macax.running(app)
+            return False if ra is None else macax.is_front(ra)
         except Exception:  # noqa: BLE001
             return None
 

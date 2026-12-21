@@ -640,6 +640,109 @@ def open_privacy_pane(which: str) -> None:
                    capture_output=True, timeout=10)
 
 
+def self_test() -> dict:
+    """Settings → Desktop apps → Check setup: does desktop control really work here? A live test with no AI:
+    open a scratch file in TextEdit, type a line, save, read it back from disk, close it, delete it. Each step
+    passes or says what to fix. Only TextEdit and a file in Argus's own data folder are touched."""
+    steps: list[dict] = []
+
+    def step(name: str, fn):
+        t = time.time()
+        try:
+            detail = fn() or ""
+            steps.append({"name": name, "ok": True, "detail": detail, "seconds": round(time.time() - t, 2)})
+            return True
+        except Exception as e:  # noqa: BLE001 - every failure becomes advice on the page
+            steps.append({"name": name, "ok": False, "detail": str(e), "seconds": round(time.time() - t, 2)})
+            return False
+
+    st = settings()
+    steps.append({"name": "Desktop app control is on", "ok": bool(st["enabled"]),
+                  "detail": "" if st["enabled"] else "Turn on \u201cLet Argus operate desktop apps\u201d above."})
+    if sys.platform != "darwin":
+        steps.append({"name": "Live test", "ok": None, "detail": "The live test runs on macOS for now. On this system, "
+                      "ask Argus to open Notepad (Windows) or a text editor and type a line."})
+        return {"ok": all(x["ok"] is not False or x.get("optional") for x in steps), "steps": steps}
+    perms = mac_permissions()
+    steps.append({"name": "macOS allows Accessibility", "ok": bool(perms.get("accessibility")),
+                  "detail": "" if perms.get("accessibility") else "Press \u201cAllow in macOS\u201d above, turn on "
+                  "Argus in System Settings, then run the check again."})
+    from . import screenctl
+
+    if screenctl.settings().get("screen"):
+        steps.append({"name": "macOS allows Screen Recording", "ok": bool(perms.get("screen")),
+                      "detail": "" if perms.get("screen") else "Needed only to see the screen and click by position. "
+                      "Press \u201cAllow in macOS\u201d above.", "optional": True})
+    if not all(x["ok"] or x.get("optional") for x in steps):
+        return {"ok": False, "steps": steps}
+
+    from . import macax
+
+    folder = Path(skills._cfg()["data_dir"]) / "selftest"
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / "argus-check.txt"
+    f.write_text("Argus check\n")
+    try:
+        if not step("Open a scratch file in TextEdit", lambda: _selftest_open(f)):
+            return {"ok": False, "steps": steps}
+        step("Type a line", lambda: _selftest_type())
+        step("Save with \u2318S", lambda: (macax.key("TextEdit", "cmd+s"), time.sleep(0.8), None)[2])
+        step("Check the file on disk", lambda: _selftest_check(f))
+    finally:
+        _selftest_close(f)
+        f.unlink(missing_ok=True)
+    return {"ok": all(x["ok"] is not False or x.get("optional") for x in steps), "steps": steps}
+
+
+def _selftest_open(f: Path) -> str:
+    from . import macax
+
+    _run(["open", "-a", "TextEdit", str(f)])
+    end = time.time() + 8
+    while time.time() < end:
+        try:
+            if any(_selftest_doc_window(w, f) for w in macax.windows("TextEdit", retry=False)):
+                return ""
+        except Exception:  # noqa: BLE001 - TextEdit still starting
+            pass
+        time.sleep(0.25)
+    raise DesktopError("TextEdit didn't show the file within 8 seconds")
+
+
+def _selftest_doc_window(w, f: Path) -> bool:
+    from . import macax
+
+    return f.name in str(macax._get(w, "AXTitle") or "")
+
+
+def _selftest_type() -> str:
+    from . import macax
+
+    if not macax.activate("TextEdit"):
+        raise DesktopError("macOS kept another app in front. Click TextEdit's window once, then run the check again")
+    macax.key("TextEdit", "cmd+down")
+    how = macax.type_text("TextEdit", "it works")
+    return {"inserted": "through Accessibility", "typed": "with keystrokes"}.get(how, how)
+
+
+def _selftest_check(f: Path) -> str:
+    text = f.read_text(errors="replace")
+    if "it works" not in text:
+        raise DesktopError("the typed line didn't reach the file: macOS may have kept the keyboard in another "
+                           "window. Click TextEdit once, then run the check again")
+    return "the line is in the saved file"
+
+
+def _selftest_close(f: Path) -> None:
+    script = ("function run(argv){const a=Application('TextEdit'); if(!a.running()) return;"
+              "a.documents().filter(d=>{try{return String(d.path()).includes(argv[0])}catch(e){return false}})"
+              ".forEach(d=>d.close({saving:'no'}))}")
+    try:
+        subprocess.run(["osascript", "-l", "JavaScript", "-e", script, f.name], capture_output=True, timeout=15)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
 def status() -> dict:
     from . import screenctl
 

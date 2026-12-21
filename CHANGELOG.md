@@ -7,6 +7,7 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Settings → Desktop apps → Check setup**: a live test with no AI. It opens a scratch file in TextEdit, types a line, saves it, reads it back from disk, then closes and deletes it, and says exactly what to fix if a step fails.
 - **Plan first, then do.** For a task with several steps in desktop apps or media edits, Argus first shows a numbered
   plan: the goal, the steps, the apps, and anything it will send, buy or delete. Approve it once and the plan's ordinary
   steps in those apps run without asking again. Anything that sends, buys, pays, deletes or publishes still asks, and so
@@ -55,6 +56,7 @@ include breaking changes.
 - `desktop_open` can open a document in an app (`file`), e.g. a deck Argus made in Keynote, instead of typing a path
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
+- **Argus couldn't bring an app to the front while you were working in another app, or thought it had failed when it hadn't.** macOS 26+ refuses focus requests from background processes, and AppKit's own answer about which app is in front goes stale without an event loop (Argus's server has none), so typing and keys stopped with "macOS kept another app in front". Argus now falls back to System Events to bring the app forward and checks the front window with the window server.
 ### Fixed
 - **`desktop_do` reported its steps as an error when only the screenshot afterwards failed** (for example, Screen Recording not allowed), so the AI did them again. It now says the steps were done and that there was no picture.
 - **Typing and keys in a batch (`desktop_do`) could go nowhere, or to another app, while Argus said "Done".** Argus asked macOS to bring the app forward but never checked; on recent macOS the app can look active while its window never gets the keyboard, so posted keys were dropped. Typing in a batch now goes into the app's own text control through Accessibility (as `desktop_type` already did) and is checked afterwards; keys go through System Events, which delivers them to the window in front; and every key and typing step first checks the app is still in front, stopping with an error if not.
