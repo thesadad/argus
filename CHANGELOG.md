@@ -7,6 +7,14 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Designed slides, and decks that open in Keynote.** `make_pptx` now lays out a deck instead of plain bullet
+  slides. Short points become cards (two to six on a slide, in a grid) and longer lists become bullets sized to fit,
+  on a light, dark or colourful theme with a gradient header and Avenir Next on a Mac. Ask for "a single page" and you
+  get one slide: a header band with the title, then the content. A deck, document or sheet you asked for in an app
+  (`open_in`: Keynote, Pages, Numbers, PowerPoint, Word, Excel) opens there once it's saved. It follows the same rules
+  as opening any app: it opens straight away if you let Argus work in apps without asking each step. Otherwise it
+  isn't opened until you OK it, and team agents never open apps. The result says exactly which theme, font and layout it used and that
+  there are no pictures, so the reply can't claim a design the file doesn't have.
 - **Set up once, then Argus works in your apps on its own** (Settings → Desktop apps → Set up). One button asks
   macOS for everything Argus needs, in one go: Accessibility, Automation of System Events (keys and menus), Screen
   Recording, and your Documents, Desktop and Downloads folders. You answer each macOS question once, and System
@@ -88,6 +96,15 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **Small local models couldn't work in an app you named.** Asked to "make a single page ppt in keynote", qwen3:4b
+  saved a plain file and described a design it didn't have. To fit a small model's context, Argus sends it only the
+  tools that match your words. Common words like "you", "what" and "make" crowded out the app tools, so it had no way
+  to open Keynote. Now when you name an app (Keynote, Pages, Numbers, TextEdit, Blender and other installed apps,
+  spotted only when you mean the app: "a keynote speech" doesn't count), it gets that app's tools and a short note on
+  how to do the job there. A follow-up like "make it more colourful" stays with that app. A new deck opens in the app
+  even if the model leaves out `open_in`. Every model is told to say only what the tool result says it made.
+- **An empty reply from a small model left the chat blank** ("whats the update?" came back with nothing). Argus now
+  asks the model once more, as Argus and not as you, before it reports an empty answer.
 - **Voice in a desktop app built with on-device speech-to-text said "couldn't turn that into text (NoSuchFile)"**
   for every clip. The build left out faster-whisper's voice-activity model. The build now includes it, and the smoke
   test loads it.

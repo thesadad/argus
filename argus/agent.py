@@ -53,6 +53,7 @@ class Agent:
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
         self.plan = None  # a plan you approved for this message (plans.py)
         self._acted = False  # acted (beyond reading) since that plan was approved: no hand-over then
+        self._nudge = ""  # a one-off line to the model after it replied with nothing (never kept in the chat)
         self.audit = security.AuditLog(skills.store())
 
     # ------------------------------------------------------------------ settings
@@ -109,7 +110,55 @@ class Agent:
 
             if desktopctl.settings()["enabled"]:
                 base += "\n\n" + plans.PROMPT
+        apps = [] if self.cfg.get("team_agent") else self._named_apps()
+        if apps:
+            base += "\n\n" + app_hint(apps)
+        base += "\n\n" + HONEST_FILES
         return base + ("\n" + prompt_block() if "use_skill" in skills.enabled_skills(self.cfg) else "")
+
+    def _user_texts(self, last: int = 3) -> list[str]:
+        """The user's own last messages, newest first (not the screenshots or hand-over notes Argus adds)."""
+        out = []
+        for m in reversed(self.messages):
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, list):
+                c = " ".join(str(p.get("text") or "") for p in c if isinstance(p, dict))
+            c = str(c or "")
+            if c and not c.startswith(INTERNAL_USER_NOTES):
+                out.append(c)
+                if len(out) >= last:
+                    break
+        return out
+
+    def _named_apps(self) -> list[str]:
+        """The app the user asked for this in ("make a slide in Keynote"), from their last few messages: a follow-up
+        like "make it more colourful" is still about the deck in Keynote."""
+        from . import desktopctl
+
+        for text in self._user_texts():
+            apps = desktopctl.named_apps(text)
+            if apps:
+                return apps
+        return []
+
+    def _fill_open_in(self, name: str, args: str) -> str:
+        """A new deck, document or sheet the user asked for in an app opens there, even when the model left out
+        open_in (small models do)."""
+        kinds = MAKER_APPS.get(name)
+        if not kinds or self.cfg.get("team_agent"):  # team agents never work in apps
+            return args
+        try:
+            a = json.loads(args or "{}")
+        except json.JSONDecodeError:
+            return args
+        if not isinstance(a, dict) or str(a.get("open_in") or "").strip():
+            return args
+        from . import desktopctl
+
+        app = next((x for x in self._named_apps() if desktopctl._key(x) in kinds), None)
+        return json.dumps({**a, "open_in": app}) if app else args
 
     def save(self) -> Path | None:
         if not self.messages or not self.cfg.get("save_sessions", True):
@@ -304,7 +353,8 @@ class Agent:
             model = self.action_model() or model
         kw = {
             "model": model,
-            "messages": [{"role": "system", "content": self.system()}, *self.messages],
+            "messages": [{"role": "system", "content": self.system()}, *self.messages,
+                         *([{"role": "user", "content": self._nudge}] if getattr(self, "_nudge", "") else [])],
             "stream": True,
             "drop_params": True,
         }
@@ -333,13 +383,22 @@ class Agent:
         return self.model.startswith(("ollama", "ollama_chat", "lm_studio", "llamafile")) or bool(self.cfg.get("tool_limit"))
 
     CORE_TOOLS = ("get_datetime", "recall", "remember", "read_file", "web_search", "fetch_url", "propose_plan")
+    APP_TOOLS = ("desktop_open", "desktop_look", "desktop_do", "desktop_read", "desktop_menu")
 
     def _relevant_tools(self, schemas: list[dict]) -> list[dict]:
         """The tools that matter for this conversation, so they fit a small model's context: the core ones, any
-        already used, and the best keyword matches for what you asked. Descriptions are cut to their first part."""
+        already used, the ones for working in an app the user named, and the best keyword matches for what they
+        asked. Descriptions are cut to their first part."""
+        from . import desktopctl
+
         limit = int(self.cfg.get("tool_limit") or 22)
         text = " ".join(str(m.get("content") or "") for m in self.messages if m.get("role") == "user")[-2000:].lower()
-        words = set(re.findall(r"[a-z][a-z0-9]{2,}", text))
+        words = set(re.findall(r"[a-z][a-z0-9]{2,}", text)) - STOPWORDS
+        apps = {desktopctl._key(a) for a in self._named_apps()}
+        must = set(self.APP_TOOLS) if apps and desktopctl.settings()["enabled"] else set()
+        must |= {tool for tool, kinds in MAKER_APPS.items() if apps & set(kinds)}
+        if apps & {"blender", "adobe photoshop", "davinci resolve"} or any(a.startswith("adobe photoshop") for a in apps):
+            must.add("app_script")
         for ext, extra in ((r"\.(mp4|mov|mkv|m4a|mp3|wav|webm|avi)\b", {"video", "audio", "media"}),
                            (r"\.(png|jpe?g|gif|webp|heic|tiff?)\b", {"image", "images", "media"}),
                            (r"\.(key|pptx|pages|docx|numbers|xlsx|txt|rtf)\b", {"app", "open", "document"})):
@@ -350,7 +409,7 @@ class Agent:
         for sc in schemas:
             f = sc["function"]
             name, desc = f["name"], f.get("description") or ""
-            if name in self.CORE_TOOLS or name in used:
+            if name in self.CORE_TOOLS or name in used or name in must:
                 scored.append((1000, sc))
                 continue
             nw = set(name.lower().split("_"))
@@ -370,6 +429,7 @@ class Agent:
         import litellm
 
         litellm.suppress_debug_info = True
+        nudged = False
         for _ in range(int(self.cfg.get("max_tool_rounds", 12))):
             kw = self._completion_kwargs()
             try:
@@ -396,16 +456,22 @@ class Agent:
 
             full = litellm.stream_chunk_builder(chunks, messages=kw["messages"])
             self._meter(full)
+            self._nudge = ""
             msg = full.choices[0].message
             calls = msg.tool_calls or []
+            filled = {c.id: self._fill_open_in(c.function.name, c.function.arguments or "{}") for c in calls}
             entry = {"role": "assistant", "content": msg.content or ""}
             if getattr(msg, "thinking_blocks", None):
                 entry["thinking_blocks"] = msg.thinking_blocks
             if calls:
                 entry["tool_calls"] = [
-                    {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
+                    {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": filled[c.id]}}
                     for c in calls
                 ]
+            if not calls and not (msg.content or "").strip() and not nudged:
+                nudged = True  # small models sometimes think and then say nothing: ask once more, not the user
+                self._nudge = EMPTY_NUDGE
+                continue
             self.messages.append(entry)
             if not calls:
                 if not (msg.content or "").strip():
@@ -416,7 +482,7 @@ class Agent:
                 return
             shots: list[str] = []
             for c in calls:
-                name, args = c.function.name, c.function.arguments or "{}"
+                name, args = c.function.name, filled[c.id]
                 yield {"type": "tool_call", "name": name, "args": args}
                 ok, reason = self.authorize(name, args)
                 if ok:
@@ -671,6 +737,46 @@ class Agent:
 
 
 # ---------------------------------------------------------------------------------------------- helpers
+EMPTY_NUDGE = ("(From Argus, not the user: your last reply was empty. Reply to the user now: call the tool the "
+               "request needs, or answer in words.)")
+INTERNAL_USER_NOTES = ("The screenshot(s) you just took", "Carry out the plan the user just approved", "(From Argus")
+# The words of a request that say nothing about which tool it needs ("what are you capable of", "how can you").
+STOPWORDS = {"the", "and", "you", "your", "are", "what", "how", "can", "could", "would", "should", "will", "that",
+             "this", "these", "those", "with", "for", "from", "into", "about", "not", "but", "have", "has", "had", "was",
+             "were", "been", "being", "please", "yes", "yeah", "okay", "want", "need", "like", "get", "got", "one",
+             "all", "any", "some", "more", "most", "very", "much", "many", "our", "out", "who", "why", "when", "where",
+             "which", "does", "did", "done", "let", "lets", "its", "it's", "just", "also", "then", "than", "there",
+             "here", "them", "they", "their", "she", "him", "her", "his", "now", "too", "own", "way", "thing", "things",
+             "able", "use", "using", "level", "better", "good", "great", "nice", "beautiful", "best", "add", "value",
+             "capable", "whats", "update", "show"}
+# The document tools, and the apps that open what they make: a deck asked for "in Keynote" opens in Keynote.
+MAKER_APPS = {"make_pptx": ("keynote", "microsoft powerpoint"), "make_docx": ("pages", "microsoft word"),
+              "make_xlsx": ("numbers", "microsoft excel")}
+HONEST_FILES = ("When you make a file or change something in an app, tell the user only what the tool result says "
+                "you made or did. Never add design details, features, tests or results it doesn't mention.")
+
+
+def app_hint(apps: list[str]) -> str:
+    """What to do when the user asked for this in an app ("in Keynote")."""
+    from . import desktopctl
+
+    app = apps[0]
+    head = f"## The user wants this done in {app}\n"
+    maker = next((t for t, kinds in MAKER_APPS.items() if desktopctl._key(app) in kinds), "")
+    if not desktopctl.settings()["enabled"]:
+        return head + (f"Working in apps is off, so you can't open or change anything in {app}. "
+                       + (f"Make the file with {maker} if that helps, and " if maker else "")
+                       + "tell the user they can turn on Settings → Desktop apps to let you work in "
+                       + f"{app}. Don't say you opened or changed anything there.")
+    if maker:
+        return head + (f"Do it in {app}, not just as a file. Something new: make it with {maker} and open_in "
+                       f"\"{app}\" (it opens there by itself; that's faster and surer than building it click by "
+                       f"click), then look at it with desktop_look and fix what's off with desktop_do. A change to "
+                       f"what's open there: desktop_do, or make it again with open_in.")
+    return head + (f"Do it in {app} with the app tools: desktop_open (pass file to open a document), desktop_look to "
+                   f"see the window, desktop_do for the steps. Check the result before you say it's done.")
+
+
 HANDOFF_PROMPT = ("Carry out the plan the user just approved. Do each app's steps in one desktop_do call where you can "
                   "(open the document, keys, typing, menu items, save) rather than one tool call per step; steps in the "
                   "plan's apps won't ask again. Then check the result (desktop_read, or read_file for a file) before you "

@@ -327,7 +327,7 @@ straightforward choice.
 | **Think mode** | `-t`, `/think`, the Think toggle | Turns on the model's step-by-step reasoning |
 | Create images | `generate_image` | Through your provider's image model (OpenAI, xAI, Gemini...) |
 | Run code | `run_python` (and opt-in `run_shell`) | Always in a sandbox with no network and no access to your files |
-| Make documents | `make_pdf`, `make_docx`, `make_xlsx`, `make_pptx` | PDF reports, Word, Excel and PowerPoint files, saved to `~/Documents/Argus` |
+| Make documents | `make_pdf`, `make_docx`, `make_xlsx`, `make_pptx` | PDF reports, Word, Excel and PowerPoint files, saved to `~/Documents/Argus`. Decks are designed (cards, light, dark or colourful themes, single-page slides), and a file you asked for in Keynote, Pages or Numbers opens there |
 | Read aloud | `/speak` | macOS `say` or espeak |
 | Personas | witty (default), fun, regular, researcher, coder, teacher | Add your own in the config, e.g. one that always answers in Bangla |
 

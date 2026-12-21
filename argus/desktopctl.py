@@ -128,6 +128,74 @@ def blocked(app: str) -> str | None:
     return None
 
 
+# Apps people ask Argus to work in, by name ("make a slide in Keynote"). Mentioning one gives a small local model the
+# tools for working in apps (it only sees ~22 of Argus's tools), and makes a new deck, document or sheet open there.
+WORK_APPS = ("Keynote", "Pages", "Numbers", "TextEdit", "Notes", "Preview", "Photos", "Freeform", "Finder", "iMovie",
+             "GarageBand", "Final Cut Pro", "Logic Pro", "QuickTime Player", "Xcode", "Microsoft PowerPoint",
+             "Microsoft Word", "Microsoft Excel", "Adobe Photoshop", "Adobe Illustrator", "Adobe Premiere Pro",
+             "Adobe Lightroom", "Figma", "Sketch", "Blender", "DaVinci Resolve", "Pixelmator Pro", "Affinity Photo",
+             "Affinity Designer", "Audacity", "Visual Studio Code", "Obsidian", "Notion")
+_APP_ALIASES = {"microsoft powerpoint": ("powerpoint",), "microsoft word": ("word",), "microsoft excel": ("excel",),
+                "adobe photoshop": ("photoshop",), "adobe illustrator": ("illustrator",),
+                "adobe premiere pro": ("premiere pro", "premiere"), "adobe lightroom": ("lightroom",),
+                "visual studio code": ("vs code", "vscode"), "quicktime player": ("quicktime",),
+                "final cut pro": ("final cut",), "davinci resolve": ("davinci",)}
+# Names that are also everyday words ("my keynote talk", "take notes", "a word count") count only after "in", "open",
+# "using"... or before "app": "in Keynote", "open Pages", "the Numbers app".
+_EVERYDAY = {"keynote", "pages", "numbers", "notes", "preview", "photos", "freeform", "finder", "word", "excel",
+             "powerpoint", "sketch", "notion", "premiere", "logic pro", "blender", "obsidian"}
+_INSTALLED: dict = {"at": 0.0, "names": []}
+
+
+def installed_apps() -> list[str]:
+    """The apps on this Mac (the .app bundles in the usual folders), re-read every few minutes. Elsewhere: []."""
+    if time.time() - _INSTALLED["at"] < 300:
+        return _INSTALLED["names"]
+    names: list[str] = []
+    if sys.platform == "darwin":
+        for d in ("/Applications", "/Applications/Utilities", "/System/Applications",
+                  "/System/Applications/Utilities", str(Path.home() / "Applications")):
+            try:
+                names += [n[:-4] for n in os.listdir(d) if n.endswith(".app")]
+            except OSError:
+                pass
+    _INSTALLED.update(at=time.time(), names=sorted(set(names)))
+    return _INSTALLED["names"]
+
+
+def named_apps(text: str) -> list[str]:
+    """The apps a message asks Argus to work in: "make a single page ppt in keynote" -> ["Keynote"]. Only apps it knows
+    how to work in (WORK_APPS, installed here on a Mac) and apps on your allow-list count; never blocked ones."""
+    low = " ".join(str(text or "").lower().split())
+    if not low:
+        return []
+    have = {_key(n): n for n in installed_apps()}
+    st = settings()
+    names = [have.get(_key(a), a) for a in WORK_APPS if not have or _key(a) in have
+             or any(k.startswith(_key(a)) for k in have)]  # "Adobe Photoshop 2026"
+    names += [have.get(k, k) for k in have for a in WORK_APPS if k.startswith(_key(a)) and k != _key(a)]
+    names += [str(a) for a in st.get("allowed") or []]
+    found = []
+    for name in dict.fromkeys(names):
+        k = _key(name)
+        if not k or blocked(name):
+            continue
+        base = next((_key(a) for a in WORK_APPS if k.startswith(_key(a))), k)
+        for alias in dict.fromkeys((k, base, *_APP_ALIASES.get(base, ()))):
+            a = re.escape(alias)
+            if alias in _EVERYDAY or base in _EVERYDAY:
+                pat = (rf"\b(?:in|into|inside|on|with|using|via|through|open|opens|opening|launch|start|from)\s+"
+                       rf"(?:the\s+|my\s+|a\s+new\s+)?{a}\b|\b{a}\s+(?:app|application|window)\b")
+                if base in ("keynote", "pages", "numbers"):  # "the Keynote deck" (but "a Word document" is any .docx)
+                    pat += rf"|\b{a}\s+(?:deck|slides?|presentation|document|doc|spreadsheet|file)s?\b"
+            else:
+                pat = rf"(?<![\w.]){a}(?![\w])"
+            if re.search(pat, low):
+                found.append(name)
+                break
+    return found
+
+
 def menu_risky(parts: list[str]) -> bool:
     """Whether a menu path sends, buys, deletes or publishes. The menu's own name isn't the command (Format > Bold
     is formatting), its items are: Edit > Delete, Message > Send, File > Share > Mail."""

@@ -7,6 +7,7 @@ downloaded from the web app at /api/files/<name>.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -248,14 +249,16 @@ def render_docx(title: str, content: str, path: Path) -> int:
 
 
 @skill
-def make_docx(title: str, content: str, filename: str = "") -> str:
+def make_docx(title: str, content: str, filename: str = "", open_in: str = "") -> str:
     """Create a Word document (.docx) from markdown: headings, paragraphs, bold/italic, bullet and numbered lists,
-    tables, quotes, code blocks, and page breaks (a line with ---). For letters, memos, proposals, reports.
+    tables, quotes, code blocks, and page breaks (a line with ---). For letters, memos, proposals, reports. open_in:
+    the app to open it in, e.g. "Pages", when the user asked for it there.
 
     Args:
         title: document title
         content: the document in markdown
         filename: optional file name (".docx" is added)
+        open_in: optional app to open it in once it's saved, e.g. "Pages" or "Microsoft Word"
     """
     if not content.strip():
         return "Not created: the content is empty."
@@ -267,7 +270,8 @@ def make_docx(title: str, content: str, filename: str = "") -> str:
     except Exception as e:
         path.unlink(missing_ok=True)
         return f"Word document failed: {type(e).__name__}: {e}"
-    return f"Saved the Word document: {str(path).replace(str(Path.home()), '~', 1)}\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
+    opened = ("\n" + _open_in(str(open_in).strip(), path)) if str(open_in or "").strip() else ""
+    return f"Saved the Word document: {str(path).replace(str(Path.home()), '~', 1)}{opened}\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
 
 
 DANGEROUS_FORMULA = re.compile(r"^\s*[=+\-@].*\b(WEBSERVICE|HYPERLINK|IMPORTXML|IMPORTDATA|IMPORTHTML|IMPORTRANGE|IMAGE|FILTERXML|CALL|REGISTER|EXEC|DDE)\b|\|", re.I)
@@ -290,14 +294,16 @@ def _cell(v):
 
 
 @skill
-def make_xlsx(sheets: str, filename: str = "workbook", title: str = "") -> str:
+def make_xlsx(sheets: str, filename: str = "workbook", title: str = "", open_in: str = "") -> str:
     """Create an Excel workbook (.xlsx). Formatted header row, frozen panes, filters, sensible column widths,
-    numbers stored as numbers, and normal formulas like =SUM(B2:B9) kept as formulas.
+    numbers stored as numbers, and normal formulas like =SUM(B2:B9) kept as formulas. open_in: the app to open it
+    in, e.g. "Numbers", when the user asked for it there.
 
     Args:
         sheets: JSON: {"Sheet name": [["Header A", "Header B"], ["row 1", 12], ...], "Other": [...]}; or CSV text for one sheet
         filename: file name (".xlsx" is added)
         title: optional title, stored in the file's properties
+        open_in: optional app to open it in once it's saved, e.g. "Numbers" or "Microsoft Excel"
     """
     import csv
     import io
@@ -345,67 +351,352 @@ def make_xlsx(sheets: str, filename: str = "workbook", title: str = "") -> str:
     except Exception as e:
         path.unlink(missing_ok=True)
         return f"Excel workbook failed: {type(e).__name__}: {e}"
-    return f"Saved the Excel workbook ({len(wb.sheetnames)} sheet(s)): {str(path).replace(str(Path.home()), '~', 1)}\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
+    opened = ("\n" + _open_in(str(open_in).strip(), path)) if str(open_in or "").strip() else ""
+    return f"Saved the Excel workbook ({len(wb.sheetnames)} sheet(s)): {str(path).replace(str(Path.home()), '~', 1)}{opened}\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
+
+
+# Slide designs. Colours are hex; "accents" colour the cards in turn.
+SLIDE_THEMES = {
+    "light": {"bg": ("FFFFFF", "F4F6FB"), "hero": ("312E81", "4F46E5"), "hero_text": "FFFFFF", "hero_sub": "E0E7FF",
+              "title": "0F172A", "text": "334155", "muted": "64748B", "card": "FFFFFF", "line": "E2E8F0",
+              "card_title": "0F172A", "card_text": "475569",
+              "accents": ("4F46E5", "0EA5E9", "10B981", "F59E0B", "EC4899", "8B5CF6"),
+              "about": "white background, deep indigo header, white cards with indigo, sky, green and amber accents"},
+    "dark": {"bg": ("0B1020", "18224D"), "hero": ("0E1530", "1F2C63"), "hero_text": "FFFFFF", "hero_sub": "A5B4FC",
+             "title": "FFFFFF", "text": "CBD5E1", "muted": "94A3B8", "card": "17204A", "line": "2B3A78",
+             "card_title": "FFFFFF", "card_text": "CBD5E1",
+             "accents": ("22D3EE", "A78BFA", "34D399", "FBBF24", "F472B6", "60A5FA"),
+             "about": "deep navy background (high contrast for stages and projectors), white headings, navy cards "
+                      "with cyan, violet, green and amber accents"},
+    "vivid": {"bg": ("FFFFFF", "FDF4FF"), "hero": ("4338CA", "C026D3"), "hero_text": "FFFFFF", "hero_sub": "FAE8FF",
+              "title": "1E1B4B", "text": "3F3F46", "muted": "71717A", "card": "", "line": "E4E4E7",
+              "card_title": "FFFFFF", "card_text": "FFFFFF",
+              "accents": ("4F46E5", "0891B2", "059669", "D97706", "DB2777", "7C3AED"),
+              "about": "indigo-to-magenta gradient header, cards in solid indigo, teal, green, amber, pink and violet "
+                       "with white text"},
+}
+
+
+def _slide_theme(theme: str) -> str:
+    t = str(theme or "").lower()
+    if t in SLIDE_THEMES:
+        return t
+    if re.search(r"colou?r|vivid|vibrant|bright|bold|gradient|playful|pop", t):
+        return "vivid"
+    if re.search(r"dark|night|navy|black|stage|conference|projector|tech", t):
+        return "dark"
+    return "light"
+
+
+def _slide_font() -> str:
+    """A clean sans-serif that's on this computer (the deck is made for whoever runs Argus here)."""
+    import sys
+
+    return "Avenir Next" if sys.platform == "darwin" else "Segoe UI" if sys.platform == "win32" else "Calibri"
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`", lambda x: x[1] or x[2] or x[3], text).strip()
+
+
+def _parse_slide(part: str) -> tuple[str, list[dict], list[str], list[str]]:
+    """One markdown slide -> (heading, bullet items [{text, subs}], paragraphs, speaker notes)."""
+    lines = part.splitlines()
+    head = re.sub(r"^#+\s*", "", lines[0]).strip() if lines and lines[0].lstrip().startswith("#") else ""
+    body = lines[1:] if head else lines
+    notes = [ln.split(":", 1)[1].strip() for ln in body if ln.lower().startswith("notes:")]
+    items: list[dict] = []
+    paras: list[str] = []
+    for ln in body:
+        if not ln.strip() or ln.lower().startswith("notes:"):
+            continue
+        m = re.match(r"^(\s*)(?:[-*+•]|\d+[.)])\s+(.*)", ln)
+        if m and len(m[1]) >= 2 and items:
+            items[-1]["subs"].append(m[2].strip()[:600])
+        elif m:
+            items.append({"text": m[2].strip()[:600], "subs": []})
+        elif re.match(r"^#+\s", ln.strip()) and items:  # a sub-heading: a new item
+            items.append({"text": re.sub(r"^#+\s*", "", ln.strip())[:600], "subs": []})
+        else:
+            paras.append(ln.strip()[:1000])
+    return _plain(head)[:200], items, paras, notes
+
+
+def _beyond(head: str, title: str) -> str:
+    """What a single page's heading adds to the deck title: ("Argus: Your AI assistant", "Argus") -> "Your AI assistant"."""
+    h, t = head.strip(), title.strip()
+    if not h or h.lower() in t.lower():
+        return ""
+    if t and h.lower().startswith(t.lower()):
+        return h[len(t):].lstrip(" :-–—|,").strip()
+    return h
+
+
+def _card_parts(item: dict) -> tuple[str, str]:
+    """A bullet as a card: "**Name**: what it is" or "Name: what it is" -> (Name, what it is)."""
+    text = item["text"]
+    m = re.match(r"^\*\*(.+?)\*\*\s*[:\-–—]?\s*(.*)$", text) or re.match(r"^([^:]{2,48}):\s+(.*)$", text)
+    title, desc = (_plain(m[1]), _plain(m[2])) if m else ((_plain(text), "") if len(_plain(text)) <= 48 else ("", _plain(text)))
+    desc = "\n".join(x for x in [desc, *(_plain(s) for s in item["subs"])] if x)
+    return title, desc
+
+
+def _rgb(hex6: str):
+    from pptx.dml.color import RGBColor
+
+    return RGBColor.from_string(hex6)
+
+
+def _gradient(fill, colors: tuple[str, str], angle: float) -> None:
+    fill.gradient()
+    fill.gradient_angle = angle
+    stops = fill.gradient_stops
+    stops[0].position, stops[1].position = 0.0, 1.0
+    stops[0].color.rgb, stops[1].color.rgb = _rgb(colors[0]), _rgb(colors[1])
+
+
+def _box(slide, x, y, w, h, color: str, rounded: float = 0.0):
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Inches
+
+    shp = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE,
+                                 Inches(x), Inches(y), Inches(w), Inches(h))
+    if rounded:
+        shp.adjustments[0] = rounded
+    shp.fill.solid()
+    shp.fill.fore_color.rgb = _rgb(color)
+    shp.line.fill.background()
+    shp.shadow.inherit = False
+    return shp
+
+
+def _words(slide, x, y, w, h, paras: list[tuple[str, float, str, bool]], font: str, anchor=None, after: float = 6):
+    """A text box: paras = [(text, size in pt, colour, bold)]."""
+    from pptx.enum.text import MSO_ANCHOR
+    from pptx.util import Inches, Pt
+
+    tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0.04)
+    tf.vertical_anchor = anchor or MSO_ANCHOR.TOP
+    for i, (text, size, color, bold) in enumerate(paras):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.space_after = Pt(after)
+        r = p.add_run()
+        r.text = text
+        r.font.size, r.font.bold, r.font.name = Pt(size), bold, font
+        r.font.color.rgb = _rgb(color)
+    return tb
+
+
+def _title(slide, x, y, w, h, text: str, size: float, color: str, font: str, bold: bool = True, idx: int = 0):
+    """Fill the slide's own title (or subtitle, idx 1) placeholder: Keynote's slide list, the outline and screen
+    readers read it, unlike a plain text box."""
+    from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+    from pptx.util import Inches, Pt
+
+    ph = slide.placeholders[idx]
+    ph.left, ph.top, ph.width, ph.height = Inches(x), Inches(y), Inches(w), Inches(h)
+    tf = ph.text_frame
+    tf.text = ""
+    tf.word_wrap, tf.auto_size, tf.vertical_anchor = True, MSO_AUTO_SIZE.NONE, MSO_ANCHOR.TOP
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0.04)
+    para = tf.paragraphs[0]
+    para.alignment = PP_ALIGN.LEFT
+    r = para.add_run()
+    r.text = text
+    r.font.size, r.font.bold, r.font.name = Pt(size), bold, font
+    r.font.color.rgb = _rgb(color)
+    tree = ph._element.getparent()  # in front of the shapes drawn after it (a header band)
+    tree.remove(ph._element)
+    tree.append(ph._element)
+    return ph
+
+
+def _lines(text: str, width: float, size: float) -> int:
+    """How many lines text takes in a box `width` inches wide at `size` pt (a rough estimate: ~0.5 em a letter)."""
+    per_line = max(8, int(width * 72 / (size * 0.52)))
+    return sum(max(1, -(-len(ln) // per_line)) for ln in (text or "").split("\n"))
+
+
+def _card_height(title: str, desc: str, width: float, size: float) -> float:
+    """Inches a card needs: the accent bar, the title at size + 4 and the text at size, with padding."""
+    inner = width - 0.5
+    h = (_lines(title, inner, size + 4) * (size + 4) if title else 0) + (_lines(desc, inner, size) * size if desc else 0)
+    return h * 1.32 / 72 + 0.75
+
+
+def _cards(slide, items: list[dict], top: float, bottom: float, th: dict, font: str, lead: str = "") -> None:
+    n = len(items)
+    cols = {1: 1, 2: 2, 3: 3, 4: 2, 5: 3, 6: 3}[n]
+    rows = -(-n // cols)
+    left, width, gap = 0.75, 11.83, 0.3
+    cw = (width - gap * (cols - 1)) / cols
+    lead_h = 0.7 if lead else 0.0
+    room = (bottom - top - lead_h - gap * (rows - 1)) / rows
+    parts = [_card_parts(it) for it in items]
+    size = next((z for z in (18, 17, 16, 15, 14, 13, 12) if max(_card_height(t, d, cw, z) for t, d in parts) <= room), 11)
+    ch = min(room, max(max(_card_height(t, d, cw, size) for t, d in parts) + 0.3, 1.6))  # no tall, empty cards
+    top += max(0.0, bottom - top - lead_h - rows * ch - gap * (rows - 1)) * 0.4  # short cards sit a bit above the middle
+    if lead:
+        _words(slide, left, top, width, 0.6, [(lead, 18, th["muted"], False)], font)
+        top += lead_h
+    for i, (title, desc) in enumerate(parts):
+        r, c = divmod(i, cols)
+        in_row = min(cols, n - r * cols)
+        x = left + (width - (in_row * cw + gap * (in_row - 1))) / 2 + c * (cw + gap)  # a short last row is centred
+        y = top + r * (ch + gap)
+        accent = th["accents"][i % len(th["accents"])]
+        card = _box(slide, x, y, cw, ch, th["card"] or accent, rounded=0.06)
+        if th["card"]:
+            card.line.color.rgb = _rgb(th["line"])
+            card.line.width = 9525  # 0.75 pt
+        _box(slide, x + 0.28, y + 0.26, 0.55, 0.07, accent if th["card"] else "FFFFFF")
+        paras = ([(title, size + 4, th["card_title"], True)] if title else []) \
+            + [(ln, size, th["card_text"], False) for ln in desc.split("\n") if ln]
+        _words(slide, x + 0.24, y + 0.45, cw - 0.48, ch - 0.55, paras, font, after=5)
+
+
+def _bullets(slide, items: list[dict], paras: list[str], top: float, bottom: float, th: dict, font: str) -> None:
+    from pptx.util import Inches, Pt
+
+    lines = [(p, 0) for p in paras] + [(x, lv) for it in items for x, lv in [(it["text"], 1)] + [(s, 2) for s in it["subs"]]]
+    room = (bottom - top) * 72
+
+    def height(z: float) -> float:
+        return sum(_lines(_plain(t), 11.2 if lv < 2 else 10.6, z if lv < 2 else z - 3) * (z if lv < 2 else z - 3) * 1.25
+                   + z * 0.45 for t, lv in lines)
+
+    size = next((z for z in (28, 26, 24, 22, 20, 18, 16, 15, 14, 13, 12) if height(z) <= room), 11)
+    tb = slide.shapes.add_textbox(Inches(0.75), Inches(top), Inches(11.83), Inches(bottom - top))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    for i, (text, level) in enumerate(lines):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.space_after = Pt(size * 0.45)
+        if level:
+            mark = p.add_run()
+            mark.text = ("●   " if level == 1 else "        –   ")
+            mark.font.size, mark.font.name = Pt(size * (0.7 if level == 1 else 1)), font
+            mark.font.color.rgb = _rgb(th["accents"][0] if level == 1 else th["muted"])
+        r = p.add_run()
+        r.text = _plain(text)[:1000]
+        r.font.size, r.font.name = Pt(size if level < 2 else size - 3), font
+        r.font.color.rgb = _rgb(th["text"] if level < 2 else th["muted"])
+
+
+def _content(slide, items: list[dict], paras: list[str], top: float, bottom: float, th: dict, font: str) -> str:
+    """Cards for 2-6 short points, else a bullet list. Returns what it drew."""
+    lead = paras[0] if len(paras) == 1 and len(paras[0]) <= 220 and items else ""
+    if 2 <= len(items) <= 6 and (lead or not paras) and all(len(it["text"]) + sum(map(len, it["subs"])) <= 260 for it in items):
+        _cards(slide, items, top, bottom, th, font, lead=_plain(lead))
+        return f"{len(items)} cards" + (" under a lead line" if lead else "")
+    if items or paras:
+        _bullets(slide, items, paras, top, bottom, th, font)
+        return f"{len(items)} bullet points" + (f" and {len(paras)} line(s) of text" if paras else "")
+    return "no body text"
+
+
+def _open_in(app: str, path: Path) -> str:
+    """Open what was just made in the app the user asked for: a sentence for the result."""
+    from . import desktopctl, security
+
+    if not desktopctl.settings()["enabled"]:
+        return (f"Not opened in {app}: working in apps is off (the user can turn it on in Settings → Desktop apps, "
+                "or open the file from the link).")
+    why = desktopctl.blocked(app)
+    if why:
+        return f"Not opened in {app}: {why}."
+    # the same rules as desktop_open: a team agent, a rule of yours or "ask before each step" means it doesn't open here
+    decision, reason = security.decide("desktop_open", json.dumps({"app": app, "file": str(path)}), _cfg(), False)
+    if decision == "deny":
+        return f"Not opened in {app}: {reason}."
+    if decision == "ask":
+        return (f'Not opened in {app} yet: the user asked to OK each step in apps. To open it, call desktop_open with '
+                f'app "{app}" and file "{path}" (it asks them first).')
+    try:
+        desktopctl.act("open", app, file=str(path))
+    except Exception as e:  # DesktopError and anything the app throws: the file is saved either way
+        return f"Couldn't open it in {app}: {e}. The file is saved."
+    return f"It's open in {app}."
 
 
 @skill
-def make_pptx(title: str, slides: str, filename: str = "", subtitle: str = "") -> str:
-    """Create a PowerPoint deck (.pptx). Write the slides in markdown, separated by a line with ---. Each slide:
-    "# Slide title", then bullet points ("- point", indent two spaces for sub-points) or a short paragraph, and
-    optionally a last line "Notes: what the speaker says".
+def make_pptx(title: str, slides: str, filename: str = "", subtitle: str = "", theme: str = "", open_in: str = "") -> str:
+    """Create a designed slide deck (.pptx; Keynote and PowerPoint open it). Slides in markdown, separated by a line
+    with ---: "# Slide title", then bullet points or a short paragraph, and optionally a last line "Notes: what the
+    speaker says". A slide with 2-6 points like "- **Name**: what it is" shows them as cards. Only one slide in
+    `slides` makes a single-page deck (the title on top, no separate title slide). theme: light, dark (stages,
+    projectors) or vivid (colourful). open_in: the app to open it in, e.g. "Keynote", when the user asked for it there.
 
     Args:
-        title: deck title (first slide)
+        title: deck title (the top of a single-page deck, else the first slide)
         slides: the slides in markdown, separated by ---
         filename: optional file name (".pptx" is added)
-        subtitle: optional subtitle for the title slide
+        subtitle: optional subtitle under the title
+        theme: "light" (white, clean), "dark" (navy, high contrast for stages and projectors) or "vivid" (colourful)
+        open_in: optional app to open the deck in once it's saved, e.g. "Keynote" or "Microsoft PowerPoint"
     """
     from pptx import Presentation
-    from pptx.dml.color import RGBColor
-    from pptx.util import Inches, Pt
+    from pptx.util import Inches
 
     parts = [p.strip() for p in re.split(r"(?m)^\s*-{3,}\s*$", slides or "") if p.strip()]
     if not parts:
         return "Not created: no slides. Separate slides with a line containing ---."
     if len(parts) > 120:
         return "Not created: more than 120 slides."
+    name, font = _slide_theme(theme), _slide_font()
+    th = SLIDE_THEMES[name]
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
-    accent = RGBColor(0x4F, 0x46, 0xE5)
-    first = prs.slides.add_slide(prs.slide_layouts[0])
-    first.shapes.title.text = title[:200]
-    first.placeholders[1].text = subtitle or f"{datetime.now():%B %Y}"
-    first.shapes.title.text_frame.paragraphs[0].runs[0].font.color.rgb = accent
-    for part in parts:
-        lines = part.splitlines()
-        head = re.sub(r"^#+\s*", "", lines[0]).strip() if lines and lines[0].lstrip().startswith("#") else ""
-        body = lines[1:] if head else lines
-        notes = [l.split(":", 1)[1].strip() for l in body if l.lower().startswith("notes:")]
-        body = [l for l in body if not l.lower().startswith("notes:")]
-        s = prs.slides.add_slide(prs.slide_layouts[1])
-        s.shapes.title.text = head[:200] or " "
-        s.shapes.title.text_frame.paragraphs[0].runs[0].font.color.rgb = accent
-        tf = s.placeholders[1].text_frame
-        tf.clear()
-        first_para = True
-        for l in body:
-            if not l.strip():
-                continue
-            m = re.match(r"^(\s*)[-*+]\s+(.*)", l)
-            text, level = (m[2], min(len(m[1]) // 2, 4)) if m else (l.strip(), 0)
-            p = tf.paragraphs[0] if first_para else tf.add_paragraph()
-            first_para = False
-            p.text = re.sub(r"\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`", lambda x: x[1] or x[2] or x[3], text)[:1000]
-            p.level = level
-            for r in p.runs:
-                r.font.size = Pt(24 if level == 0 else 20)
+    title_only = prs.slide_layouts[5]
+    title = _plain(title or "")[:200]
+    made: list[str] = []
+    one = len(parts) == 1
+    if not one:  # a title slide
+        s = prs.slides.add_slide(prs.slide_layouts[0])
+        _gradient(s.background.fill, th["hero"], 315)
+        _box(s, 0.9, 2.35, 1.4, 0.09, th["accents"][1] if name == "light" else th["accents"][0])
+        _title(s, 0.9, 2.6, 11.5, 1.7, title or " ", 54, th["hero_text"], font)
+        _title(s, 0.9, 4.35, 11.5, 1.0, _plain(subtitle or f"{datetime.now():%B %Y}"), 24, th["hero_sub"], font,
+               bold=False, idx=1)
+        made.append(f'slide 1 "{title}": title slide on a gradient')
+    for k, part in enumerate(parts):
+        head, items, paras, notes = _parse_slide(part)
+        s = prs.slides.add_slide(title_only)
+        _gradient(s.background.fill, th["bg"], 270)
+        if one:  # a single page: a header band with the title, then the content
+            sub = _plain(subtitle) or _beyond(head, title)
+            _gradient(_box(s, 0, 0, 13.333, 2.2, th["hero"][0]).fill, th["hero"], 0)
+            _box(s, 0, 2.2, 13.333, 0.06, th["accents"][0])
+            _title(s, 0.75, 0.42 if sub else 0.66, 11.83, 1.0, title or head or " ", 40, th["hero_text"], font)
+            if sub:
+                _words(s, 0.75, 1.36, 11.83, 0.7, [(sub, 20, th["hero_sub"], False)], font)
+            what = _content(s, items, paras, 2.6, 7.05, th, font)
+            made.append(f'slide 1 "{title or head}": a header band with the title{" and subtitle" if sub else ""}, {what}')
+        else:
+            _title(s, 0.75, 0.45, 11.83, 1.0, head or " ", 34, th["title"], font)
+            _box(s, 0.78, 1.42, 1.1, 0.07, th["accents"][0])
+            _words(s, 11.4, 6.85, 1.2, 0.4, [(str(k + 2), 12, th["muted"], False)], font)
+            what = _content(s, items, paras, 1.8, 6.75, th, font)
+            made.append(f'slide {k + 2} "{head}": {what}')
         if notes:
             s.notes_slide.notes_text_frame.text = "\n".join(notes)[:5000]
+    prs.core_properties.title, prs.core_properties.author = title, "Argus"
     path = _unique(output_dir() / safe_name(filename or title, ".pptx"))
     try:
         prs.save(str(path))
     except Exception as e:
         path.unlink(missing_ok=True)
         return f"PowerPoint failed: {type(e).__name__}: {e}"
-    return (f"Saved the PowerPoint deck ({len(parts) + 1} slides): {str(path).replace(str(Path.home()), '~', 1)}\n"
-            f"Download: [/api/files/{path.name}](/api/files/{path.name})")
+    total = len(parts) + (0 if one else 1)
+    out = (f"Saved the PowerPoint deck ({total} slide{'s' if total != 1 else ''}): "
+           f"{str(path).replace(str(Path.home()), '~', 1)}\n"
+           f"Design: the \"{name}\" theme ({th['about']}), font {font}.\n"
+           + "\n".join(m[0].upper() + m[1:] + "." for m in made[:12]) + ("\n…" if len(made) > 12 else "")
+           + "\nThat's all it contains: the text you wrote in this design. No pictures, logos, charts or icons "
+             "(except any emoji you wrote).")
+    if str(open_in or "").strip():
+        out += "\n" + _open_in(str(open_in).strip(), path)
+    return out + f"\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
