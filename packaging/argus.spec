@@ -15,10 +15,11 @@ datas = [
 ]
 hidden = []
 # data files the libraries load at runtime: model lists, tokenizers, Word/PowerPoint templates, PDF fonts, the
-# file-type model markitdown uses, certificates
+# file-type model markitdown uses, certificates, and the voice-activity model on-device speech-to-text needs
 for pkg in ("litellm", "tiktoken", "tokenizers", "ddgs", "trafilatura", "justext", "certifi", "mcp", "docx", "pptx",
             "openpyxl", "fpdf", "magika", "markitdown", "courlan", "htmldate", "dateparser", "tld",
-            "playwright"):  # playwright: its driver (Node + the Playwright server) that drives Chrome
+            "playwright",  # playwright: its driver (Node + the Playwright server) that drives Chrome
+            "faster_whisper"):  # when installed (argus[voice]): without its assets every clip fails with NoSuchFile
     try:
         datas += collect_data_files(pkg)
     except Exception:

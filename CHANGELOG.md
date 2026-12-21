@@ -88,6 +88,9 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **Voice in a desktop app built with on-device speech-to-text said "couldn't turn that into text (NoSuchFile)"**
+  for every clip. The build left out faster-whisper's voice-activity model. The build now includes it, and the smoke
+  test loads it.
 - **Cursor moves, select-all and save brought the app to the front**, taking 3 to 10 s each while you worked in
   another app, and your typing could land in it. On macOS Argus now moves the cursor and selects through
   Accessibility and saves through the app's own scripting, with the app left behind yours: about 0.05 s per move and

@@ -45,6 +45,21 @@ print("docs", "Hello from Argus" in text)
 out = subprocess.run([app, "--argus-python", "-I", "-"], input=docs, capture_output=True, text=True, env=env, timeout=180)
 check("documents (Word, PowerPoint, PDF, reading files)", "docs True" in out.stdout, (out.stdout + out.stderr)[-400:])
 
+# On-device speech-to-text, when the build includes it: its voice-activity model must be in the app, or every clip
+# fails with NoSuchFile.
+voice = """
+try:
+    import faster_whisper
+except ImportError:
+    print("voice not included")
+else:
+    from faster_whisper.vad import get_vad_model
+    get_vad_model()
+    print("voice ok")
+"""
+out = subprocess.run([app, "--argus-python", "-I", "-"], input=voice, capture_output=True, text=True, env=env, timeout=180)
+check("voice", "voice ok" in out.stdout or "voice not included" in out.stdout, (out.stdout + out.stderr)[-400:])
+
 out = subprocess.run([app, "audit"], capture_output=True, text=True, env=env, timeout=180)
 check("cli", out.returncode == 0, (out.stdout + out.stderr)[-300:])
 

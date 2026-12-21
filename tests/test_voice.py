@@ -126,3 +126,15 @@ def test_desktop_app_declares_microphone_use():
 
     spec = (Path(__file__).resolve().parent.parent / "packaging" / "argus.spec").read_text()
     assert "NSMicrophoneUsageDescription" in spec
+
+
+def test_desktop_app_carries_the_voice_activity_model():
+    """faster-whisper loads its voice-activity model from a file next to its code; a build that leaves the file out
+    fails on every clip ("couldn't turn that into text (NoSuchFile)")."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    spec = (root / "packaging" / "argus.spec").read_text()
+    data = spec[spec.index("for pkg in ("):spec.index("datas += collect_data_files(pkg)")]
+    assert '"faster_whisper"' in data
+    assert "get_vad_model()" in (root / "packaging" / "smoke.py").read_text()
