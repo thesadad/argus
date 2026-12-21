@@ -55,6 +55,8 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Fixed
+- **Typing and keys in a batch (`desktop_do`) could go nowhere, or to another app, while Argus said "Done".** Argus asked macOS to bring the app forward but never checked; on recent macOS the app can look active while its window never gets the keyboard, so posted keys were dropped. Typing in a batch now goes into the app's own text control through Accessibility (as `desktop_type` already did) and is checked afterwards; keys go through System Events, which delivers them to the window in front; and every key and typing step first checks the app is still in front, stopping with an error if not.
+- The benchmark marked a correct "2 passed, 0 failed" answer as a failure because a later remark said "no config file". It now judges pytest's counts, or else the answer's first sentences.
 - `argus bench desktop` crashed at the end when the Mac locked during a run: closing the test documents timed out and stopped the cleanup, so no report was written. It now keeps the display awake while it runs, reports a task the lock interrupted as interrupted rather than failed, and keeps its files (saying where) if it can't close the documents.
 - **"Click the app's window" when the Mac was locked.** Typing and keys in a desktop app failed with advice that
   couldn't help; Argus now says the Mac is locked and to unlock it.

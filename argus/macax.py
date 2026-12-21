@@ -363,9 +363,30 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
     if replace:
         p.key("cmd+a")
         time.sleep(0.05)
+    before = _get(el, "AXValue") if el is not None else None
     p.type_text(text)
-    time.sleep(0.1)
+    time.sleep(0.15)
+    if isinstance(before, str) and _get(el, "AXValue") == before:
+        # The keys went nowhere (macOS can leave the keyboard with another window): try System Events, then say so
+        # rather than report typing that didn't happen.
+        if _keystroke(text):
+            time.sleep(0.15)
+        if _get(el, "AXValue") == before:
+            raise AXFail(f"the typing didn't reach {app} (macOS kept the keyboard elsewhere). Click {app}'s window "
+                         "once, then ask again")
     return "typed"
+
+
+def _keystroke(text: str) -> bool:
+    import subprocess
+
+    try:
+        r = subprocess.run(["osascript", "-e", "on run argv", "-e",
+                            'tell application "System Events" to keystroke (item 1 of argv)', "-e", "end run", text],
+                           capture_output=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0
 
 
 def key(app: str, combo: str) -> None:

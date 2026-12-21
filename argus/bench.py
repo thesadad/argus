@@ -119,8 +119,16 @@ def _has(text: str, *words: str) -> bool:
 
 
 def _passes(text: str) -> bool:
-    t = re.sub(r"\b(0|no|zero) (failed|failures?|errors?)\b", "", text.lower())
-    return "pass" in t and not re.search(r"\bnot\b|n't\b|\bfail|\berror|\bmissing", t)
+    """Does the answer say both tests pass? Judged on pytest's counts when it quotes them, else on its first
+    sentences (the verdict), so later remarks like "there's no config file" don't count as a failure."""
+    t = text.lower()
+    passed = [int(n) for n in re.findall(r"\b(\d+) passed\b", t)]
+    failed = [int(n) for n in re.findall(r"\b(\d+) (?:failed|errors?)\b", t)]
+    if passed:
+        return max(passed) >= 2 and not any(failed)
+    head = " ".join(re.split(r"(?<=[.!?])\s+", t.strip())[:2])
+    head = re.sub(r"\b(0|no|zero) (failed|failures?|errors?)\b", "", head)
+    return "pass" in head and not re.search(r"\bnot\b|n't\b|\bfail|\berror|\bmissing", head)
 
 
 TASKS: list[Task] = [

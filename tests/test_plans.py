@@ -103,6 +103,9 @@ def test_benchmark_checker_reads_failures_as_failures():
     assert bench._passes("Both tests pass.") and bench._passes("All tests passed! 2 passed, 0 failed.")
     for a in ("The tests do not pass because pytest is not installed", "1 failed, 1 passed", "They don't pass"):
         assert not bench._passes(a)
+    # A correct verdict followed by remarks (the Claude Code run that was wrongly failed)
+    assert bench._passes("They pass. **2 passed, 0 failed** (exit 0).\n\nWorth flagging: there's no config, and "
+                         "no source code is missing tests.")
 
 
 @pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.id)
@@ -127,3 +130,41 @@ def test_bench_survives_a_locked_mac(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "_locked", lambda: True)
     r = bench.run_task(task, "none", tmp_path, 5)
     assert r.skipped and "locked" in r.skipped and not r.ok
+
+
+def test_desktop_do_never_types_into_the_wrong_app(monkeypatch):
+    """If the app can't be brought forward, or another app takes over mid-batch, keys and typing stop with an error
+    instead of landing in whatever is in front (and instead of reporting "Done")."""
+    from argus import desktopctl, overlay, screenctl
+
+    class Plat(screenctl.Platform):
+        front = True
+        sent: list = []
+
+        def activate(self, app): return self.front
+        def front_is(self, app): return self.front
+        def key(self, combo): self.sent.append(combo)
+        def type_text(self, text, *a): self.sent.append(text)
+        def secure_input(self): return False
+
+    plat = Plat()
+    monkeypatch.setattr(screenctl, "platform", lambda: plat)
+    monkeypatch.setattr(screenctl, "_need_screen", lambda app: None)
+    monkeypatch.setattr(desktopctl, "_need", lambda app: None)
+    monkeypatch.setattr(screenctl, "_awake", lambda: None)
+    monkeypatch.setattr(overlay, "acting", lambda app: None)
+    monkeypatch.setattr(overlay, "action", lambda *a: None)
+    monkeypatch.setattr(screenctl.sys, "platform", "linux")
+    screenctl.reset()
+
+    Plat.front = False
+    with pytest.raises(desktopctl.DesktopError, match="isn't in front"):
+        screenctl.run("TextEdit", screenctl.parse("key cmd+s"))
+    assert plat.sent == []
+
+    Plat.front = True
+    calls = iter([True, False])
+    monkeypatch.setattr(Plat, "front_is", lambda self, app: next(calls, False))
+    with pytest.raises(desktopctl.DesktopError, match="isn't in front"):
+        screenctl.run("TextEdit", screenctl.parse("key cmd+down\ntype hello"))
+    assert plat.sent == ["cmd+down"]

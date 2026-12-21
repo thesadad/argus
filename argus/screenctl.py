@@ -172,6 +172,8 @@ class Platform:
     def button_down(self) -> bool: return False  # is your left mouse button down right now (no permission needed)
     def secure_input(self) -> bool: return False
     def activate(self, app: str): desktopctl.backend().call("focus", app=app)
+    def front_is(self, app: str) -> bool | None: return None  # None: this platform can't tell
+    def type_into(self, app: str, text: str): self.type_text(text)  # where the app's cursor is
 
 
 MAC_CODES = {**{c: i for c, i in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])}, "b": 11, "q": 12, "w": 13,
@@ -270,6 +272,8 @@ class MacPlatform(Platform):
         code = MAC_CODES.get(parts[-1])
         if code is None:
             raise DesktopError(f"unknown key {parts[-1]}")
+        if self._se_key(code, parts[:-1]):
+            return
         flags = 0
         for m in parts[:-1]:
             flags |= {"cmd": Q.kCGEventFlagMaskCommand, "ctrl": Q.kCGEventFlagMaskControl,
@@ -278,6 +282,27 @@ class MacPlatform(Platform):
             ev = Q.CGEventCreateKeyboardEvent(None, code, down)
             Q.CGEventSetFlags(ev, flags)
             self._post(ev)
+
+    _se = True  # System Events answered (or not yet tried)
+
+    def _se_key(self, code: int, mods: list[str]) -> bool:
+        """Press a key through System Events. On recent macOS, key events Argus posts itself can be dropped when the
+        app came forward at Argus's request but its window never got the keyboard; System Events delivers them to the
+        app in front. False (then Argus posts the key itself) if System Events isn't allowed."""
+        if not MacPlatform._se:
+            return False
+        using = [{"cmd": "command down", "ctrl": "control down", "alt": "option down", "shift": "shift down"}[m]
+                 for m in mods if m in ("cmd", "ctrl", "alt", "shift")]
+        script = f'tell application "System Events" to key code {int(code)}' + (
+            " using {" + ", ".join(using) + "}" if using else "")
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        if r.returncode != 0:
+            MacPlatform._se = False
+            return False
+        return True
 
     def at(self, x, y):
         out = {"app": "", "role": "", "label": "", "secure": False}
@@ -328,16 +353,33 @@ class MacPlatform(Platform):
             return False
 
     def activate(self, app):
-        try:
-            from AppKit import NSApplicationActivateIgnoringOtherApps, NSWorkspace
+        """True once the app is in front. macOS 14+ often refuses a background process's request, so this waits
+        and falls back to asking the app itself (macax.activate) instead of hoping."""
+        from . import macax
 
-            for a in NSWorkspace.sharedWorkspace().runningApplications():
-                if desktopctl._key(str(a.localizedName() or "")) == desktopctl._key(app):
-                    a.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
-                    return
-        except Exception:
-            pass
-        super().activate(app)
+        try:
+            return macax.activate(app)
+        except Exception:  # noqa: BLE001
+            return self.front_is(app)
+
+    def type_into(self, app, text):
+        """Into the app's own text control through Accessibility (can't land in another app, and every character
+        is exact); real keystrokes only as the fallback, checked afterwards."""
+        from . import macax
+
+        try:
+            macax.type_text(app, text)
+        except macax.AXFail as e:
+            raise DesktopError(str(e)) from None
+
+    def front_is(self, app):
+        try:
+            from AppKit import NSWorkspace
+
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            return front is not None and desktopctl._key(str(front.localizedName() or "")) == desktopctl._key(app)
+        except Exception:  # noqa: BLE001
+            return None
 
 
 WIN_VK = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, "return": 0x0D, "enter": 0x0D,
@@ -765,6 +807,16 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
     return None
 
 
+def _not_front(app: str) -> DesktopError:
+    if sys.platform == "darwin":
+        from . import macax
+
+        if macax.screen_locked():
+            return DesktopError(f"your Mac is locked, so Argus can't use {app}. Unlock it, then ask again")
+    return DesktopError(f"{app} isn't in front (another app took over), so Argus stopped rather than type into the "
+                        f"wrong app. Click {app}'s window once, then ask again")
+
+
 def run(app: str, steps: list[dict]) -> list[str]:
     """Do the steps, checking before each one that you haven't taken over and that the spot is still right."""
     _need_screen(app) if any("x" in s for s in steps) else desktopctl._need(app)
@@ -774,7 +826,8 @@ def run(app: str, steps: list[dict]) -> list[str]:
     check()
     overlay.acting(app)
     try:
-        plat.activate(app)
+        if plat.activate(app) is False:
+            raise _not_front(app)
         time.sleep(0.15)
         _steps(app, steps, approved, plat, done)
     finally:
@@ -828,6 +881,8 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 plat.scroll(x, y, s["amount"])
             elif op == "type":
                 text = s["text"]
+                if "element" not in s and plat.front_is(app) is False:
+                    raise _not_front(app)
                 if security.find_secret(text):
                     raise DesktopError("refused: the text contains a secret")
                 if "element" in s:
@@ -838,12 +893,14 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                     overlay.action(None, None, f"Typing {chr(8220)}{text[:30]}{'…' if len(text) > 30 else ''}{chr(8221)}")
                     STATE["own_keys"] = True
                     try:
-                        plat.type_text(text)
+                        plat.type_into(app, text)
                     finally:
                         STATE["own_keys"] = False
             elif op == "key":
                 if desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS and f"press {s['keys']}" not in approved:
                     raise DesktopError(f"stopped before pressing {s['keys']}: that one needs your OK")
+                if plat.front_is(app) is False:  # keys go to whatever is in front: never to the wrong app
+                    raise _not_front(app)
                 STATE["own_keys"] = True
                 try:
                     plat.key(s["keys"])
