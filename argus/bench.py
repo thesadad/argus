@@ -172,15 +172,30 @@ def _pytest_cmd() -> str:
 
 # --------------------------------------------------------------------------- running
 
-def _close_docs(base: Path) -> None:
-    """Close, without saving, any document the tasks left open in TextEdit or Keynote."""
+def _close_docs(base: Path) -> bool:
+    """Close, without saving, any document the tasks left open in TextEdit or Keynote. False if that may not
+    have worked (a locked Mac can leave the apps unscriptable): then the files are kept, not deleted under them."""
     if sys.platform != "darwin":
-        return
+        return True
     script = ("function run(argv){for (const n of ['TextEdit','Keynote']){const a=Application(n); if(!a.running()) continue;"
               "const where=d=>{for(const k of ['path','file']){try{const v=d[k](); if(v) return String(v)}catch(e){}} return ''};"
               "a.documents().filter(d=>where(d).includes(argv[0]))"
               ".forEach(d=>d.close({saving:'no'}))}}")
-    subprocess.run(["osascript", "-l", "JavaScript", "-e", script, str(base)], capture_output=True, timeout=30)
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script, str(base)], capture_output=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0
+
+
+def _desktop_task(task: Task) -> bool:
+    return bool(task.apps) and sys.platform == "darwin" and any(a[:1].isupper() for a in task.apps)
+
+
+def _locked() -> bool:
+    from . import macax
+
+    return macax.screen_locked()
 
 
 def _approver(task: Task, folder: Path, stats: dict):
@@ -222,11 +237,9 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
 
     if task.mac_only and sys.platform != "darwin":
         return Result(task.id, False, "", 0, skipped="macOS only")
-    if task.apps and sys.platform == "darwin" and any(a[:1].isupper() for a in task.apps):
-        from . import macax
-
-        if macax.screen_locked():
-            return Result(task.id, False, "", 0, skipped="the Mac is locked (desktop tasks need an unlocked screen)")
+    desktop = _desktop_task(task)
+    if desktop and _locked():
+        return Result(task.id, False, "", 0, skipped="the Mac is locked (desktop tasks need an unlocked screen)")
     missing = [n for n in task.needs if not _installed(n)]
     if missing:
         return Result(task.id, False, "", 0, skipped="not installed: " + ", ".join(missing))
@@ -258,10 +271,15 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
             if time.time() - t > timeout:
                 errors.append(f"stopped after {timeout} s")
                 break
+            if desktop and ev["type"] in ("tool_call", "tool_result") and _locked():
+                break
     except Exception as e:  # noqa: BLE001 - a crash is a failed task, not a failed benchmark
         errors.append(f"{type(e).__name__}: {e}"[:300])
     secs = time.time() - t
     text = "".join(answer)
+    if desktop and _locked():  # not the model's fault: say so instead of counting a failure
+        return Result(task.id, False, "", round(secs, 1), tools, stats["approvals"], stats["refused"], errors,
+                      skipped="the Mac locked during the task (desktop tasks need an unlocked screen)", tools=names)
     try:
         ok, note = task.check(folder, text)
     except Exception as e:  # noqa: BLE001
@@ -283,6 +301,12 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     skills._STORE = None
     skills.configure(load_config())
     results: list[Result] = []
+    awake = None
+    if sys.platform == "darwin":  # keep the display on, so the Mac doesn't lock itself in the middle of a task
+        try:
+            awake = subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
+        except OSError:
+            pass
     try:
         for task in TASKS:
             if only and task.id not in only:
@@ -301,7 +325,14 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
         skills._STORE = None
         skills.configure(load_config())
         shutil.rmtree(data, ignore_errors=True)
-        _close_docs(base)
+        if awake is not None:
+            awake.terminate()
+        opened = any(_desktop_task(t) for t in TASKS if any(r.id == t.id and not r.skipped for r in results))
+        closed = _close_docs(base) if opened else True
+        if not closed and not keep:
+            keep = True
+            print(f"Couldn't close the benchmark's documents in TextEdit or Keynote, so its files are kept in {base}. "
+                  "Close those windows without saving, then delete that folder.", flush=True)
         if not keep:
             shutil.rmtree(base, ignore_errors=True)
     ran = [r for r in results if not r.skipped]

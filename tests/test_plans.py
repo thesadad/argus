@@ -108,3 +108,22 @@ def test_benchmark_checker_reads_failures_as_failures():
 @pytest.mark.parametrize("task", bench.TASKS, ids=lambda t: t.id)
 def test_benchmark_tasks_are_well_formed(task):
     assert "{d}" in task.prompt and callable(task.setup) and callable(task.check)
+
+
+def test_bench_survives_a_locked_mac(tmp_path, monkeypatch):
+    """A Mac that locks mid-run is reported as such, and a cleanup that times out keeps the files and the report."""
+    import subprocess
+
+    from argus import bench
+
+    def hang(*a, **k):
+        raise subprocess.TimeoutExpired("osascript", 30)
+
+    monkeypatch.setattr(bench.sys, "platform", "darwin")
+    monkeypatch.setattr(bench.subprocess, "run", hang)
+    assert bench._close_docs(tmp_path) is False
+
+    task = next(t for t in bench.TASKS if t.id == "textedit-append")
+    monkeypatch.setattr(bench, "_locked", lambda: True)
+    r = bench.run_task(task, "none", tmp_path, 5)
+    assert r.skipped and "locked" in r.skipped and not r.ok

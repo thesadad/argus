@@ -55,6 +55,7 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Fixed
+- `argus bench desktop` crashed at the end when the Mac locked during a run: closing the test documents timed out and stopped the cleanup, so no report was written. It now keeps the display awake while it runs, reports a task the lock interrupted as interrupted rather than failed, and keeps its files (saying where) if it can't close the documents.
 - **"Click the app's window" when the Mac was locked.** Typing and keys in a desktop app failed with advice that
   couldn't help; Argus now says the Mac is locked and to unlock it.
 - **Local models answered with nothing when Argus had many tools.** All tool descriptions (~16k tokens) filled
