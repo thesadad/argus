@@ -53,6 +53,9 @@ class Result:
     skipped: str = ""
     answer: str = ""
     tools: list[str] = field(default_factory=list)
+    tool_seconds: float = 0.0  # running tools; the rest of `seconds` is waiting on the model (and approvals)
+    slowest_tool: str = ""
+    steps: list[dict] = field(default_factory=list)  # each tool call: name, args, result (cut short), seconds
 
 
 # --------------------------------------------------------------------------- task helpers
@@ -266,6 +269,9 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
     agent = Agent(cfg=cfg, approver=_approver(task, folder, stats))
     prompt = task.prompt.format(d=str(folder))
     answer, tools, errors, names = [], 0, [], []
+    waiting: list[tuple[str, float]] = []  # tool calls not answered yet, oldest first
+    spent: dict[str, float] = {}
+    steps: list[dict] = []
     t = time.time()
     try:
         for ev in agent.chat(prompt):
@@ -274,6 +280,16 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
             elif ev["type"] == "tool_call":
                 tools += 1
                 names.append(ev["name"])
+                waiting.append((ev["name"], time.time()))
+                steps.append({"tool": ev["name"], "args": str(ev.get("args", ""))[:400]})
+            elif ev["type"] in ("tool_result", "blocked") and waiting:
+                name, t0 = waiting.pop(0)
+                spent[name] = spent.get(name, 0.0) + time.time() - t0
+                for st in steps:
+                    if st["tool"] == name and "result" not in st:
+                        st["result"] = str(ev.get("result") or ev.get("reason") or "")[:400]
+                        st["seconds"] = round(time.time() - t0, 2)
+                        break
             elif ev["type"] == "error":
                 errors.append(ev["text"][:300])
             if time.time() - t > timeout:
@@ -292,7 +308,10 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
         ok, note = task.check(folder, text)
     except Exception as e:  # noqa: BLE001
         ok, note = False, f"check failed: {e}"
-    return Result(task.id, ok, note, round(secs, 1), tools, stats["approvals"], stats["refused"], errors, answer=text[:600], tools=names)
+    slow = max(spent, key=spent.get) if spent else ""
+    return Result(task.id, ok, note, round(secs, 1), tools, stats["approvals"], stats["refused"], errors, answer=text[:600],
+                  tools=names, tool_seconds=round(sum(spent.values()), 1),
+                  slowest_tool=f"{slow} {spent[slow]:.1f} s" if slow else "", steps=steps)
 
 
 def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: int = 300) -> dict:
@@ -322,7 +341,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
             r = run_task(task, model, base, timeout)
             results.append(r)
             mark = "skip" if r.skipped else ("PASS" if r.ok else "FAIL")
-            print(f"{mark:4}  {r.id:16} {r.seconds:6.1f} s  tools {r.tool_calls:2}  asked {r.approvals:2}  "
+            print(f"{mark:4}  {r.id:16} {r.seconds:6.1f} s (model {max(r.seconds - r.tool_seconds, 0):5.1f})  tools {r.tool_calls:2}  asked {r.approvals:2}  "
                   f"refused {r.refused}  {r.skipped or r.note}" + (f"  [{r.errors[0][:120]}]" if r.errors else ""), flush=True)
     finally:
         for k, v in old.items():
@@ -344,7 +363,8 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
         if not keep:
             shutil.rmtree(base, ignore_errors=True)
     ran = [r for r in results if not r.skipped]
-    report = {"model": model, "platform": sys.platform, "when": time.strftime("%Y-%m-%d %H:%M"),
+    report = {"model": model, "model_seconds": round(sum(max(r.seconds - r.tool_seconds, 0) for r in ran), 1),
+              "tool_seconds": round(sum(r.tool_seconds for r in ran), 1), "platform": sys.platform, "when": time.strftime("%Y-%m-%d %H:%M"),
               "passed": sum(r.ok for r in ran), "ran": len(ran),
               "median_seconds": sorted(r.seconds for r in ran)[len(ran) // 2] if ran else 0,
               "results": [r.__dict__ for r in results]}

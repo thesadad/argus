@@ -15,6 +15,7 @@ include breaking changes.
 - **`argus bench desktop`**: a benchmark of real desktop tasks (video trim, image resize, audio extract, TextEdit,
   Keynote, Blender, project tests) on throwaway files in its own data folder, checked automatically, with success,
   time, tool calls and approvals per task and a JSON report. It approves only steps inside the benchmark's folder.
+  The report splits each task's time into waiting on the model and running tools, and logs every tool call with its arguments and result.
 - **App bridges** (Settings → Projects and tools): Argus edits media and scripts creative apps with their own tools
   instead of clicking through them.
   - `media_run`: ffmpeg, ImageMagick or SoX with an argument list (never a shell). Every file must be named and in
@@ -55,6 +56,7 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Fixed
+- **`desktop_do` reported its steps as an error when only the screenshot afterwards failed** (for example, Screen Recording not allowed), so the AI did them again. It now says the steps were done and that there was no picture.
 - **Typing and keys in a batch (`desktop_do`) could go nowhere, or to another app, while Argus said "Done".** Argus asked macOS to bring the app forward but never checked; on recent macOS the app can look active while its window never gets the keyboard, so posted keys were dropped. Typing in a batch now goes into the app's own text control through Accessibility (as `desktop_type` already did) and is checked afterwards; keys go through System Events, which delivers them to the window in front; and every key and typing step first checks the app is still in front, stopping with an error if not.
 - The benchmark marked a correct "2 passed, 0 failed" answer as a failure because a later remark said "no config file". It now judges pytest's counts, or else the answer's first sentences.
 - `argus bench desktop` crashed at the end when the Mac locked during a run: closing the test documents timed out and stopped the cleanup, so no report was written. It now keeps the display awake while it runs, reports a task the lock interrupted as interrupted rather than failed, and keeps its files (saying where) if it can't close the documents.

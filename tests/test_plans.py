@@ -168,3 +168,19 @@ def test_desktop_do_never_types_into_the_wrong_app(monkeypatch):
     with pytest.raises(desktopctl.DesktopError, match="isn't in front"):
         screenctl.run("TextEdit", screenctl.parse("key cmd+down\ntype hello"))
     assert plat.sent == ["cmd+down"]
+
+
+def test_desktop_do_says_done_when_only_the_picture_afterwards_fails(monkeypatch):
+    """Steps that ran must never be reported as an error because the screenshot after them failed: the model
+    would do them again (typing a line twice)."""
+    from argus import desktopctl, screenctl
+
+    monkeypatch.setattr(screenctl, "run", lambda app, steps: ['type "x"'])
+    monkeypatch.setattr(screenctl, "settings", lambda: {"screen": True})
+
+    def no_picture(app):
+        raise desktopctl.DesktopError("macOS hasn't allowed Screen Recording for Argus")
+
+    monkeypatch.setattr(screenctl, "capture", no_picture)
+    out = screenctl.desktop_do("TextEdit", "type x")
+    assert out.startswith("Done in TextEdit") and "don't repeat them" in out

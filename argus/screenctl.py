@@ -980,7 +980,11 @@ def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
         out = f"Done in {app}: " + "; ".join(done) + "."
         if look_after and settings()["screen"]:
             time.sleep(0.25)
-            out += "\n\n" + security.wrap_untrusted(_image_note(capture(app)), f"the {app} window")
+            try:
+                out += "\n\n" + security.wrap_untrusted(_image_note(capture(app)), f"the {app} window")
+            except DesktopError as e:  # the steps happened: never let a missing picture make them look undone
+                out += f"\n\n(No picture afterwards: {e}. The steps above were done: check with desktop_read, " \
+                       "don't repeat them.)"
         return out
     return desktopctl._safe(go)
 
