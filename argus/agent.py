@@ -505,6 +505,15 @@ class Agent:
             self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
             return True
+        if decision == "allow" and security.TOOL_RISK.get(name) in ("desktop", "plan"):
+            # decided for this very step (you let Argus work in your apps without asking each step): no prompt
+            if name == "propose_plan":
+                self.plan = plans.parse(args)
+            elif self.plan is not None:
+                self._acted = True
+            self.audit.record("tool", tool=name, args=args, decision="allow", approved=True, reason=reason,
+                              tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
+            return True
         if decision == "allow":  # reached the prompt only because it isn't pre-approved: still confirm with you
             reason = f"{name} wants to run" + (" after reading untrusted content" if self.tainted else "")
         answer = self.approver(name, args, reason) if self.approver else False
@@ -571,7 +580,9 @@ class Agent:
         # or is unavailable when there is nobody to ask.
         allowed = [f"mcp__argus__{n}" for n in skills.enabled_skills(self.cfg)
                    if security.decide(n, "{}", self.cfg, tainted=False)[0] == "allow"
-                   and security.TOOL_RISK.get(n) not in security.TAINT_ESCALATE]
+                   and security.TOOL_RISK.get(n) not in security.TAINT_ESCALATE
+                   # a plan comes through Argus, which keeps it; a desktop step's review depends on its app and target
+                   and security.TOOL_RISK.get(n) not in ("plan", "desktop")]
         allowed += cc.get("allow_builtin_tools", [])
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--mcp-config", json.dumps(mcp), "--strict-mcp-config",

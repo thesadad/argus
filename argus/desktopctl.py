@@ -70,8 +70,8 @@ class DesktopError(RuntimeError):
 def settings() -> dict:
     cfg = skills._cfg().get("desktop_apps") or {}
     saved = skills.store().get("desktop_settings", {}) or {}
-    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, **{k: v for k, v in cfg.items()
-                                                              if k in ("enabled", "allowed", "blocked")}, **saved}
+    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, "ask_each_step": True,
+         **{k: v for k, v in cfg.items() if k in ("enabled", "allowed", "blocked")}, **saved}
     s["allowed"] = [str(a).strip() for a in s.get("allowed") or [] if str(a).strip()]
     s["blocked"] = [str(a).strip() for a in s.get("blocked") or [] if str(a).strip()]
     return s
@@ -81,8 +81,9 @@ def save_settings(patch: dict) -> dict:
     cur = skills.store().get("desktop_settings", {}) or {}
     if "enabled" in patch:
         cur["enabled"] = bool(patch["enabled"])
-    if "fast_steps" in patch:
-        cur["fast_steps"] = bool(patch["fast_steps"])
+    for k in ("fast_steps", "ask_each_step", "set_up"):
+        if k in patch:
+            cur[k] = bool(patch[k])
     for k in ("allowed", "blocked"):
         if k in patch:
             v = patch[k]
@@ -98,6 +99,13 @@ def save_settings(patch: dict) -> dict:
 
         overlay.save_settings(patch)
     return settings()
+
+
+def works_alone() -> bool:
+    """Whether you let Argus work in your apps without asking before each ordinary step (Settings → Desktop apps).
+    Steps that send, buy, pay, delete or publish, risky keys, and typing after outside content still ask."""
+    st = settings()
+    return bool(st.get("enabled")) and st.get("ask_each_step", True) is False
 
 
 def _key(app: str) -> str:
@@ -640,7 +648,9 @@ def may_prompt() -> bool:
     return sys.platform == "darwin" and "PYTEST_CURRENT_TEST" not in os.environ and not os.environ.get("ARGUS_NO_OS_PROMPTS")
 
 
-_PANES = {"accessibility": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture"}
+_PANES = {"accessibility": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture", "automation": "Privacy_Automation",
+          "files": "Privacy_FilesAndFolders"}
+FOLDERS = ("Documents", "Desktop", "Downloads")  # macOS asks once for each before an app may read it
 
 
 def mac_permissions(ask: tuple[str, ...] = ()) -> dict:
@@ -672,8 +682,94 @@ def mac_permissions(ask: tuple[str, ...] = ()) -> dict:
     return out
 
 
+def _automation(ask: bool) -> bool | None:
+    """Whether macOS lets Argus control System Events, which Argus's keys, menus and windows go through. With ask,
+    macOS asks you once (its own prompt) if it hasn't yet."""
+    if sys.platform != "darwin":
+        return None
+    ax = _macax()
+    code = ax.automation_allowed("com.apple.systemevents") if ax else -1
+    if code == -600:  # System Events isn't running (it quits when idle): start it, invisibly, then look again
+        if not may_prompt():  # tests and headless runs never start apps
+            return None
+        try:
+            subprocess.run(["open", "-g", "-j", "-b", "com.apple.systemevents"], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        for _ in range(10):
+            time.sleep(0.2)
+            code = ax.automation_allowed("com.apple.systemevents")
+            if code != -600:
+                break
+    if code == -1744 and ask:  # not asked yet: the first real request makes macOS ask, and waits for your answer
+        try:
+            subprocess.run(["osascript", "-e", 'tell application "System Events" to count processes'],
+                           capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return None
+        code = ax.automation_allowed("com.apple.systemevents")
+    return {0: True, -1743: False, -1744: False}.get(code)
+
+
+def _files(ask: bool) -> bool | None:
+    """Whether Argus may read your Documents, Desktop and Downloads folders. Checking a folder macOS hasn't asked about
+    makes it ask, so without ask this only answers once Argus has asked (None before)."""
+    if sys.platform != "darwin":
+        return None
+    cur = skills.store().get("desktop_settings", {}) or {}
+    if not ask and not cur.get("files_asked"):
+        return None
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as Waited
+
+    ok: bool | None = True
+    pool = ThreadPoolExecutor(1)
+    try:
+        for name in FOLDERS:
+            folder = Path.home() / name
+            if not folder.is_dir():
+                continue
+            try:
+                pool.submit(os.listdir, folder).result(timeout=120)  # waits while macOS shows its question
+            except PermissionError:
+                ok = False
+            except Waited:
+                return None  # no answer yet
+            except OSError:
+                pass
+    finally:
+        pool.shutdown(wait=False)
+    if ask and not cur.get("files_asked"):
+        skills.store().put("desktop_settings", {**cur, "files_asked": True})
+    return ok
+
+
+def access(ask: bool = False) -> dict:
+    """Everything macOS must allow for Argus to work in your apps on its own: Accessibility (read and operate
+    windows), Screen Recording (see the screen), Automation (System Events, for keys and menus) and Files (Documents,
+    Desktop, Downloads). True, False, or None when unknown (not a Mac, or not asked yet). With ask, macOS asks for each
+    one it hasn't asked about, once; the ones answered in its own dialogs first, then the System Settings switches."""
+    if not ask:
+        return {**mac_permissions(), "automation": _automation(False), "files": _files(False)}
+    out = {"automation": _automation(True), "files": _files(True)}
+    return {**mac_permissions(("accessibility", "screen")), **out}
+
+
+def setup_access() -> dict:
+    """Settings → Desktop apps → Set up: one time, turn on what Argus needs to work in your apps by itself and ask macOS
+    for all of it at once, so nothing stops a task later to ask. Opens System Settings at the first switch still off."""
+    save_settings({"enabled": True, "screen": True, "ask_each_step": False, "set_up": True})
+    if not may_prompt():
+        return access()
+    got = access(ask=True)
+    missing = next((k for k in ("accessibility", "screen", "automation", "files") if got.get(k) is False), "")
+    if missing:
+        open_privacy_pane(missing)
+    return got
+
+
 def open_privacy_pane(which: str) -> None:
-    """Open System Settings at Privacy & Security → Accessibility or Screen Recording (macOS only)."""
+    """Open System Settings at Privacy & Security → Accessibility, Screen Recording, Automation or Files and Folders
+    (macOS only)."""
     if sys.platform != "darwin" or which not in _PANES:
         raise DesktopError("that settings page only exists on macOS")
     subprocess.run(["open", f"x-apple.systempreferences:com.apple.preference.security?{_PANES[which]}"],

@@ -440,14 +440,15 @@ async function apModels(soft) {
   const d = await api("/api/router");
   if (unchanged("ap-models", d, soft)) return null;
   const st = d.settings, t = d.tiers;
-  const sel = (key, label, hint) => {
-    const s = h("select", { class: "input" }, h("option", { value: "", text: `Automatic (${t[key] || "none"})` }),
+  const sel = (key) => {
+    const s = h("select", { class: "input", title: t[key] ? "Automatic picks " + t[key] : "" },
+      h("option", { value: "", text: t[key] ? `Automatic · ${String(t[key]).split("/").pop()}` : "Automatic" }),
       ...d.available.map(m => h("option", { value: m, text: m })));
     s.value = st[key] || "";
     s.onchange = async () => { const r = await api("/api/router", { method: "PATCH", body: { [key]: s.value } }); if (r.error) toast(r.error, true); else { toast("Saved"); T.sig["ap-models"] = ""; apRerender(); } };
-    return apField(label, s, hint);
+    return s;
   };
-  const priv = h("select", { class: "input" }, ...[["prefer_local", "Prefer a model on this computer"], ["local_only", "Only models on this computer"], ["any", "Any model"]].map(([v, l]) => h("option", { value: v, text: l })));
+  const priv = h("select", { class: "input" }, ...[["prefer_local", "Prefer local models"], ["local_only", "Only local models"], ["any", "Any model"]].map(([v, l]) => h("option", { value: v, text: l })));
   priv.value = st.private;
   priv.onchange = async () => { await api("/api/router", { method: "PATCH", body: { private: priv.value } }); toast("Saved"); };
   const u = d.usage;
@@ -455,9 +456,11 @@ async function apModels(soft) {
     h("td", { text: String(m.n) }), h("td", { text: m.fail ? String(m.fail) : "–" }), h("td", { text: m.avg_ms ? (m.avg_ms / 1000).toFixed(1) + " s" : "–" }),
     h("td", { text: m.in || m.out ? `${apK(m.in)} / ${apK(m.out)}` : "–" }), h("td", { text: m.cost ? "$" + m.cost.toFixed(3) : (m.local ? "free" : "–") }));
   return h("div", {},
-    h("p", { class: "muted", text: "Each step goes to the right model: a cheap one for reading and extraction, a strong one for planning, writing and agent runs, and one on this computer for your private chats and notes. If a model errors or hits its limit, the next one takes over." }),
-    h("div", { class: "ap-row3" }, sel("cheap", "Cheap: reading, extraction, scoring"), sel("strong", "Strong: planning, writing, reviewing"), sel("local", "Local: private text")),
-    apField("Private text (your chats, notes, memories)", priv),
+    h("p", { class: "muted", text: "Each step goes to the right model. If one fails or hits its limit, the next one takes over." }),
+    apRow("Cheap model", "Reading, extraction and scoring", sel("cheap")),
+    apRow("Strong model", "Planning, writing and reviewing", sel("strong")),
+    apRow("Local model", "Runs on this computer", sel("local")),
+    apRow("Private text", "Your chats, notes and memories", priv),
     h("div", { class: "section-title", text: `Last ${u.days} days` }),
     h("div", { class: "br-stats" }, grStat(u.total.n, "model calls"), grStat(u.total.fail, "failures"), grStat(`${apK(u.total.in)} / ${apK(u.total.out)}`, "tokens in / out"), grStat("$" + u.total.cost.toFixed(2), "API spend")),
     u.models.length ? h("table", { class: "ap-table" }, h("thead", {}, h("tr", {}, ...["Model", "Calls", "Failed", "Avg time", "Tokens in / out", "Cost"].map(x => h("th", { text: x })))),
@@ -559,7 +562,7 @@ async function apLearning(soft) {
   const d = await api("/api/learning");
   if (unchanged("ap-learning", d, soft)) return null;
   const st = d.settings;
-  const sw = (key, label) => h("label", { class: "ap-check" }, switchEl(st[key], async (v) => { await api("/api/learning", { method: "PATCH", body: { [key]: v } }); toast("Saved"); T.sig["ap-learning"] = ""; apRerender(); }), h("span", { text: label }));
+  const sw = (key) => switchEl(st[key], async (v) => { await api("/api/learning", { method: "PATCH", body: { [key]: v } }); toast("Saved"); T.sig["ap-learning"] = ""; apRerender(); });
   const pct = (x) => x.n ? Math.round(x.rate * 100) + "%" : "–";
   const agents = Object.entries(d.agents).sort((a, b) => b[1].n - a[1].n);
   const models = Object.entries(d.models).sort((a, b) => b[1].n - a[1].n);
@@ -577,10 +580,12 @@ async function apLearning(soft) {
   const add = async () => { const r = await apPost("/api/learning/lessons", { agent: who.value, text: txt.value }, "Lesson added"); if (r) { T.sig["ap-learning"] = ""; apRerender(); } };
   txt.onkeydown = (e) => { if (e.key === "Enter") add(); };
   return h("div", {},
-    h("p", { class: "muted", text: "Every draft you approve, edit or reject teaches Argus. Your edits and rejection notes become lessons that go into that teammate's instructions; the drafts you approve per model guide the router; alerts you dismiss or act on tune each watch." }),
-    h("div", { class: "ap-bar" }, sw("enabled", "Learn from my decisions"), sw("models", "Prefer models I approve more"), sw("watches", "Tune watch scores")),
+    h("p", { class: "muted", text: "Argus learns from every draft you approve, edit or reject." }),
+    apRow("Learn from my decisions", "Your edits and rejection notes become lessons for that teammate.", sw("enabled")),
+    apRow("Prefer models I approve more", "The drafts you approve guide which model gets the next one.", sw("models")),
+    apRow("Tune watch scores", "Alerts you dismiss or act on tune each watch.", sw("watches")),
     h("div", { class: "section-title", text: "Lessons" }),
-    h("div", { class: "ap-bar" }, who, txt, h("button", { class: "btn primary", onclick: add }, icon("plus", "sm"), "Add")),
+    h("div", { class: "ap-bar ap-form" }, who, txt, h("button", { class: "btn primary", onclick: add }, icon("plus", "sm"), "Add")),
     d.lessons.length ? h("div", {}, ...Object.entries(byAgent).map(([a, ls]) => h("div", { class: "ap-lessons" },
       h("div", { class: "ap-bar" }, h("b", { text: a === "all" ? "Everyone" : agentName(a) }), h("span", { class: "spacer" }),
         a !== "all" ? h("button", { class: "btn tiny ghost", title: "Learn again from the latest decisions", onclick: async (e) => { e.target.disabled = true;
@@ -598,14 +603,25 @@ async function apLearning(soft) {
 }
 
 // ---------------------------------------------------------------- apps (desktop control)
+// A settings row, like the other Settings sections: what it is on the left, its control on the right.
+const apRow = (title, text, ...right) => h("div", { class: "set-row" },
+  h("div", { class: "set-row-t" }, h("b", { text: title }), text ? h("small", { class: "muted", text }) : null),
+  h("div", { class: "set-row-r" }, ...right));
+const apSelect = (opts, cur, pick) => {
+  const s = h("select", { class: "input short" }, ...opts.map(([v, label]) => h("option", { value: v, text: label })));
+  s.value = cur;
+  s.onchange = () => pick(s.value, (opts.find(([v]) => v === s.value) || [])[1] || s.value);
+  return s;
+};
+
 async function apApps(soft) {
   const d = await api("/api/desktop");
   if (unchanged("ap-apps", d, soft)) return null;
   const save = async (body, msg) => { const r = await api("/api/desktop", { method: "PATCH", body }); toast(r.error || msg || "Saved", !!r.error); T.sig["ap-apps"] = ""; apRerender(); };
-  const on = switchEl(d.enabled, (v) => save({ enabled: v }, v ? "Desktop app control is on: every action still asks you first" : "Desktop app control is off"));
-  const allowed = h("textarea", { class: "input", rows: 2, placeholder: "Empty = any app that isn't blocked. Or list apps, one per line: Notes, Numbers, Mail" });
+  const on = d.enabled;
+  const allowed = h("textarea", { class: "input", rows: 2, placeholder: "Any app that isn't blocked, or a list: Notes, Numbers, Mail" });
   allowed.value = d.allowed.join("\n");
-  const blockedTa = h("textarea", { class: "input", rows: 2, placeholder: "Apps Argus may never operate, one per line" });
+  const blockedTa = h("textarea", { class: "input", rows: 2, placeholder: "One app per line" });
   blockedTa.value = d.blocked.join("\n");
   const viewer = h("div", {});
   const look = async (name) => { viewer.replaceChildren(h("p", { class: "muted" }, h("span", { class: "spin" }), ` Reading ${name}…`));
@@ -614,55 +630,89 @@ async function apApps(soft) {
     viewer.replaceChildren(h("b", { text: `${t.app} — ${t.title}` }), h("pre", { class: "ap-tree", text: t.items.filter(i => i.name || i.value || !/group|unknown/i.test(i.role)).slice(0, 150)
       .map(i => `${"  ".repeat(Math.min(i.depth, 6))}[${i.id}] ${String(i.role).replace(/^AX/, "").toLowerCase()} ${i.name ? JSON.stringify(i.name) : ""}${i.value ? " = " + JSON.stringify(String(i.value).slice(0, 60)) : ""}`).join("\n") })); };
   return h("div", {},
-    h("p", { class: "muted", text: "Argus can operate the native apps on this computer (Notes, Numbers, Mail, Finder…) the way it operates the browser: read a window's controls, then click, type, press keys and pick menu items. Use it from the chat, e.g. \"add these three items to my Groceries note\"." }),
-    h("div", { class: "ap-bar" }, h("label", { class: "ap-check" }, on, h("span", { text: "Let Argus operate desktop apps" })), h("span", { class: "spacer" }), h("span", { class: "muted small", text: "Platform: " + d.platform })),
-    h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "Every click, keystroke and menu choice asks you first, unless it is an ordinary step of a plan you approved. Terminals, system settings, password managers, keychains and script editors are always blocked; Argus never types into password fields or types secrets; team agents never operate apps unattended. macOS asks once for Accessibility (and Screen Recording for screenshots)." })),
+    apAccess(d),
     d.error ? h("div", { class: "ap-note warn" }, icon("alert", "sm"), h("span", { text: d.error })) : null,
-    apMacPerms(d),
-    apSelfTest(d),
-    h("label", { class: "ap-check" },
-      switchEl(d.fast_steps !== false, (v) => save({ fast_steps: v }, v ? "Approved plans now run on a faster model" : "Approved plans run on your main model")),
-      h("span", { text: "Faster steps after you approve a plan" })),
-    h("p", { class: "muted small", text: "Your main model makes the plan. Once you approve it, a faster model carries out its steps (Claude Haiku with Claude Code, otherwise your helper model if you set one), so each step takes a moment. Anything the plan doesn't cover still asks you." }),
-    h("div", { class: "section-title", text: "Screen and pointer" }),
-    h("p", { class: "muted", text: "For apps whose buttons Argus can't read (photo, video and sound editors, design tools, games), it can look at the window and click, drag, scroll and type at positions in it, several steps at a time. Move the mouse or press Esc twice and it stops at once." }),
-    h("div", { class: "ap-bar" }, h("label", { class: "ap-check" },
-      switchEl(d.screen, (v) => save({ screen: v }, v ? "Argus can see the screen and use the pointer: actions still ask you first" : "Screen and pointer are off"), "Let Argus see the screen and use the pointer"),
-      h("span", { text: "Let Argus see the screen and use the pointer" }))),
-    d.screen ? h("div", { class: "ap-bar" }, h("span", { class: "muted", text: "Pointer speed" }),
-      ...[["watch", "Easy to follow"], ["fast", "Fast"], ["instant", "Instant"]].map(([v, label]) =>
-        h("button", { class: "chip" + (d.pointer_speed === v ? " on" : ""), "aria-pressed": String(d.pointer_speed === v), onclick: () => save({ pointer_speed: v }, "Pointer speed: " + label.toLowerCase()) }, label))) : null,
-    d.screen ? h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "Before every click Argus checks what's under that spot: it must be the app you asked about, never a blocked one. Buttons that send, buy, pay, delete or publish always ask you, even inside a batch. It never types while a password field has the keyboard. Only the last few screenshots are kept, in Argus' own data; a cloud AI model receives the ones it looks at. macOS asks once for Screen Recording and Accessibility." })) : null,
-    apBarSettings(d, save),
-    h("div", { class: "ap-row3" }, apField("Only these apps", allowed), apField("Never these apps", blockedTa)),
-    h("div", { class: "ap-bar" }, h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => save({ allowed: allowed.value, blocked: blockedTa.value }) }, "Save lists")),
-    d.enabled ? h("div", { class: "section-title", text: "Open apps" }) : null,
-    d.enabled ? h("div", { class: "ap-apps" }, ...d.apps.map(a => h("button", { class: "chip" + (a.blocked ? " off" : ""), disabled: a.blocked, title: a.blocked ? "Blocked" : "See what Argus sees in this app",
-      onclick: () => look(a.name) }, a.name, a.front ? " ·" : ""))) : null,
-    viewer,
-    h("details", { class: "ap-log" }, h("summary", { text: "Always blocked" }), h("p", { class: "muted small", text: d.always_blocked.join(", ") })));
+    apRow("Use desktop apps", "Argus reads app windows, then clicks, types, presses keys and chooses menu items. Ask in the chat, like \u201cadd milk to my Groceries note\u201d.",
+      switchEl(on, (v) => save({ enabled: v }, v ? "Desktop apps are on" : "Desktop apps are off"))),
+    on ? apRow("Ask before each step", d.ask_each_step === false
+        ? "Off: Argus works on its own. Anything that sends, buys, pays, deletes or publishes still asks."
+        : "Each click, keystroke and menu choice waits for your OK, unless it's part of a plan you approved.",
+      switchEl(d.ask_each_step !== false, (v) => save({ ask_each_step: v }, v ? "Argus asks before each step" : "Argus works without asking each step"))) : null,
+    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. Move the mouse or press Esc twice to stop it.",
+      switchEl(d.screen, (v) => save({ screen: v }, v ? "Argus can see the screen and use the pointer" : "Screen and pointer are off"))) : null,
+    on && d.screen ? apRow("Pointer speed", null, apSelect([["watch", "Easy to follow"], ["fast", "Fast"], ["instant", "Instant"]], d.pointer_speed,
+      (v, l) => save({ pointer_speed: v }, "Pointer speed: " + l.toLowerCase()))) : null,
+    on ? apRow("Faster steps", "Your main model makes the plan; a faster one carries out its steps.",
+      switchEl(d.fast_steps !== false, (v) => save({ fast_steps: v }, v ? "Plans run on a faster model" : "Plans run on your main model"))) : null,
+    ...apBarSettings(d, save),
+    on ? apSelfTest(d) : null,
+    on ? h("details", { class: "ap-more" }, h("summary", { text: "Which apps" }),
+      h("div", { class: "ap-row2" }, apField("Only these apps", allowed), apField("Never these apps", blockedTa)),
+      h("div", { class: "ap-bar" }, h("small", { class: "muted", title: d.always_blocked.join(", "), text: "Terminals, system settings, password managers, script editors and Argus itself are always blocked, and Argus never types into password fields." }),
+        h("span", { class: "spacer" }), h("button", { class: "btn small primary", onclick: () => save({ allowed: allowed.value, blocked: blockedTa.value }) }, "Save"))) : null,
+    on && d.apps.length ? h("details", { class: "ap-more" }, h("summary", { text: "See what Argus sees" }),
+      h("div", { class: "ap-apps" }, ...d.apps.map(a => h("button", { class: "chip" + (a.blocked ? " off" : ""), disabled: a.blocked, title: a.blocked ? "Blocked" : "Read this app's window",
+        onclick: () => look(a.name) }, a.name))),
+      viewer) : null);
 }
 
-/* macOS's own permissions, shown once a switch needs them. macOS lists Argus in Privacy & Security only after Argus
-   asked, so "Allow in macOS" asks (which adds Argus to the list) and opens that page; then you flip Argus' switch. */
-function apMacPerms(d) {
-  const p = d.permissions || {};
-  const rows = [["accessibility", "Accessibility", "to read and operate app windows", d.enabled || d.screen],
-                ["screen", "Screen Recording", "to see the screen", d.screen]].filter(r => r[3] && p[r[0]] !== null && p[r[0]] !== undefined);
-  if (!rows.length) return null;
-  return h("div", { class: "ap-perms" },
-    h("div", { class: "section-title", text: "macOS permissions" }),
-    ...rows.map(([k, name, why]) => h("div", { class: "ap-bar" },
-      icon(p[k] ? "check" : "alert", "sm"),
-      h("span", {}, h("b", { text: name }), h("span", { class: "muted", text: p[k] ? " allowed" : ` not allowed yet, ${why}` })),
-      h("span", { class: "spacer" }),
-      p[k] ? null : h("button", { class: "btn small", onclick: async () => {
-        const r = await api("/api/desktop/permission", { method: "POST", body: { which: k } });
-        if (r.error) return toast(r.error, true);
-        if (r.permissions && r.permissions[k]) { toast(name + " is allowed"); T.sig["ap-apps"] = ""; apRerender(); return; }
-        toast(`System Settings is open at ${name}: turn on ${d.host_app}, then come back here`);
-      } }, "Allow in macOS"))),
-    rows.some(([k]) => !p[k]) ? h("p", { class: "muted small", text: `In System Settings, turn on ${d.host_app}. If it isn't in the list, press + and add it. macOS may ask you to quit and reopen Argus afterwards.` }) : null);
+/* One-time setup: everything macOS must allow, asked for in one go, so no task stops later to ask. macOS lists
+   Argus in Privacy & Security only after Argus asked, so Set up asks for all of it (you answer each question once)
+   and opens System Settings at the first switch still off; the rows turn green as you flip them. */
+const AP_ACCESS = [["accessibility", "Accessibility", "Read and operate app windows"],
+  ["automation", "Automation", "Keys and menus, through System Events"],
+  ["screen", "Screen Recording", "See the screen, for apps whose buttons can't be read"],
+  ["files", "Files and folders", "Your Documents, Desktop and Downloads"]];
+function apAccess(d) {
+  const a = d.access || {};
+  if (d.platform !== "macos") return null;
+  const all = AP_ACCESS.every(([k]) => a[k] === true);
+  if (d.set_up && all) return h("div", { class: "ap-access ready" }, h("div", { class: "ap-access-head" }, h("span", { class: "ap-dot ok" }),
+    h("div", { class: "grow" }, h("b", { text: "Set up" }), h("small", { class: "muted", text: "macOS allows everything Argus needs to work in your apps." }))));
+  const card = h("div", { class: "ap-access" });
+  const refresh = () => { T.sig["ap-apps"] = ""; apRerender(); };
+  const allow = async (k, name) => {
+    const r = await api("/api/desktop/permission", { method: "POST", body: { which: k } });
+    if (r.error) return toast(r.error, true);
+    if (r.access && r.access[k]) { toast(name + " is allowed"); return refresh(); }
+    toast(`System Settings is open at ${name}: turn on ${d.host_app}, then come back`);
+    watch();
+  };
+  const setup = async (btn) => {
+    btn.disabled = true; btn.replaceChildren(h("span", { class: "spin" }), "Answer macOS\u2019s questions\u2026");
+    const r = await api("/api/desktop/setup", { method: "POST", body: {} });
+    if (r.error) { toast(r.error, true); return refresh(); }
+    const left = AP_ACCESS.filter(([k]) => !(r.access && r.access[k]));
+    toast(left.length ? `Almost there: in System Settings, turn on ${d.host_app} for ${left.map(x => x[1]).join(" and ")}` : "All set: Argus works in your apps on its own");
+    refresh();
+  };
+  // While a switch is still off, look again every few seconds, so the row turns green once you flip it.
+  const watch = () => {
+    if (card.dataset.watching) return;
+    card.dataset.watching = "1";
+    const t0 = Date.now(), seen = JSON.stringify(a);
+    const tick = async () => {
+      if (!card.isConnected || Date.now() - t0 > 600000) return;
+      const r = await api("/api/desktop/access");
+      if (r.access && JSON.stringify(r.access) !== seen) return refresh();
+      setTimeout(tick, 3000);
+    };
+    setTimeout(tick, 3000);
+  };
+  if (d.set_up) watch();
+  card.append(
+    h("div", { class: "ap-access-head" },
+      h("div", { class: "grow" }, h("b", { text: d.set_up ? "Almost set up" : "Set up once" }),
+        h("small", { class: "muted", text: d.set_up ? `Turn on ${d.host_app} for the ones below in System Settings. If it isn't listed, press + and add it.`
+          : "Argus asks macOS for everything it needs in one go. Answer each question once, and Argus works in your apps without asking each step." })),
+      d.set_up ? null : h("button", { class: "btn primary", onclick: (e) => setup(e.currentTarget) }, "Set up")),
+    ...AP_ACCESS.map(([k, name, why]) => h("div", { class: "ap-access-row" },
+      h("span", { class: "ap-dot " + (a[k] === true ? "ok" : a[k] === false ? "no" : "") }),
+      h("div", { class: "grow" }, h("b", { text: name }), h("small", { class: "muted", text: why })),
+      a[k] === true ? h("small", { class: "muted", text: "Allowed" })
+        : d.set_up || a[k] === false ? h("button", { class: "btn small", onclick: () => allow(k, name) }, "Open settings") : "")),
+    a.screen === false && d.set_up ? h("small", { class: "muted ap-access-foot", text: "After you turn on Screen Recording, macOS may ask you to quit and reopen Argus." }) : "");
+  return card;
 }
 
 /* Check setup: a live test with no AI. Argus opens a scratch file in TextEdit, types a line, saves it and reads
@@ -682,32 +732,24 @@ function apSelfTest(d) {
       h("p", { class: r.ok ? "" : "muted", text: r.ok ? "Desktop control works. Try asking: \u201cIn TextEdit, make a new note that says hello.\u201d"
                                                      : "Fix the step marked above, then run the check again." }));
   };
-  const btn = h("button", { class: "btn", onclick: (e) => run(e.currentTarget) }, "Check setup");
   return h("div", {},
-    h("div", { class: "section-title", text: "Check setup" }),
-    h("div", { class: "ap-bar" }, h("span", { class: "muted", text: d.platform === "macos"
-      ? "Opens a scratch file in TextEdit, types a line, saves and reads it back, then closes and deletes it. No AI involved."
-      : "Checks the settings above." }), h("span", { class: "spacer" }), btn),
+    apRow("Check setup", d.platform === "macos" ? "A quick live test with no AI: Argus types a line into a scratch file in TextEdit, saves it and reads it back."
+      : "Checks the settings above.", h("button", { class: "btn small", onclick: (e) => run(e.currentTarget) }, "Run check")),
     out);
 }
 
 // The bar you open with a hotkey over any app, and the layer that draws Argus' pointer and highlights on screen.
 function apBarSettings(d, save) {
-  if (!("hotkey" in d)) return null;
+  if (!("hotkey" in d)) return [];
   const mac = d.platform === "macos";
   const keys = mac ? [["cmd+shift+space", "⌘⇧Space"], ["ctrl+alt+space", "⌃⌥Space"], ["cmd+alt+space", "⌘⌥Space"], ["off", "Off"]]
     : [["ctrl+alt+space", "Ctrl+Alt+Space"], ["ctrl+shift+space", "Ctrl+Shift+Space"], ["off", "Off"]];
   if (!keys.some(([v]) => v === d.hotkey)) keys.splice(keys.length - 1, 0, [d.hotkey, d.hotkey]);
-  return h("div", {},
-    h("div", { class: "section-title", text: "Ask from any app" }),
-    h("p", { class: "muted", text: "Press the shortcut in any app and a small Argus bar opens over it. \u201cShow me\u201d points at what to click, step by step, and never touches anything. \u201cDo it\u201d does the task, asking you first. Works in the Argus desktop app." }),
-    h("div", { class: "ap-bar" }, h("span", { class: "muted", text: "Shortcut" }),
-      ...keys.map(([v, label]) => h("button", { class: "chip" + (d.hotkey === v ? " on" : ""), "aria-pressed": String(d.hotkey === v),
-        onclick: () => save({ hotkey: v }, v === "off" ? "The shortcut is off: open the bar from File \u2192 Ask from the bar" : "Shortcut: " + label) }, label))),
-    h("div", { class: "ap-bar" }, h("label", { class: "ap-check" },
-      switchEl(d.overlay, (v) => save({ overlay: v }, v ? "Argus shows its pointer and highlights on screen" : "On-screen pointer is off"), "Show Argus' pointer and highlights on screen"),
-      h("span", { text: "Show Argus' pointer and highlights on screen" }))),
-    d.overlay ? h("div", { class: "ap-note" }, icon("shield", "sm"), h("span", { text: "The layer is see-through: your clicks pass through it, and it's left out of screenshots, so Argus never mistakes its own drawings for the app." })) : null);
+  return [
+    apRow("Shortcut", "Opens the Argus bar over any app. \u201cShow me\u201d points at what to click; \u201cDo it\u201d does the task.",
+      apSelect(keys, d.hotkey, (v, label) => save({ hotkey: v }, v === "off" ? "The shortcut is off: open the bar from File \u2192 Ask from the bar" : "Shortcut: " + label))),
+    apRow("On-screen pointer", "Shows where Argus points and clicks. Your clicks pass through it, and screenshots leave it out.",
+      switchEl(d.overlay, (v) => save({ overlay: v }, v ? "Argus shows its pointer on screen" : "On-screen pointer is off")))];
 }
 
 window.renderAutopilot = renderAutopilot;

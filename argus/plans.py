@@ -122,14 +122,18 @@ def propose_plan(goal: str, steps: list, apps: list, will_send: str = "") -> str
         will_send: anything that will be sent, bought, paid, deleted or published, or empty for nothing
     """
     n = len([s for s in steps or [] if str(s).strip()])
+    from . import desktopctl
+
+    where = f"{n} steps in {', '.join(str(a) for a in apps)}"
+    alone = desktopctl.works_alone()  # you let Argus work without asking each step: the plan shows, nothing waits
+    head = (f"Plan shown to the user ({where}); they let Argus work without asking each step" if alone
+            else f"The user approved the plan ({where})")
     if os.environ.get("ARGUS_PLAN_HANDOFF") == "1":  # Claude Code: a faster model carries it out (agent.action_model)
-        return (f"The user approved the plan ({n} steps in {', '.join(str(a) for a in apps)}). Don't start the steps "
-                "yourself: end your turn now with one short line saying you're starting. Argus carries out the steps "
-                "right after this, with a faster model.")
-    return (f"The user approved the plan ({n} steps in {', '.join(str(a) for a in apps)}). Do the steps now without "
-            "asking again, each app's steps in one desktop_do call where you can; steps that send, buy, pay, delete or "
-            "publish will still ask. If something unexpected comes up that the plan didn't cover, stop and tell the "
-            "user.")
+        return (head + ". Don't start the steps yourself: end your turn now with one short line saying you're "
+                "starting. Argus carries out the steps right after this, with a faster model.")
+    return (head + (", so go ahead now" if alone else ". Do the steps now without asking again") +
+            ", each app's steps in one desktop_do call where you can; steps that send, buy, pay, delete or publish "
+            "will still ask. If something unexpected comes up that the plan didn't cover, stop and tell the user.")
 
 
 PROMPT = """## Desktop tasks

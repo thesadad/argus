@@ -1054,9 +1054,46 @@ button.agent-name { text-align: left; } button.agent-name:hover b { color: var(-
 
 .approval.plan .plan-steps { margin: 8px 0 8px 20px; padding: 0; display: grid; gap: 4px; }
 .approval.plan .plan-steps li { line-height: 1.45; }
+.step .plan-steps { margin: 6px 0 2px 18px; padding: 0; display: grid; gap: 3px; font-size: 13px; color: var(--text-2); }
 
 /* Settings → Desktop apps → Check setup: one row per step, icon beside wrapped text */
 .ap-check-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
 .ap-check-row > svg, .ap-check-row > .icon { flex: none; margin-top: 3px; }
 .ap-check-row .grow { flex: 1; min-width: 0; }
 .ap-check-row.bad b { color: var(--warn, #b45309); }
+
+/* Dropdowns look like the other fields (the native macOS box didn't fit the rest of the app), with a small chevron. */
+select.input, .field select { -webkit-appearance: none; appearance: none; cursor: pointer; padding-right: 36px;
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden; background-repeat: no-repeat;
+  background-position: right 13px center; background-size: 14px 14px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a91a2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+select.input:disabled { cursor: default; opacity: .6; }
+.set-row-r select.input { width: 250px; max-width: 100%; }
+.set-row-r select.input.short { width: 190px; }
+.set-row-t small { line-height: 1.45; }
+.ap-form { align-items: stretch; flex-wrap: nowrap; }
+.ap-form > input.input { flex: 1 1 auto; width: auto; min-width: 0; }
+@media (max-width: 560px) { .ap-form { flex-wrap: wrap; } .ap-form > input.input { flex-basis: 100%; order: 3; } }
+.ap-form > .btn { flex: none; }
+.ap-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 700px) { .ap-row2 { grid-template-columns: 1fr; } }
+
+/* Collapsed extras in a settings section ("Which apps"), in the same rhythm as the rows above them. */
+.ap-more { border-bottom: 1px solid var(--line); }
+.ap-more > summary { list-style: none; cursor: pointer; padding: 14px 0; font-weight: 600; display: flex; align-items: center; justify-content: space-between; }
+.ap-more > summary::-webkit-details-marker { display: none; }
+.ap-more > summary::after { content: ""; width: 7px; height: 7px; margin-right: 4px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform .15s; }
+.ap-more[open] > summary::after { transform: rotate(45deg); }
+.ap-more > :not(summary) { margin-bottom: 14px; }
+
+/* One-time setup: what macOS allows, with one button to ask for all of it. */
+.ap-access { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; margin-bottom: 4px; }
+.ap-access.ready { background: var(--ok-soft); border-color: transparent; }
+.ap-access-head { display: flex; align-items: center; gap: 14px; }
+.ap-access .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ap-access .grow small { line-height: 1.45; }
+.ap-access-row { display: flex; align-items: center; gap: 12px; padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); }
+.ap-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line-2); flex: none; }
+.ap-dot.ok { background: var(--ok); }
+.ap-dot.no { background: var(--warn); }
+.ap-access-foot { display: block; margin-top: 10px; }

@@ -287,6 +287,16 @@ TAINT_ESCALATE = {"exec", "persist", "egress", "mcp_auto"}  # these become "ask"
 UNTRUSTED_OUTPUT = {"net", "browse", "mcp", "mcp_auto", "apps"}  # browser actions return the page they lead to; apps return outside data; app bridges return tool and build output
 
 
+def _works_alone(tool: str, cfg: dict) -> bool:
+    """You set desktop apps to work without asking each step (one-time setup), this is your own Argus (team agents
+    never operate apps), and no per-tool rule of yours says otherwise."""
+    if cfg.get("team_agent") or tool in (cfg.get("tool_policy") or {}):
+        return False
+    from . import desktopctl
+
+    return desktopctl.works_alone()
+
+
 def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, str]:
     """Return (decision, reason): decision in {"allow", "ask", "deny"}."""
     risk = TOOL_RISK.get(tool, "exec")
@@ -319,9 +329,13 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, st
         extra = desktopctl.review(tool, args_json, tainted)
         if extra:
             return extra[0], f"Argus wants to {extra[1]}" if extra[0] == "ask" else extra[1]
+        if decision == "ask" and _works_alone(tool, cfg):
+            return "allow", "an ordinary step in an app: you let Argus work without asking each step"
     if risk == "plan":
         from . import plans
 
+        if decision != "deny" and _works_alone(tool, cfg):  # the plan still shows in the chat; it doesn't wait for you
+            return "allow", "Argus shows its plan and goes ahead: you let it work without asking each step"
         return "ask", "Argus wants to " + plans.describe(args_json)
     if risk == "apps":
         from . import bridges

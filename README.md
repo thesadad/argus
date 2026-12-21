@@ -637,8 +637,10 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   tune each watch.
 - **Apps.** Argus can operate native desktop apps the way it operates the browser: read a window's controls, click,
   type, press keys, pick menu items and take screenshots (macOS and Windows; basic Linux). It's off until you turn it
-  on, every action asks you first, and terminals, system settings, password managers and Argus itself are always
-  blocked.
+  on, and each action asks you first. On a Mac, **Set up** in Settings → Desktop apps asks macOS for everything Argus
+  needs (Accessibility, Automation, Screen Recording, your Documents, Desktop and Downloads) in one go. After that,
+  ordinary steps run without asking. Anything that sends, buys, pays, deletes or publishes still asks. Terminals,
+  system settings, password managers and Argus itself are always blocked.
 - **Screen and pointer.** For apps that draw their own interface (photo, video and sound editors, design tools,
   games), Argus can also look at the window and click, drag, scroll and type at positions in it, several steps per AI
   call. It reads controls first and looks only when that isn't enough. Move the mouse or press Esc twice and it stops

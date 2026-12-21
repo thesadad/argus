@@ -432,6 +432,9 @@ function stepRow(s) {
   const col = h("div", {}, h("div", { class: "step-title", text: s.status === "running" ? doing + "…" : s.status === "blocked" ? "Blocked: " + doing.charAt(0).toLowerCase() + doing.slice(1) : done }),
     argSummary(s.args) ? h("div", { class: "step-arg", text: argSummary(s.args) }) : null,
     s.reason ? h("div", { class: "step-reason", text: s.reason }) : null);
+  // A plan that went ahead without an approval card (you let Argus work without asking each step) still shows its steps.
+  if (s.name === "propose_plan") { let o = {}; try { o = JSON.parse(s.args) || {}; } catch (_) {}
+    if (Array.isArray(o.steps) && o.steps.length) col.append(h("ol", { class: "plan-steps" }, ...o.steps.map(x => h("li", { text: String(x) })))); }
   if (s.sources && s.sources.length) col.append(h("div", { class: "sources" }, s.sources.slice(0, 8).map((u, i) =>
     h("a", { class: "source", href: u, target: "_blank", rel: "noopener noreferrer nofollow", title: u }, h("b", { text: i + 1 }), h("span", { text: domain(u) })))));
   if (s.preview) {

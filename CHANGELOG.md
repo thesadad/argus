@@ -7,6 +7,15 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Set up once, then Argus works in your apps on its own** (Settings → Desktop apps → Set up). One button asks
+  macOS for everything Argus needs, in one go: Accessibility, Automation of System Events (keys and menus), Screen
+  Recording, and your Documents, Desktop and Downloads folders. You answer each macOS question once, and System
+  Settings opens at the first switch still off. The card shows each one with a green dot as you allow it, and checks
+  again every few seconds while you flip switches. Set up also turns off the new **Ask before each step** setting, so
+  ordinary clicks, keystrokes, menu choices and plans go ahead without waiting for you. A plan still shows its steps
+  in the chat. Anything that sends, buys, pays, deletes or publishes still asks, and so do risky keys and typing after
+  outside content. Team agents and your own per-tool settings are unaffected. Turn **Ask before each step** back on
+  any time.
 - **Argus works alongside you on your Mac.** If you're using another app, Argus opens apps behind it and reads, types
   and clicks through Accessibility there, without switching Spaces or taking your keyboard. A step that needs the app
   in front (key shortcuts, most menu commands) waits until you pause typing, brings it forward for a moment, then
@@ -72,6 +81,11 @@ include breaking changes.
   so Argus is already in the list (macOS only lists an app after it asked).
 - `desktop_open` can open a document in an app (`file`), e.g. a deck Argus made in Keynote, instead of typing a path
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
+
+### Changed
+- **Settings is simpler.** Desktop apps, Models and Learning are plain rows: the name and one line on the left, the
+  switch or menu on the right. Rarely used parts (which apps, what Argus sees) fold away. Dropdowns are drawn like the
+  other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
 - **Cursor moves, select-all and save brought the app to the front**, taking 3 to 10 s each while you worked in

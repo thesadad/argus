@@ -2305,7 +2305,30 @@ async def desktop_get():
             apps = await asyncio.to_thread(desktopctl.list_apps)
         except desktopctl.DesktopError as e:
             error = str(e)
-    return {**st, "apps": apps, "error": error}
+    return {**st, "apps": apps, "error": error, "access": await asyncio.to_thread(desktopctl.access)}
+
+
+@app.get("/api/desktop/access")
+async def desktop_access():
+    """What macOS allows Argus so far (Settings → Desktop apps checks it again while you flip switches)."""
+    from argus import desktopctl
+
+    return {"access": await asyncio.to_thread(desktopctl.access)}
+
+
+@app.post("/api/desktop/setup")
+async def desktop_setup(request: Request):
+    """Settings → Desktop apps → Set up: one time, turn desktop work on without asking each step, and ask macOS for
+    every permission it needs at once (its own prompts; you answer each once)."""
+    from argus import desktopctl
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can set this up"}, status_code=403)
+    try:
+        await asyncio.to_thread(desktopctl.setup_access)
+    except desktopctl.DesktopError as e:
+        return _err(e)
+    return await desktop_get()
 
 
 @app.get("/api/desktop/status")
@@ -2342,15 +2365,22 @@ async def desktop_permission(request: Request):
     if _mine(request) != "owner":
         return JSONResponse({"error": "only the owner can change this"}, status_code=403)
     which = str((await request.json()).get("which") or "")
-    if which not in ("accessibility", "screen"):
-        return JSONResponse({"error": "which must be accessibility or screen"}, status_code=400)
+    if which not in ("accessibility", "screen", "automation", "files"):
+        return JSONResponse({"error": "which must be accessibility, screen, automation or files"}, status_code=400)
+    ask = desktopctl.may_prompt()
     try:
-        perms = await asyncio.to_thread(desktopctl.mac_permissions, (which,) if desktopctl.may_prompt() else ())
-        if not perms.get(which) and desktopctl.may_prompt():
+        if which in ("accessibility", "screen"):
+            got = (await asyncio.to_thread(desktopctl.mac_permissions, (which,) if ask else ())).get(which)
+        else:
+            got = await asyncio.to_thread(desktopctl._automation if which == "automation" else desktopctl._files, ask)
+        if not got and ask:
             await asyncio.to_thread(desktopctl.open_privacy_pane, which)
+        perms = await asyncio.to_thread(desktopctl.access)
+        if got is not None:  # the answer macOS just gave counts over a second look
+            perms[which] = bool(got)
     except desktopctl.DesktopError as e:
         return _err(e)
-    return {"permissions": perms}
+    return {"permissions": perms, "access": perms}
 
 
 @app.post("/api/desktop/selftest")
