@@ -224,6 +224,13 @@ def test_a_model_that_cannot_be_reached_leaves_it_to_the_usual_way(desk, isolate
     assert events[-1] == {"type": "error", "text": limit}
 
 
+def test_a_locked_screen_is_said_at_once(desk, isolated, monkeypatch):
+    monkeypatch.setattr(desktopctl, "locked", lambda: True)
+    answer, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app add eggs", "key cmd+down")
+    assert "screen is locked" in answer and brain.got == []
+    assert ask(desk, isolated, monkeypatch, "what is a haiku?")[0] == "(the chat's own model)"  # only work in apps needs the screen
+
+
 def test_moving_the_mouse_stops_it(desk, isolated, monkeypatch):
     real = screenctl.Hold.step
 

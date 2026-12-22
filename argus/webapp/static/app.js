@@ -452,7 +452,10 @@ function approvalCard(ev) {
   try { const o = JSON.parse(ev.args); pretty = o.code || o.command || o.script || JSON.stringify(o, null, 2); } catch (_) {}
   if (ev.tool === "propose_plan") return planCard(ev);
   if (ev.tool === "use_claude_for_apps") pretty = "";
-  if (ev.tool === "desktop_do") try { const s = String(JSON.parse(ev.args).steps || ""); pretty = s.includes("\n") ? s : ""; } catch (_) {} // one step: the line above says it
+  let runs = ""; // the app that would run the code shown here
+  if (ev.tool === "desktop_do") try { // one step: the line above says it, unless it's text or code to look at first
+    const o = JSON.parse(ev.args), s = Array.isArray(o.steps) ? o.steps.map((x) => x.text || "").join("\n") : String(o.steps || "");
+    pretty = s.includes("\n") ? s : ""; if (/ code /.test(ev.reason)) runs = o.app; } catch (_) {}
   const card = h("div", { class: "approval", id: "ap-" + ev.id });
   let yes = "Allow once", no = "Deny"; // a choice for good says so
   if (ev.tool === "use_claude_for_apps") { yes = "Use Claude"; try { no = "Stay with " + (JSON.parse(ev.args).instead_of || "this model"); } catch (_) {} }
@@ -461,7 +464,7 @@ function approvalCard(ev) {
     const r = await api("/api/approve", { method: "POST", body: { id: ev.id, allow } });
     if (r.error) toast(r.error, true);
   };
-  card.append(h("div", { class: "approval-head" }, icon("alert"), h("span", { text: `Allow Argus to ${VERB[ev.tool] || "use " + ev.tool}?` })),
+  card.append(h("div", { class: "approval-head" }, icon("alert"), h("span", { text: runs ? `Allow Argus to run code in ${runs}?` : `Allow Argus to ${VERB[ev.tool] || "use " + ev.tool}?` })),
     h("p", { text: ev.reason.replace(/ \(policy: \w+\)/, "").replace(/^(\w+) is an? (\w+) tool$/, "This step needs your OK before it runs.") }), ...(pretty ? [h("pre", { text: pretty })] : []),
     h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), yes),
       h("button", { class: "btn", onclick: () => decide(false) }, no),

@@ -46,7 +46,6 @@ NOTES = {
                        "menu File > Export > Export As… saves a copy.",
     "figma": "It draws its own window: use see. v moves, r is a rectangle, t is text, f is a frame. key cmd+/ opens quick actions: "
              "type the command, key return.",
-    "blender": "It draws its own window: use see. key f3 searches for any command by name.",
     "calculator": "Type the sum with keys, then key return. The result is the text in the window: look to read it.",
     "maps": "key cmd+f puts the cursor in search: type the place, key return.",
     "freeform": "It draws its own board: use see.",

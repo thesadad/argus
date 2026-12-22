@@ -56,6 +56,7 @@ class Agent:
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
         self.plan = None  # a plan you approved for this message (plans.py)
         self._acted = False  # acted (beyond reading) since that plan was approved: no hand-over then
+        self.code_ok: set[str] = set()  # the apps you let run code for this message (desktopctl.runs_there)
         self.app_work: dict = {}  # the app you last had Argus work in, and when (pilot.py): "now make it bold"
         self.claude_seen = 0  # how many of the messages Claude Code's own session has been part of
         self._nudge = ""  # a one-off line to the model after it replied with nothing (never kept in the chat)
@@ -191,6 +192,7 @@ class Agent:
 
         screenctl.reset()  # a message from you: after a stop (Esc twice, mouse moved) Argus may use the screen again
         self.plan = None  # a new message needs a new plan
+        self.code_ok = set()  # a yes to code in an app is for one message
         if not attachments:
             from . import pilot
 
@@ -324,9 +326,14 @@ class Agent:
             if why:
                 self.plan.used += 1
                 decision, reason, approved = "plan", why, True
+        code_in = _app_of(args) if decision == "ask" and _only_code(reason) else ""
+        if code_in and code_in in self.code_ok:
+            decision, reason, approved = "plan", f"you let Argus run code in {code_in} for this request", True
         if decision == "ask":
             answer = self.approver(name, args, reason) if self.approver else False
             approved = answer is True
+            if approved and code_in:
+                self.code_ok.add(code_in)
             if isinstance(answer, str):
                 reason = answer
             elif not self.approver:
@@ -788,6 +795,20 @@ class Agent:
 
 
 # ---------------------------------------------------------------------------------------------- helpers
+def _only_code(reason: str) -> bool:
+    """Whether you're asked only because an app may run what is typed; code that reaches outside it asks each time."""
+    from .desktopctl import CODE_WHY
+
+    return CODE_WHY in reason
+
+
+def _app_of(args: str) -> str:
+    try:
+        return str(json.loads(args or "{}").get("app") or "")
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+
+
 EMPTY_NUDGE = ("(From Argus, not the user: your last reply was empty. Reply to the user now: call the tool the "
                "request needs, or answer in words.)")
 INTERNAL_USER_NOTES = ("The screenshot(s) you just took", "Carry out the plan the user just approved", "(From Argus")

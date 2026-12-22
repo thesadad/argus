@@ -98,3 +98,4 @@ body.bar.t .bar-card { box-shadow: 0 18px 50px rgba(0,0,0,.5), 0 0 0 1px rgba(25
 .bar-btn.mic.wait { opacity: .6; cursor: progress; }
 .bar-btn.live.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .bar-ask .plan-steps { margin: 6px 0 6px 18px; padding: 0; font-size: 13px; line-height: 1.45; }
+.bar-code { max-height: 150px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 8px; background: rgba(127, 127, 127, .14); font: 11px/1.45 ui-monospace, Menlo, monospace; white-space: pre; }

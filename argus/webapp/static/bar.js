@@ -82,7 +82,7 @@
       const ol = el("ol", "plan-steps"); (o.steps || []).forEach((s) => ol.appendChild(el("li", "", String(s))));
       box.append(el("b", "", o.goal ? `Plan: ${o.goal}` : "Argus has a plan"), ol,
         el("div", "why", `Apps: ${(o.apps || []).join(", ")} · Sends, buys or deletes: ${o.will_send || "nothing"}. Approve once; sending, buying and deleting still ask.`));
-    } else box.append(el("b", "", ev.tool === "use_claude_for_apps" ? "Use Claude for app work?" : `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""));
+    } else box.append(el("b", "", ev.tool === "use_claude_for_apps" ? "Use Claude for app work?" : `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""), ...codeOf(ev));
     const acts = el("div", "acts"), yes = el("button", "bar-btn primary", ev.tool === "propose_plan" ? "Approve plan" : "Allow"), no = el("button", "bar-btn", ev.tool === "propose_plan" ? "Not this plan" : "Don't allow");
     const answer = async (allow) => {
       acts.replaceChildren(el("span", "bar-hint", allow ? "Allowed." : "Not allowed."));
@@ -94,6 +94,11 @@
     box.dataset.id = ev.id;
     out.appendChild(box);
     yes.focus();
+  }
+
+  // Code or a longer text that would go into an app: shown before you allow it.
+  function codeOf(ev) {
+    try { const s = JSON.parse(ev.args).steps; const t = Array.isArray(s) ? s.map((x) => x.text || "").join("\n") : ""; return t.includes("\n") ? [el("pre", "bar-code", t.slice(0, 4000))] : []; } catch (e) { return []; }
   }
 
   // "TextEdit: type milk", so you can follow what happens step by step.

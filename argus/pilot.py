@@ -35,7 +35,7 @@ from .desktopctl import DesktopError
 
 MAX_TURNS = 24        # windows shown to the model for one request
 MAX_COMMANDS = 120    # commands run for one request
-MAX_SECONDS = 420
+MAX_SECONDS = 900
 MAX_FAILS = 4         # steps in a row that didn't work: then it says so instead of trying on
 WINDOW_CHARS = 9000   # of a window's text for the model
 TEXT_CHARS = 3000     # of the text in a document
@@ -53,12 +53,15 @@ SYSTEM = """You work in apps on the user's {computer} for them, quickly and prec
 Commands
 app NAME - open or switch to an app; the lines after it are for that app
 open ~/folder/file - open a document in this app
-menu File > Export To > PDF… - choose a menu item, named exactly as the app names it
+menu File > Export To > PDF… - choose an item from the app's menus as you are shown them. A menu drawn inside the window isn't one of these: click it like a button
 key {save} - press a shortcut or a key: return, tab, escape, space, delete, up, down, left, right, pageup, pagedown. {moves}
 type TEXT - type where the cursor is; \\n starts a new line
 type [0.2] TEXT - type into that control
+type <<<
+several lines of text or code, exactly as they should be
+>>> - for anything long, or where spaces at the start of a line matter
 click [0.3.1] - press that control
-click "Save" - press the control with this label, also one that is about to appear, like a button in a dialog you just opened
+click "Save" - press the control with this label, also one that is about to appear, like a button in a dialog you just opened. Works for any words you see in the picture too
 click 412 230 (or double, right) - at that spot in the picture
 drag 100 200 400 200 - from one spot to another
 scroll 400 300 5 - at that spot; + is down, - is up
@@ -73,6 +76,10 @@ pass - this isn't work in an app (a general question, research, writing a file, 
 How to work
 - Write every step you are sure of in one reply, then "done". Use "look" instead when you have to see what happened first: a dialog, a search result, a page, a value you were asked for.
 - Shortcuts and menus are quicker and surer than clicking. An [id] or a "label" is surer than a spot in the picture. [ids] change when the window changes: after a step that opens or closes something, use labels or look.
+- Some apps draw their own window. Then you get a picture, and the words in it with their positions. Keys often go to the part of the window the pointer is over, so click there first.
+- Many apps can be scripted from the inside: a script or macro editor, a console, a command line, formulas. For work that would take dozens of clicks (building a scene or a drawing, changing many cells, layers or files) that is how an expert does it: open the app's own editor, type the script as a block, run it with the app's shortcut or button, then look at the result and at any error. The user is asked once before code runs. Keep to the app itself: no files, programs or network from a script.
+- If the user wants to watch, first arrange the window so the result is large and easy to see while you work, then go in stages of 10 to 50 lines that each show something new, with "see" after each and a short "say" now and then.
+- Something made for the eye (a drawing, a scene, a character, a page) deserves care. Decide first what makes it appealing: a clear idea with personality, proportions, colors that go together, light, a pose or composition with life. A handful of basic shapes is a sketch, not a result: join and round the forms, and add the details that make it believable. Judge each picture like a strict art director: what is missing, floating, sunk in, stiff, out of proportion or dull? Put that right, at least twice, and end with the best view of it on screen.
 - If a step didn't work you get the reason and the window. Try another way. After two tries, say what didn't work with "done".
 - "done" says only what happened or what you saw, in the user's language. Never claim more.
 - Before anything is sent, bought, deleted or published, the user is asked automatically: write that step on its own line. If they say no, don't look for another way: finish with "done".
@@ -113,16 +120,16 @@ class ClaudeBrain:
     keeps no record of them."""
     sees = True
 
-    def __init__(self, model: str, system: str, cwd: str | Path):
+    def __init__(self, model: str, system: str, cwd: str | Path, effort: str = "low"):
         exe = shutil.which("claude")
         if not exe:
             raise BrainError("Claude Code isn't installed")
         sub = model.partition("/")[2]
         cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages", "--system-prompt", system, "--tools", "", "--strict-mcp-config",
-               "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence", "--effort=low",
+               "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence", f"--effort={effort}",
                *([f"--model={sub}"] if sub else [])]
-        self.model, self.at, self.turns, self._late = model, time.time(), 0, False
+        self.model, self.effort, self.at, self.turns, self._late = model, effort, time.time(), 0, False
         self._events: queue.Queue = queue.Queue()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      cwd=cwd, env={**os.environ, **QUIET_CLAUDE})
@@ -321,7 +328,14 @@ def prewarm(cfg: dict) -> bool:
         return False
 
 
-def _brain(agent, model: str, chat: str):
+# Making something for the eye, in whatever app: worth more thought than pressing a few buttons.
+_CRAFT = re.compile(r"\b(?:3-?d|sculpt\w*|illustrat\w+|animat\w+|logo|poster|character|landscape)\b|"
+                    r"\b(?:make|create|design|draw|paint|build|model|compose|render|sketch)\b.{0,60}\b(?:scene|model|drawing|painting|picture|icon|banner|"
+                    r"flyer|house|room|car|animal|figure|face|portrait|pattern|cover|page|layout|mock-?up|wireframe|song|beat|track|game|art\w*)\b", re.I | re.S)
+CRAFT_EFFORT = "medium"
+
+
+def _brain(agent, model: str, chat: str, effort: str = "low"):
     """The process that already knows this chat, one that's ready, or a new one."""
     if not model.startswith("claude-code"):
         return ApiBrain(agent, model, system_prompt())
@@ -329,10 +343,10 @@ def _brain(agent, model: str, chat: str):
         for k in dict.fromkeys((chat, "")):
             b = _WARM.pop(k, None)
             if b is not None:
-                if b.alive() and b.model == model and b.turns < 30:
+                if b.alive() and b.model == model and b.effort == effort and b.turns < 30:
                     return b
                 b.close()
-    return ClaudeBrain(model, system_prompt(), Path(agent.cfg["data_dir"]) / "workspace")
+    return ClaudeBrain(model, system_prompt(), Path(agent.cfg["data_dir"]) / "workspace", effort)
 
 
 # --------------------------------------------------------------------------- which model works in your apps
@@ -422,6 +436,26 @@ def window_text(t: dict, values: dict[str, str] | None = None) -> str:
     return "\n".join(lines) or "(nothing in this window can be read as text)"
 
 
+def _says_little(items: list[dict]) -> bool:
+    """A window that draws its own buttons, or has next to none: what can be read from it isn't enough to work with."""
+    return sum(1 for i in items if (i.get("name") or i.get("description") or i.get("value"))
+               and i.get("role") not in ("AXGroup", "AXWindow")) < 6
+
+
+def _words_in(shot) -> str:
+    """The words in a picture with the middle of each, for a window that can only be seen."""
+    said, size = [], 0
+    for t in shot.labels():
+        if len(re.findall(r"\w", t.text)) < 2 and not t.text.isdigit():
+            continue  # an icon that was taken for a letter
+        x, y = t.middle
+        said.append(f"{t.text[:60]} ({x:.0f} {y:.0f})")
+        size += len(said[-1]) + 3
+        if size > 5000:
+            break
+    return "Words in the picture, each with its middle: " + " · ".join(said) if said else ""
+
+
 def _look(app: str, brain, picture: bool) -> tuple[str, Path | None]:
     """The app's window for the model: text, plus a picture when asked for or when the text says too little."""
     shot = None
@@ -436,22 +470,22 @@ def _look(app: str, brain, picture: bool) -> tuple[str, Path | None]:
                 if full:
                     values[str(i["id"])] = full
         text = f"{app}, window \"{t['title']}\":\n" + window_text(t, values)
-        few = sum(1 for i in t["items"] if (i.get("name") or i.get("description") or i.get("value"))
-                  and i.get("role") not in ("AXGroup", "AXWindow")) < 6
+        few = _says_little(t["items"])
     except DesktopError as e:
         text, few = f"{app}: {e}", False
-    if (picture or few) and brain.sees:
-        if screenctl.settings()["screen"]:
+    if picture or few:
+        if not screenctl.settings()["screen"]:
+            text += "\n\n(No picture: the user has \"See the screen\" switched off in Settings → Desktop apps.)"
+        else:
             try:
                 shot = screenctl.capture(app)
-                text += f"\n\nThe picture is {shot.iw}×{shot.ih} pixels; give positions in these pixels."
+                text += (f"\n\nThe picture is {shot.iw}×{shot.ih} pixels; give positions in these pixels." if brain.sees else
+                         "\n\n(You can't be shown pictures with this model: use what can be read.)")
+                if few and _words_in(shot):
+                    text += "\n" + _words_in(shot)
             except DesktopError as e:
                 text += f"\n\n(No picture: {e})"
-        else:
-            text += "\n\n(No picture: the user has \"See the screen\" switched off in Settings → Desktop apps.)"
-    elif picture or few:
-        text += "\n\n(You can't be shown pictures with this model: use what can be read.)"
-    return security.wrap_untrusted(security.redact(text), f"the {app} window"), Path(shot.path) if shot else None
+    return security.wrap_untrusted(security.redact(text), f"the {app} window"), Path(shot.path) if shot and brain.sees else None
 
 
 def menu_text(app: str) -> str:
@@ -511,10 +545,12 @@ def _norm(s: str) -> str:
 
 
 def find_label(app: str, label: str, wait: float = 2.0) -> str:
-    """The [id] of the control with this label, waiting a moment for one that is about to appear."""
+    """What to click for this label: the [id] of a control, or its place in the picture ("412 230") in a window that draws
+    its own buttons. Waits a moment for one that is about to appear."""
     want, end = _norm(label), time.time() + wait
     while True:
-        items = [i for i in desktopctl.read(app)["items"] if i.get("role") in _PRESSABLE]
+        everything = desktopctl.read(app)["items"]
+        items = [i for i in everything if i.get("role") in _PRESSABLE]
         named = [(i, [_norm(i.get(k)) for k in ("name", "description")] + [_norm(i.get("value")) if i.get("role") in
                                                                           ("AXStaticText", "AXCell", "AXRow") else ""]) for i in items]
         for test in (lambda n: n == want, lambda n: n.startswith(want), lambda n: bool(want) and want in n):
@@ -525,7 +561,15 @@ def find_label(app: str, label: str, wait: float = 2.0) -> str:
                 if len(first) > 1 and len({_norm(i.get("name") or i.get("description")) for i in first}) > 1:
                     raise DesktopError(f"\"{label}\" fits several controls: "
                                        + ", ".join(f"[{i['id']}] \"{(i.get('name') or i.get('description'))[:40]}\"" for i in first[:6]))
-                return str(hit[0]["id"])
+                return f"[{hit[0]['id']}]"
+        if _says_little(everything) and screenctl.settings()["screen"]:
+            seen = screenctl.find_text(app, label)
+            if len(seen) > 1:
+                raise DesktopError(f"\"{label}\" is there {len(seen)} times, at " + ", ".join(f"{x:.0f} {y:.0f}" for _, x, y in seen[:8])
+                                   + ": click the one you mean by its position")
+            if seen:
+                return f"{seen[0][1]:.0f} {seen[0][2]:.0f}"
+            time.sleep(0.2)
         if time.time() >= end:
             raise DesktopError(f"there's no \"{label}\" in {app}'s window")
         time.sleep(0.12)
@@ -624,12 +668,16 @@ class Run:
             return f"opened {name}"
         if not self.app:
             raise DesktopError("no app yet: start with \"app NAME\"")
+        if isinstance(rest, Block):
+            step = {"do": "type", "text": str(rest), "exact": True, **({"element": rest.into} if rest.into else {})}
+            self._allowed("desktop_do", {"app": self.app, "steps": [step]})
+            return self.hold.step(self.app, screenctl.parse([step])[0])
         if op in ("key", "press") and sys.platform == "darwin":
             rest = _MAC_KEYS.get(desktopctl._combo(rest), rest)
         line = f"{'key' if op == 'press' else op} {rest}"
         named = re.match(r"^[\"“'](.+?)[\"”']\s*$", rest) if op in ("click", "double", "right") else None
         if named:
-            line = f"{op} [{find_label(self.app, named.group(1))}]"
+            line = f"{op} {find_label(self.app, named.group(1))}"
         s = screenctl.parse([line])[0]
         if s["op"] == "type" and s["text"].startswith("\n") and "element" not in s and desktopctl.at_line_start(self.app):
             line = line.replace("\\n", "", 1)  # "on a new line", and the cursor is on one already
@@ -654,10 +702,16 @@ class Run:
             answer = _lines(self.brain.say(message, shot))
             for raw in answer:
                 text += raw + "\n"
-                m = LINE.match(raw)
-                if not m:
-                    continue
-                op, rest = m.group(1).lower(), m.group(2).strip()
+                if isinstance(raw, Block):
+                    if not raw.closed:
+                        failed = "Your text block never ended with \">>>\", so none of it was typed. Send it again in smaller parts."
+                        break
+                    op, rest = "type", raw
+                else:
+                    m = LINE.match(raw)
+                    if not m:
+                        continue
+                    op, rest = m.group(1).lower(), m.group(2).strip()
                 if op in ("look", "see", "done", "ask", "pass"):
                     ended, self.answer = op, rest
                     break
@@ -667,7 +721,8 @@ class Run:
                 if self.commands >= MAX_COMMANDS:
                     return self._end("limit", f"I stopped after {MAX_COMMANDS} steps.")
                 self.commands += 1
-                args = json.dumps({"app": rest if op == "app" else self.app, "steps": f"{op} {rest}"}, ensure_ascii=False)
+                shown = _short_step(op, rest)
+                args = json.dumps({"app": rest if op == "app" else self.app, "steps": shown}, ensure_ascii=False)
                 yield {"type": "tool_call", "name": "desktop_do", "args": args}
                 try:
                     said = self._do(op, rest)
@@ -679,16 +734,16 @@ class Run:
                     return self._end("declined", f"OK, I left {self.app or 'it'} as it is.")
                 except _No as e:
                     yield {"type": "blocked", "name": "desktop_do", "reason": str(e)}
-                    failed = f"Not allowed: \"{op} {rest}\" ({e})."
+                    failed = f"Not allowed: \"{shown}\" ({e})."
                     break
                 except (DesktopError, OSError, subprocess.SubprocessError) as e:
                     yield {"type": "tool_result", "name": "desktop_do", "result": f"Didn't work: {e}"}
-                    failed = f"This step didn't work: \"{op} {rest}\". {str(e)[:400]}"
+                    failed = f"This step didn't work: \"{shown}\". {str(e)[:400]}"
                     self.fails += 1
                     break
                 self.fails = 0
                 did.append(said)
-                self.did.append(f"{op} {rest}")
+                self.did.append("type …" if isinstance(rest, Block) else f"{op} {rest}")
                 yield {"type": "tool_result", "name": "desktop_do", "result": f"Done in {self.app}: {said}."}
             answer.close()
             if ended == "pass" and not self.did:
@@ -716,6 +771,15 @@ class Run:
         self.hold.release()
 
 
+def _short_step(op: str, rest: str) -> str:
+    """A step for the list in the chat: of a long text only how it begins."""
+    if not isinstance(rest, Block):
+        return f"{op} {rest}"
+    first = next((x.strip() for x in rest.split("\n") if x.strip()), "")
+    n = rest.count("\n") + 1
+    return f"{op} {first[:80]}" + (f" … ({n} lines)" if n > 1 else "")
+
+
 class _No(Exception):
     """You (or one of Argus' rules) said no to this step."""
 
@@ -724,17 +788,48 @@ class _Declined(_No):
     """You said no to the whole request."""
 
 
+class Block(str):
+    """Text between "type <<<" and ">>>", exactly as written."""
+    into = ""       # the [id] of the control it goes into, or wherever the cursor is
+    closed = True   # False: the answer ended before ">>>", so this isn't all of it
+
+
+_OPENS = re.compile(r"^\s*type\s*(\[[\d.]+\])?\s*<<<\s*$", re.I)
+
+
+def _block(lines: list[str], into: str, closed: bool = True) -> Block:
+    while lines and lines[0].strip().startswith("```"):
+        lines = lines[1:]
+    while lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    b = Block("\n".join(lines))
+    b.into, b.closed = into, closed
+    return b
+
+
 def _lines(pieces: Iterator[str]) -> Iterator[str]:
-    """Whole lines from an answer that comes in pieces, each as soon as it's complete."""
-    buf = ""
+    """Whole lines from an answer that comes in pieces, each as soon as it's complete; a block of text as one."""
+    buf, block, into = "", None, ""
     try:
         for p in pieces:
             buf += p
             while "\n" in buf:
                 line, buf = buf.split("\n", 1)
-                if line.strip():
+                if block is not None:
+                    if line.strip() == ">>>":
+                        yield _block(block, into)
+                        block = None
+                    else:
+                        block.append(line.rstrip("\r"))
+                    continue
+                m = _OPENS.match(line)
+                if m:
+                    block, into = [], (m.group(1) or "").strip("[]")
+                elif line.strip():
                     yield line.strip().strip("`")
-        if buf.strip():
+        if block is not None:
+            yield _block(block, into, closed=buf.strip() == ">>>")
+        elif buf.strip():
             yield buf.strip().strip("`")
     finally:
         close = getattr(pieces, "close", None)
@@ -795,6 +890,9 @@ def turn(agent, text: str) -> Iterator[dict]:
     if not allowed(agent):
         return False
     app = target(agent, text)
+    if app is not None and desktopctl.locked():
+        yield {"type": "text", "text": "Your screen is locked, so I can't work in apps right now. Unlock it and ask again."}
+        return True
     # From the bar, or right after work in this app, "undo that" can only mean here. "open Safari" is plain in any chat.
     here = bool(agent.cfg.get("bar")) or bool(app and app == agent.app_work.get("app"))
     quick = instant(text, app or "", here)
@@ -807,7 +905,7 @@ def turn(agent, text: str) -> Iterator[dict]:
     _offer_claude(agent)
     model, chat = app_model(agent.cfg), str(agent.cfg.get("chat_id") or "")
     try:
-        brain = _brain(agent, model, chat)
+        brain = _brain(agent, model, chat, *([CRAFT_EFFORT] if _CRAFT.search(text) else []))
     except (BrainError, OSError):
         return False
     run, tainted, keep = Run(agent, brain, app, text), agent.tainted, False

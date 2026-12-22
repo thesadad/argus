@@ -642,7 +642,8 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   ordinary steps run without asking. Anything that sends, buys, pays, deletes or publishes still asks. Terminals,
   system settings, password managers and Argus itself are always blocked.
 - **Quick.** Argus sends the window along with your request and runs each step as the model writes it, so a small job
-  takes seconds. It reads the app's own menus and shortcuts, so it can work in apps nobody taught it. "Scroll down",
+  takes seconds. It reads the app's own menus and shortcuts, so it can work in apps nobody taught it, and in apps that
+  draw their own window (3D, photo, video, games) it reads the words in a picture of it, on your computer. "Scroll down",
   "next tab" or "open Safari" need no model at all. This works best with Claude; pick the model in Settings → Desktop
   apps. Small local models such as qwen3:4b are too slow for it.
 - **Screen and pointer.** For apps that draw their own interface (photo, video and sound editors, design tools,

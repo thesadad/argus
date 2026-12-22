@@ -70,6 +70,12 @@ BROWSERS = ("safari", "google chrome", "chrome", "chromium", "arc", "firefox", "
 CODE_APPS = ("visual studio code", "code", "vscodium", "cursor", "windsurf", "zed", "xcode", "intellij idea", "pycharm",
              "webstorm", "goland", "clion", "rider", "phpstorm", "rubymine", "android studio", "nova", "fleet", "rstudio",
              "matlab", "jupyterlab", "spyder", "raycast", "alfred", "shortcuts", "automator")
+# Where code is only text. In every other app it may run: a console, a script or macro editor, a developer tool.
+TEXT_APPS = ("textedit", "notes", "pages", "microsoft word", "keynote", "microsoft powerpoint", "obsidian", "notion", "bear", "stickies",
+             "evernote", "microsoft onenote", "craft", "reminders", "calendar", "things", "todoist", "preview", "freeform", "ulysses",
+             "scrivener", "logseq", "linear", "trello", "miro", "canva", "notepad", "wordpad")
+CODE_WHY = "it can run as code there, with your permissions; your yes covers this request"
+SENDS_WHY = "a line break sends the message"
 SEND_COMBOS = {"cmd+return", "cmd+enter", "ctrl+return", "ctrl+enter"}
 MAIL_SEND_COMBOS = SEND_COMBOS | {"cmd+shift+d", "alt+s"}
 _SEARCHY = re.compile(r"\b(search|find|filter|look up|address|url)\b", re.I)
@@ -176,6 +182,11 @@ _EVERYDAY = {"keynote", "pages", "numbers", "notes", "preview", "photos", "freef
 _YOURS = {"safari", "arc", "edge", "brave", "mail", "outlook", "spark", "messages", "calendar", "reminders", "contacts", "music",
           "podcasts", "tv", "books", "maps", "calculator", "dictionary", "stickies", "voice memos", "weather", "stocks", "clock",
           "zoom", "teams", "things", "bear", "linear", "craft", "line", "canva", "slack", "discord", "trello"}
+# App names that are everyday words as well: they count only with their capital letter ("in News") or before "app".
+_WORDS = {"news", "home", "tips", "phone", "journal", "image capture", "siri", "chess", "mirror", "photo booth", "font book", "dashboard",
+          "launchpad", "time machine", "games", "magnifier", "digital color meter", "screenshot", "console", "steam", "signal", "things", "line",
+          "drafts", "flow", "focus", "sessions", "arcade", "wallet", "health", "fitness", "files", "find my", "shortcuts", "automator",
+          "grapher", "front", "spark", "unity", "zoom", "loom", "notion", "sketch", "bear", "craft", "linear", "cursor", "windows app"}
 _INSTALLED: dict = {"at": 0.0, "names": []}
 
 
@@ -196,8 +207,8 @@ def installed_apps() -> list[str]:
 
 
 def named_apps(text: str) -> list[str]:
-    """The apps a message asks Argus to work in: "make a single page ppt in keynote" -> ["Keynote"]. Only apps it knows
-    how to work in (WORK_APPS, installed here on a Mac) and apps on your allow-list count; never blocked ones."""
+    """The apps a message asks Argus to work in: "make a single page ppt in keynote" -> ["Keynote"]. Any app that's installed
+    counts, common ones (WORK_APPS) also when they're named in passing; never blocked ones."""
     low = " ".join(str(text or "").lower().split())
     if not low:
         return []
@@ -207,6 +218,8 @@ def named_apps(text: str) -> list[str]:
              or any(k.startswith(_key(a)) for k in have)]  # "Adobe Photoshop 2026"
     names += [have.get(k, k) for k in have for a in WORK_APPS if k.startswith(_key(a)) and k != _key(a)]
     names += [str(a) for a in st.get("allowed") or []]
+    names += [n for n in have.values() if n not in names]  # and any other app that's installed, named plainly
+    known = {_key(a) for a in WORK_APPS} | {_key(str(a)) for a in st.get("allowed") or []}
     found = []
     for name in dict.fromkeys(names):
         k = _key(name)
@@ -215,6 +228,12 @@ def named_apps(text: str) -> list[str]:
         base = next((_key(a) for a in WORK_APPS if k.startswith(_key(a))), k)
         for alias in dict.fromkeys((k, base, *_APP_ALIASES.get(base, ()))):
             a = re.escape(alias)
+            if base not in known:  # "in Krita", "open Sound Lab", "the News app", but not "in the news" or "from home"
+                said = re.escape(name) if name.lower() in _WORDS or len(name) < 4 else f"(?i:{re.escape(name)})"
+                if re.search(rf"\b(?i:in|into|inside|using|via|open|opens|opening|launch|start|with|switch to)\s+(?:(?i:the|my)\s+)?{said}(?![\w'’])|"
+                             rf"(?<!\w)(?i:{re.escape(name)})\s+(?i:app|application|window)\b", " ".join(str(text).split())):
+                    found.append(name)
+                break
             if alias in _YOURS or base in _YOURS:
                 pat = (rf"\b(?:in|into|inside|using|via|open|opens|opening|launch|start|from|switch to)\s+{a}\b(?!['’])|"
                        rf"\b{a}\s+(?:app|application|window)\b")
@@ -259,6 +278,12 @@ def pulse(app: str) -> list | None:
         return backend().call("pulse", app=app).get("pulse")
     except Exception:  # noqa: BLE001
         return None
+
+
+def locked() -> bool:
+    """Whether the screen is locked: then no app shows a window, and nothing can be clicked or typed."""
+    ax = _macax() if sys.platform == "darwin" else None
+    return bool(ax and ax.screen_locked())
 
 
 def window_count(app: str) -> int | None:
@@ -335,11 +360,36 @@ def key_risk(app: str, keys: str) -> str:
     return ""
 
 
+_CODE = re.compile(
+    r"^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\b|(?:async\s+)?def\s+\w+\s*\(|class\s+\w+.*[:{]\s*$|(?:for|while|if|with|elif|else|try)\b.*:\s*$|"
+    r"function\b.*[({]|(?:var|let|const|local|dim)\s+\w+\s*(?:=|as\b)|(?:public\s+|private\s+)?sub\s+\w+\s*\(|#!|#include\b|"
+    r"tell\s+app|set\s+\w+\s+to\s|sudo\s|(?:pip3?|npm|brew)\s+install)"
+    r"|^\s*[A-Za-z_][\w.\[\]\"']*\s*[-+*/]?=(?!=)\s*\S+.*[()\[\]{}]"  # x = something(...)
+    r"|[A-Za-z_]\w*(?:\.\w+)+\s*\(|^\s*[A-Za-z_]\w*\([^)]*\)\s*;?\s*$|\);\s*$|^\s*(?:rm|mv|cp|curl|wget|chmod|ssh|git|kill)\s+\S", re.M | re.I)
+_REACHES = re.compile(
+    r"\b(?:subprocess|os\.\w+|import\s+os|shutil|socket|urllib\w*|requests|httpx?|ftplib|smtplib|ssh|curl|wget|ctypes|importlib|"
+    r"(?:eval|exec|compile|open|system|popen|spawn|fetch|unlink|rmtree|write_text|write_bytes)\s*\(|pathlib|glob\.|filepath|save_as\w*|"
+    r"do\s+shell|shell\s*\(|createobject|filesystemobject|xmlhttp\w*|sudo|powershell|cmd\.exe|osascript|environ|getenv|keychain|"
+    r"rm\s+-|mv\s|chmod|git\s+push)|__\w+__", re.I)
+
+
+def runs_there(app: str, text: str) -> str:
+    """Why typing this needs your OK because it's code and this app may run it: "" for ordinary text, and in apps where code
+    is only text. Code that reaches outside the app (files, programs, the network) is named, and asked about each time."""
+    t = text.strip()
+    if is_one_of(app, TEXT_APPS + CHAT_APPS + MAIL_APPS) or (t.startswith("=") and "\n" not in t) or not _CODE.search(text):
+        return ""
+    far = list(dict.fromkeys(" ".join(m.split()).rstrip(" (") for m in _REACHES.findall(text)))
+    return f"this code reaches outside {app}: {', '.join(far[:4])}" if far else CODE_WHY
+
+
 def typing_risk(app: str, text: str, tainted: bool) -> str:
     """Why typing this needs your OK: a line break sends the message, or, after reading outside content, the text goes
     into a web page. Typing in other apps stays on this computer until something is sent, and sending asks."""
     if "\n" in text and is_one_of(app, CHAT_APPS):
-        return "a line break sends the message"
+        return SENDS_WHY
+    if runs_there(app, text):
+        return runs_there(app, text)
     if tainted and is_one_of(app, CODE_APPS):
         return "it can run as a command there, after reading outside content"
     if tainted and is_one_of(app, BROWSERS) and keyboard(app).get("web") is not False:
@@ -414,7 +464,11 @@ _KEY_ALIASES = {"⌘": "cmd", "cmnd": "cmd", "meta": "cmd", "opt": "alt", "⌥":
                 "ret": "return", "spacebar": "space", "escape": "esc", "fwddelete": "forwarddelete"}
 
 
+_PAD = {".": "period", "+": "plus", "-": "minus", "/": "slash", "*": "star"}
+
+
 def _combo(keys: str) -> str:
+    keys = re.sub(r"(?i)\b(?:numpad|keypad|num|kp)[ _-]?([0-9.+*/-])(?=$|[+\s])", lambda m: "numpad" + _PAD.get(m.group(1), m.group(1)), keys.strip())
     parts = [_KEY_ALIASES.get(p.strip().lower(), p.strip().lower()) for p in re.split(r"[+\s]+", keys) if p.strip()]
     mods = sorted(p for p in parts if p in MODS or p in ("win", "super"))
     rest = [p for p in parts if p not in mods]

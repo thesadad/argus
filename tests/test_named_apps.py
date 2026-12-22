@@ -172,3 +172,14 @@ def test_a_second_empty_reply_is_reported(isolated, monkeypatch):
     monkeypatch.setattr(litellm, "stream_chunk_builder", lambda chunks, messages=None: final["full"])
     events = list(Agent({**isolated, "model": "ollama_chat/qwen3:4b"}, approver=None).chat("hello"))
     assert script == [] and any(e["type"] == "error" and "empty answer" in e["text"] for e in events)
+
+
+@pytest.mark.parametrize("text, apps", [
+    ("draw a tree in krita", ["Krita"]), ("open Sound Lab and make it louder", ["Sound Lab"]), ("use the Krita app", ["Krita"]),
+    ("what's in the news today", []), ("open the News app", ["News"]), ("what does it say in News", ["News"]), ("I work from home", []),
+    ("Krita is nice", []), ("reply with Sound Laboratory", []),
+])
+def test_any_app_you_have_can_be_named(monkeypatch, text, apps):
+    """Nobody listed these: they're simply installed."""
+    monkeypatch.setattr(desktopctl, "installed_apps", lambda: ["Krita", "Sound Lab", "News", "Home", "TextEdit"])
+    assert desktopctl.named_apps(text) == apps

@@ -35,10 +35,10 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import desktopctl, security, skills
+from . import desktopctl, eyes, security, skills
 from .desktopctl import DesktopError  # desktopctl imports this module at its very end
 from .skills import skill
 
@@ -46,13 +46,14 @@ MAX_SIDE = 1280          # the long side of a screenshot the model sees (sharper
 MAX_PATCHES = 1568       # Claude counts 28×28-pixel squares and shrinks a bigger picture, which shifts every position in it
 MAX_STEPS = 25
 LINE_BREAK = "a line break that sends"  # what you approve when typed text would send a message by itself
+CODE = "code"  # … and when what is typed can run in the app
 KEEP_SHOTS = 6
 SPEEDS = {"instant": 0.0, "fast": 0.12, "watch": 0.45}  # seconds a pointer move takes
 TAKEOVER_PX = 6          # the mouse moved this far from where Argus left it: you took over
 
 _SHOTS: dict[str, "Shot"] = {}       # app key -> the last picture the model saw of it
 _APPROVED: dict[str, set[str]] = {}  # hash of a desktop_do/desktop_click_at call -> labels you approved for it
-STATE = {"stop": "", "last": None, "active": 0.0, "esc": None}
+STATE = {"stop": "", "last": None, "active": 0.0, "esc": None, "acted": 0.0, "trail": [], "trail_at": 0.0}
 _LOCK = threading.Lock()
 
 
@@ -100,6 +101,15 @@ class Shot:
     ih: int
     path: str = ""
     at: float = 0.0
+    img: object = field(default=None, repr=False)  # as taken, until its text has been read
+    read: list | None = field(default=None, repr=False)
+
+    def labels(self) -> list:
+        """The words in the picture with their places (eyes.py), read on this computer when they're first needed."""
+        if self.read is None:
+            self.read = eyes.read(self.img, (self.iw, self.ih)) if self.img is not None else []
+            self.img = None
+        return self.read
 
     def to_screen(self, px: float, py: float) -> tuple[float, float]:
         if not (0 <= px <= self.iw and 0 <= py <= self.ih):
@@ -134,8 +144,8 @@ def _fit(w: int, h: int) -> tuple[int, int]:
         scale *= 0.99
 
 
-def capture(app: str) -> Shot:
-    """A picture of the app's front window (the whole screen if it has none), scaled for the model."""
+def _take(app: str) -> Shot:
+    """The app's front window (the whole screen if it has none) as it is now, not saved anywhere."""
     _need_screen(app)
     plat = platform()
     if plat.front_is(app) is False:  # a picture of the screen shows what's on top: the app has to be
@@ -144,7 +154,13 @@ def capture(app: str) -> Shot:
     box = plat.window_bounds(app) or (0.0, 0.0, *plat.screen_size())
     x, y, w, h = box
     img = plat.grab(x, y, w, h)
-    iw, ih = _fit(img.width, img.height)
+    return Shot(app, x, y, w, h, *_fit(img.width, img.height), at=time.time(), img=img)
+
+
+def capture(app: str) -> Shot:
+    """A picture of the app's window for the model, scaled for it. Positions the model gives are in this picture."""
+    shot = _take(app)
+    img, iw, ih = shot.img, shot.iw, shot.ih
     if (iw, ih) != (img.width, img.height):
         from PIL import Image
 
@@ -153,9 +169,36 @@ def capture(app: str) -> Shot:
     path = folder / f"screen-{desktopctl._key(app).replace(' ', '-')[:30]}-{int(time.time() * 1000)}.jpg"
     img.convert("RGB").save(path, "JPEG", quality=72)
     _prune(folder)
-    shot = Shot(app, x, y, w, h, iw, ih, str(path), time.time())
+    shot.path = str(path)
     _SHOTS[desktopctl._key(app)] = shot
     return shot
+
+
+_GLANCES: dict[str, Shot] = {}
+
+
+def glance(app: str) -> Shot:
+    """The window as it is right now, only to read what it says: nobody is shown this picture and it isn't kept. The last
+    one is used again as long as nothing was done since."""
+    k = desktopctl._key(app)
+    last = max((s for s in (_SHOTS.get(k), _GLANCES.get(k)) if s), key=lambda s: s.at, default=None)
+    if last is None or last.at <= STATE["acted"] or time.time() - last.at > 5:
+        last = _GLANCES[k] = _take(app)
+    return last
+
+
+def find_text(app: str, label: str) -> list[tuple[str, float, float]]:
+    """Where the app's window says this: (the words there, x, y), positions as for a click."""
+    k, now = desktopctl._key(app), glance(app)
+    shown = _SHOTS.get(k)
+    if shown is None or (shown.x, shown.y, shown.w, shown.h) != (now.x, now.y, now.w, now.h):
+        _SHOTS[k] = now  # it moved or changed its size: positions in the old picture mean nothing any more
+    return [(t.text, *t.middle) for t in eyes.find(now.labels(), label)]
+
+
+# What the system says about a spot in a window that draws its own buttons: nothing useful.
+_BLANK = ("", "AXWindow", "AXGroup", "AXUnknown", "AXImage", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXWebArea",
+          "AXApplication", "ControlType.Window", "ControlType.Pane", "ControlType.Custom", "ControlType.Group", "ControlType.Image")
 
 
 def _shot(app: str) -> Shot:
@@ -212,6 +255,8 @@ MAC_CODES = {**{c: i for c, i in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9
              "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24,
              "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35,
              "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+             **{f"numpad{n}": c for n, c in zip("0123456789", (82, 83, 84, 85, 86, 87, 88, 89, 91, 92))}, "numpadperiod": 65, "numpadplus": 69,
+             "numpadminus": 78, "numpadslash": 75, "numpadstar": 67,
              "`": 50, **desktopctl.KEYS, "backspace": 51, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
              "f11": 103, "f12": 111}
 
@@ -235,6 +280,14 @@ class MacPlatform(Platform):
         Q = self.Q
         return Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
                                             Q.kCGNullWindowID) or []
+
+    @staticmethod
+    def _whose(pid: int) -> str:
+        """The app a process belongs to. "" for the service that shows open and save dialogs inside other apps."""
+        from AppKit import NSRunningApplication
+
+        a = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        return "" if a is None or "savepanel" in str(a.bundleIdentifier() or "").lower() else str(a.localizedName() or "")
 
     def window_bounds(self, app):
         for w in self._windows():
@@ -362,11 +415,15 @@ class MacPlatform(Platform):
 
     def at(self, x, y):
         out = {"app": "", "role": "", "label": "", "secure": False}
+        wide, high = self.screen_size()
         for w in self._windows():  # front to back
             b = w.get("kCGWindowBounds") or {}
+            who = str(w.get("kCGWindowOwnerName", ""))
+            if who in ("Dock", "WindowManager", "Window Server") and b.get("Width", 0) >= 0.95 * wide and b.get("Height", 0) >= 0.95 * high:
+                continue  # an invisible cover macOS keeps over the whole screen: clicks go straight through it
             if w.get("kCGWindowAlpha", 1) and b.get("X", 0) <= x < b.get("X", 0) + b.get("Width", 0) \
                     and b.get("Y", 0) <= y < b.get("Y", 0) + b.get("Height", 0) and w.get("kCGWindowLayer", 0) < 1000:
-                out["app"] = str(w.get("kCGWindowOwnerName", ""))
+                out["app"] = who
                 break
         try:
             import ApplicationServices as AX
@@ -374,6 +431,8 @@ class MacPlatform(Platform):
             err, el = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateSystemWide(), x, y, None)
             if not err and el is not None and AX.AXUIElementGetPid(el, None)[1] == os.getpid():
                 el = None  # Argus's own overlay: the window list above already says what's really there
+            if not err and el is not None:  # macOS itself says whom a click here would hit: surer than the list of windows
+                out["app"] = self._whose(AX.AXUIElementGetPid(el, None)[1]) or out["app"]
             texts = []
             for _ in range(3):  # the element and up to two parents: a label inside a button names the button
                 if err or el is None:
@@ -466,7 +525,8 @@ class MacPlatform(Platform):
 WIN_VK = {**{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, "return": 0x0D, "enter": 0x0D,
           "tab": 0x09, "space": 0x20, "escape": 0x1B, "esc": 0x1B, "delete": 0x08, "backspace": 0x08,
           "forwarddelete": 0x2E, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23,
-          "pageup": 0x21, "pagedown": 0x22, **{f"f{i}": 0x6F + i for i in range(1, 13)}}
+          "pageup": 0x21, "pagedown": 0x22, **{f"f{i}": 0x6F + i for i in range(1, 13)}, **{f"numpad{i}": 0x60 + i for i in range(10)},
+          "numpadperiod": 0x6E, "numpadplus": 0x6B, "numpadminus": 0x6D, "numpadslash": 0x6F, "numpadstar": 0x6A}
 WIN_MOD = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B, "cmd": 0x11}
 
 
@@ -685,7 +745,7 @@ def platform() -> Platform:
 def reset() -> None:
     """A new message from you: Argus may act again."""
     with _LOCK:
-        STATE["stop"], STATE["last"] = "", None
+        STATE["stop"], STATE["last"], STATE["trail"] = "", None, []
 
 
 def stop(why: str) -> None:
@@ -716,6 +776,12 @@ def _awake() -> None:
         STATE["esc"].start()
 
 
+def _yours(x: float, y: float) -> bool:
+    """Whether the pointer is somewhere Argus didn't put it. For a second it may still be on its way there."""
+    ours = [STATE["last"], *(STATE["trail"] if time.time() - STATE["trail_at"] < 1.0 else [])]
+    return all(abs(x - px) > TAKEOVER_PX or abs(y - py) > TAKEOVER_PX for px, py in ours if px is not None)
+
+
 def check() -> None:
     """Between steps: did you press Esc twice, or move the mouse away from where Argus left it?"""
     if STATE["stop"]:
@@ -724,9 +790,12 @@ def check() -> None:
     if last:
         try:
             x, y = platform().cursor()
+            if _yours(x, y):  # look twice: in a busy app the pointer arrives a moment after Argus moved it
+                time.sleep(0.05)
+                x, y = platform().cursor()
         except DesktopError:
             return
-        if abs(x - last[0]) > TAKEOVER_PX or abs(y - last[1]) > TAKEOVER_PX:
+        if _yours(x, y):
             stop("you moved the mouse, so control went back to you")
             raise Stopped("Stopped: you moved the mouse, so control went back to you. Argus won't touch the screen "
                           "again until you send a message.")
@@ -740,15 +809,18 @@ def _glide(x: float, y: float) -> None:
         except DesktopError:
             sx, sy = x, y
         n = max(2, int(secs / 0.016))
+        STATE["trail"] = [(sx, sy)]
         for i in range(1, n):
             t = i / n
             t = t * t * (3 - 2 * t)  # ease in and out, so your eye can follow
-            plat.move(sx + (x - sx) * t, sy + (y - sy) * t)
+            at = sx + (x - sx) * t, sy + (y - sy) * t
+            plat.move(*at)
             time.sleep(secs / n)
-            STATE["last"] = (sx + (x - sx) * t, sy + (y - sy) * t)
+            STATE["last"], STATE["trail_at"] = at, time.time()
+            STATE["trail"].append(at)
             check()
     plat.move(x, y)
-    STATE["last"] = (x, y)
+    STATE["last"], STATE["trail_at"] = (x, y), time.time()
 
 
 # --------------------------------------------------------------------------- steps
@@ -769,6 +841,10 @@ def parse(steps: str | list) -> list[dict]:
     lines = steps if isinstance(steps, list) else [s for s in str(steps or "").split("\n") if s.strip()]
     out = []
     for raw in lines:
+        if isinstance(raw, dict) and raw.get("exact") and raw.get("do") == "type":  # text as it is, spaces and all
+            el = str(raw.get("element") or "").strip("[] ")
+            out.append({"op": "type", "text": str(raw.get("text") or ""), **({"element": el} if el else {})})
+            continue
         if isinstance(raw, dict):
             if isinstance(raw.get("path"), list):  # a menu path as a list: ["File", "Save"]
                 raw = {**raw, "path": " > ".join(str(x) for x in raw["path"])}
@@ -824,7 +900,16 @@ def _call_id(app: str, steps) -> str:
 def _target(app: str, step: dict) -> tuple[float, float, dict]:
     """Where a pointer step lands on screen, and what is there."""
     x, y = _shot(app).to_screen(step["x"], step["y"])
-    return x, y, platform().at(x, y)
+    what = platform().at(x, y)
+    if what.get("role", "") in _BLANK and desktopctl._key(what.get("app") or app) == desktopctl._key(app):
+        try:  # the app doesn't say what this is, so read it: "Delete" asks first here too
+            s = glance(app)
+            said = eyes.at(s.labels(), (x - s.x) * s.iw / s.w, (y - s.y) * s.ih / s.h)
+        except DesktopError:
+            said = ""
+        if said:
+            what = {**what, "label": said}
+    return x, y, what
 
 
 def _guard_spot(app: str, x: float, y: float, what: dict) -> None:
@@ -852,7 +937,9 @@ def preview(app: str, steps: list[dict]) -> list[str]:
             el = desktopctl._TREES.get(desktopctl._key(app), {}).get("items", {}).get(s["element"]) or {}
             out.append(f"{s['op']} \"{(el.get('name') or el.get('description') or s['element'])[:40]}\"")
         elif s["op"] == "type":
-            out.append(f"type \"{s['text'][:30]}{'…' if len(s['text']) > 30 else ''}\"")
+            said, more = s["text"], s["text"].strip().count("\n")
+            said = " ".join(said.split()) if more else said
+            out.append(f"type \"{said[:30]}{'…' if len(said) > 30 else ''}\"" + (f" ({more + 1} lines)" if more else ""))
         elif s["op"] == "key":
             out.append(f"press {s['keys']}")
         elif s["op"] in ("drag", "scroll"):
@@ -907,8 +994,12 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
             risky.append(f"press {s['keys']}")
             why = why or desktopctl.key_risk(app, s["keys"])
         elif s["op"] == "type" and desktopctl.typing_risk(app, s["text"], tainted):
-            risky.append(LINE_BREAK if "\n" in s["text"] else "typing")
-            why = why or desktopctl.typing_risk(app, s["text"], tainted)
+            said = desktopctl.typing_risk(app, s["text"], tainted)
+            risky.append(CODE if said == desktopctl.CODE_WHY else LINE_BREAK if said == desktopctl.SENDS_WHY else "typing")
+            if said != desktopctl.CODE_WHY:
+                why = why or said
+    if risky and all(r == CODE for r in risky):
+        why = desktopctl.CODE_WHY
     words = "; ".join(preview(app, steps))[:300]
     if risky:
         _APPROVED[_call_id(app, steps)] = set(risky)  # only used if you say yes
@@ -1000,7 +1091,11 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                     plat.drag_to(x + (x2 - x) * i / steps_n, y + (y2 - y) * i / steps_n)
                     time.sleep(0.015)
                 plat.button(x2, y2, False)
-                STATE["last"] = (x2, y2)
+                time.sleep(0.08)
+                try:  # many apps put the pointer back where a drag began (sliders, 3D views)
+                    STATE["last"] = plat.cursor()
+                except DesktopError:
+                    STATE["last"] = (x2, y2)
             elif op == "scroll":
                 x, y, what = _target(app, s)
                 _guard_spot(app, x, y, what)
@@ -1012,12 +1107,17 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                     raise DesktopError("refused: the text contains a secret")
                 if "\n" in text and desktopctl.is_one_of(app, desktopctl.CHAT_APPS) and LINE_BREAK not in approved:
                     raise DesktopError("stopped before typing a line break: it sends the message, so that needs your OK")
+                if desktopctl.runs_there(app, text) and not {CODE, "typing"} & approved:
+                    raise DesktopError(f"stopped before typing code in {app}: {desktopctl.runs_there(app, text)}, so that needs your OK. "
+                                       "Do it in a desktop_do of its own")
                 if "element" in s:
                     desktopctl.act("type", app, text=text, element=s["element"])
                 else:
                     if plat.secure_input():
                         raise DesktopError("refused: a password field has the keyboard (Argus never types there)")
-                    overlay.action(None, None, f"Typing {chr(8220)}{text[:30]}{'…' if len(text) > 30 else ''}{chr(8221)}")
+                    said = " ".join(text.split())
+                    overlay.action(None, None, f"Typing {chr(8220)}{said[:30]}{'…' if len(said) > 30 else ''}{chr(8221)}")
+                    said = ""
                     STATE["own_keys"] = True
                     try:
                         plat.type_into(app, text)
@@ -1063,8 +1163,49 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
             raise DesktopError(f"step {n} ({preview(app, [s])[0] if s else op}): {e}. Done before it: "
                                f"{'; '.join(done) or 'nothing'}") from None
         done.append(said[:1].lower() + said[1:] if said else preview(app, [s])[0] if op not in ("move", "wait") else op)
-        STATE["active"] = time.time()
+        STATE["active"] = STATE["acted"] = time.time()
         time.sleep(0.06)  # let the app draw before the next step
+
+
+def _lines_in(app: str) -> list[str]:
+    """The lines of words in the window right now, letters and digits only. [] when they can't be read."""
+    try:
+        return eyes.lines(glance(app).labels())
+    except DesktopError:
+        return []
+
+
+def type_lines(plat: Platform, text: str, app: str = "") -> None:
+    """Type a longer text key by key where the cursor is, for windows that don't say what they hold. An editor that indents
+    new lines by itself would indent code twice, so what it put there is taken away first. With `app`, it makes sure that the
+    beginning shows up as text before it types the rest: elsewhere every letter could be a shortcut. Stops when you take over."""
+    before, lines = "", text.replace("\r\n", "\n").split("\n")
+    first = next((k for k, x in enumerate(lines) if x.strip()), 0)
+    head = lines[first][:14]
+    was = _lines_in(app) if app and settings()["screen"] and len(eyes.letters(head)) >= 5 else []
+    for n, line in enumerate(lines):
+        if n:
+            check()
+            plat.key("return")
+            if before[:1] in (" ", "\t") or before.rstrip()[-1:] in (":", "{", "(", "[", ","):
+                plat.type_text(" ")  # so there is something to take away even when it didn't indent
+                plat.key("cmd+backspace" if sys.platform == "darwin" else "ctrl+backspace")
+        if n == first and was:
+            plat.type_text(head)
+            line = line[len(head):]
+            for _ in range(4):
+                time.sleep(0.15)
+                STATE["acted"] = time.time()
+                now = _lines_in(app)
+                if now != was and any(eyes.says(x, head) for x in now):
+                    break
+            else:
+                raise DesktopError(f"\"{head.strip()}\" doesn't show up as text in the window, so Argus stopped there: what has the keyboard "
+                                   "isn't a text field or editor. Those first keys may have worked as shortcuts: look, undo if "
+                                   "something changed, click into the editor, then type it again")
+        for i in range(0, len(line), 60):  # short pieces go as one key press for each character
+            plat.type_text(line[i:i + 60])
+        before = lines[n] if lines[n].strip() else before
 
 
 class Hold:

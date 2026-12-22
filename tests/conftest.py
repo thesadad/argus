@@ -26,6 +26,10 @@ def isolated(tmp_path, monkeypatch):
     from argus import overlay
 
     monkeypatch.setattr(overlay, "RELAY", None)  # mcp_server.build_server() in a test must not redirect later drawings
+    from argus import desktopctl, eyes
+
+    monkeypatch.setattr(desktopctl, "locked", lambda: False)  # tests also run while nobody is at the computer
+    monkeypatch.setattr(eyes, "read", lambda picture, size: [])  # tests that need words in a picture say which
     from argus import briefing
 
     monkeypatch.setattr(briefing, "DEFAULTS", {**briefing.DEFAULTS, "notify": False})  # no desktop notifications in tests

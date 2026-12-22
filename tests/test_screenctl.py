@@ -217,3 +217,37 @@ def test_only_the_last_few_pictures_are_kept(screen):
     for _ in range(screenctl.KEEP_SHOTS + 4):
         screenctl.capture("Notes")
     assert len(list(screenctl._folder().glob("screen-*.jpg"))) == screenctl.KEEP_SHOTS
+
+
+@pytest.mark.parametrize("hit, app", [("Blender", "Blender"), ("Dock", "Dock"), ("", "Blender")])
+def test_the_docks_invisible_cover_is_not_what_a_click_hits(monkeypatch, hit, app):
+    """macOS keeps a window of the Dock over the whole screen. Taken at its word, every click was refused."""
+    if screenctl.sys.platform != "darwin":
+        pytest.skip("macOS only")
+    import ApplicationServices as AX
+
+    mac = screenctl.MacPlatform()
+    win = lambda who, w, h, layer=0: {"kCGWindowOwnerName": who, "kCGWindowLayer": layer, "kCGWindowAlpha": 1.0,
+                                      "kCGWindowBounds": {"X": 0, "Y": 0, "Width": w, "Height": h}}
+    monkeypatch.setattr(mac, "screen_size", lambda: (1470.0, 956.0))
+    monkeypatch.setattr(mac, "_windows", lambda: [win("Dock", 1470, 956, 20), win("Blender", 1400, 800), win("Notes", 1470, 900)])
+    monkeypatch.setattr(mac, "_whose", lambda pid: hit)  # what macOS says about the spot ("" when it can't tell)
+    monkeypatch.setattr(AX, "AXUIElementCopyElementAtPosition", lambda *a: (0, "element"))
+    monkeypatch.setattr(AX, "AXUIElementGetPid", lambda el, _: (0, 1))
+    monkeypatch.setattr(AX, "AXUIElementCopyAttributeValue", lambda *a: (1, None))
+    assert mac.at(700, 400)["app"] == app
+
+
+def test_a_pointer_that_arrives_late_is_not_your_hand(screen, monkeypatch):
+    """In a busy app the pointer lags behind; that stopped Argus after its first click."""
+    screenctl.capture("Notes")
+    desktopctl.save_settings({"pointer_speed": "fast"})
+    screen.pos, moves, real = (900.0, 60.0), [(900.0, 60.0)], screen.move
+    monkeypatch.setattr(screen, "move", lambda x, y: (real(x, y), moves.append((x, y))))
+    monkeypatch.setattr(screen, "cursor", lambda: moves[max(0, len(moves) - 4)])  # three moves behind
+    x, y = pic(300, 150)
+    assert screenctl.desktop_do("Notes", f"click {x:g} {y:g}\nkey cmd+s", look_after=False).startswith("Done")
+    screenctl.reset()
+    monkeypatch.setattr(screen, "cursor", lambda: (moves[-1][0] + 40, moves[-1][1] + 90))  # and this is your hand
+    out = screenctl.desktop_do("Notes", f"click {x:g} {y:g}\nkey cmd+s", look_after=False)
+    assert "you moved the mouse" in out

@@ -735,6 +735,16 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
             p.key("cmd+a")
             time.sleep(0.05)
         before = _get(el, "AXValue") if el is not None else None
+        if "\n" in text or len(text) > 80:
+            if str(_get(el, "AXRole") if el is not None else "") not in _TEXT_ROLES:  # it draws its own window
+                try:
+                    screenctl.type_lines(p, text, app)
+                except screenctl.DesktopError as e:
+                    raise AXFail(str(e)) from None
+                return "typed"
+            how = paste(text)  # an editor that doesn't take text directly: whole, without its own indentation and suggestions
+            if not isinstance(before, str) or _get(el, "AXValue") != before:
+                return how
         p.type_text(text)
         time.sleep(0.15)
         if isinstance(before, str) and _get(el, "AXValue") == before:
@@ -746,6 +756,42 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
                 raise AXFail(f"the typing didn't reach {app} (macOS kept the keyboard elsewhere). Click {app}'s "
                              "window once, then ask again")
     return "typed"
+
+
+_TEXT_ROLES = ("AXTextArea", "AXTextField", "AXSearchField", "AXComboBox")
+
+
+def paste(text: str, board=None) -> str:
+    """Put a longer text into the app in front through the clipboard: whole, at once and exactly, where typing would garble it
+    (editors that indent and complete by themselves). What you had copied is put back, unless macOS would ask you before
+    letting Argus read it: then the clipboard keeps the new text."""
+    from AppKit import NSPasteboard, NSPasteboardItem
+
+    from . import screenctl
+
+    pb = board or NSPasteboard.generalPasteboard()
+    free = board is not None or not pb.respondsToSelector_("accessBehavior") or int(pb.accessBehavior()) == 2
+    kept = [[(t, i.dataForType_(t)) for t in i.types()] for i in pb.pasteboardItems() or []] if free else None
+    item = NSPasteboardItem.alloc().init()
+    item.setString_forType_(text, "public.utf8-plain-text")
+    item.setString_forType_("", "org.nspasteboard.TransientType")  # clipboard managers leave it out of their history
+    pb.clearContents()
+    pb.writeObjects_([item])
+    screenctl.platform().key("cmd+v")
+    time.sleep(0.4)  # the app fetches the text when it handles the key
+    if kept is None:
+        return "pasted (the clipboard now has this text)"
+    back = []
+    for types in kept:
+        new = NSPasteboardItem.alloc().init()
+        for t, data in types:
+            if data is not None:
+                new.setData_forType_(data, t)
+        back.append(new)
+    pb.clearContents()
+    if back:
+        pb.writeObjects_(back)
+    return "pasted"
 
 
 def _keystroke(text: str) -> bool:

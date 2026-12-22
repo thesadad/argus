@@ -7,6 +7,17 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Argus works in any app it can see**, not only in apps that tell the system about their buttons. Many 3D, photo, video
+  and sound tools and games draw their own window. Argus now reads the words in a picture of it, on your computer, and
+  clicks "Export" by its name there too (macOS reads text by itself, in about a twentieth of a second; on Windows and
+  Linux it takes Tesseract). Nothing about any particular app is built in. Asked to "open Blender and make a 3D
+  character", it found Blender's script editor by itself, wrote and ran a script, and improved the character from what it
+  saw.
+- **Any app you have can be named** ("draw a tree in Krita"), not only common ones.
+- **Longer texts and code go in exactly as written**, also into editors that indent new lines by themselves.
+- **Creative work gets more care**: for a drawing, a scene or a page, the model thinks longer, builds in stages you can
+  watch, and judges its own pictures before it says it's done.
+- Number pad keys (`key numpad 0`), which 3D and sound tools use a lot.
 - **Work in your apps is now quick, and Argus does more of it by itself.** Ask in the chat, the bar or by voice: "In
   TextEdit, add a line that says eggs and save", "turn off notifications in that window", "what does this say?".
   Argus sends the window along with your request and runs each step the moment the model has written it, instead of
@@ -117,6 +128,11 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Changed
+- **Argus asks once per request before it types code into an app that may run it**, and shows you the code. Code that
+  names files, programs or the network asks every time.
+- **Drawn buttons ask too.** In windows that draw their own buttons Argus reads what's under a click first, so Delete,
+  Send or Buy ask there as well.
+- When your screen is locked, Argus says so at once instead of trying.
 - **What asks first when Argus works on its own.** New: Return and line breaks in chat apps (they send), the send
   shortcuts of mail apps, any shortcut that the app's own menus call Send, Delete or the like, Return when it would press
   such a button in a dialog, "Replace" when a file would be overwritten, "Don't Save", and Return in a web page's text
@@ -137,6 +153,10 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **Every click by position was refused on newer macOS versions**, with "that spot is on Dock". macOS keeps an invisible
+  window of the Dock over the whole screen. Argus now asks macOS which app a click would really hit.
+- **"You moved the mouse" when you hadn't.** In a busy app the pointer arrives a moment late, and Argus took that for your
+  hand and stopped after its first click.
 - **"Show me" and the rings that show where Argus clicks appear with Claude as the brain.** They were drawn in a process
   that has no window on your screen, so nothing showed.
 - **An app Argus had just opened could count as not running**, so it waited 5 seconds and then couldn't read it.
