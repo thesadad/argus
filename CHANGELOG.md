@@ -110,6 +110,12 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **With Claude Code as the brain, browser steps that should ask you first ran without asking.** Pressing Enter in a
+  form, clicking a button like "Place order" or "Delete account", typing into a form after reading a page, and any
+  click or typing on a site on your `browser.ask_domains` list went ahead straight away: Argus let Claude Code use its
+  browser tools without checking, and Claude Code never asked you. Argus now checks each browser step itself. Ordinary
+  steps still go ahead without a prompt, and the ones above ask you. Where nobody can be asked, such as `argus-api`
+  without `api_allow_ask_tools`, a step that needs your OK is refused instead of run.
 - **Argus said it couldn't create files.** Asked to save a game it had written in Downloads, qwen3:4b answered that
   security rules stopped it and told you to copy the code by hand. It had no tool for a plain file, and nothing told
   it otherwise. Every model now has `save_file`, small local models always get it, and Argus tells the model it can

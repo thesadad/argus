@@ -4,7 +4,8 @@
 
 All guards still apply: egress/path checks, sandboxed execution, redaction, untrusted fencing, the policy
 engine and the encrypted audit log. "ask" tools are allowed only when mcp_trust_client_approval is true,
-because MCP clients such as Claude Code ask you before each tool call.
+because MCP clients such as Claude Code ask you before each tool call. When Argus itself runs Claude Code
+with nobody to ask (ARGUS_NO_APPROVER=1), "ask" is refused.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ def build_server() -> FastMCP:
     skills.configure(cfg)
     audit = security.AuditLog(skills.store())
     state = {"tainted": os.environ.get("ARGUS_TAINTED") == "1"}
+    nobody = os.environ.get("ARGUS_NO_APPROVER") == "1"  # Argus runs Claude Code with no way to ask you
     mcp = FastMCP("argus", instructions=(
         "Argus skills: real-time web/news/X search, DeepSearch research, page and file reading, sandboxed Python, "
         "image generation, vision, the user's encrypted memory/profile and personal knowledge base. "
@@ -45,7 +47,9 @@ def build_server() -> FastMCP:
         def wrapper(**kwargs):
             args = json.dumps(kwargs, default=str)
             decision, reason = security.decide(name, args, cfg, state["tainted"])
-            ok = decision == "allow" or (decision == "ask" and cfg.get("mcp_trust_client_approval", True))
+            ok = decision == "allow" or (decision == "ask" and cfg.get("mcp_trust_client_approval", True) and not nobody)
+            if decision == "ask" and nobody:
+                reason += " - no way to ask you here, so it was denied"
             audit.record("mcp_tool", tool=name, args=args, decision=decision, approved=ok, reason=reason,
                          tainted=state["tainted"], agent=cfg.get("team_agent", ""))
             if not ok:

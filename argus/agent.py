@@ -575,8 +575,9 @@ class Agent:
             self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
             return True
-        if decision == "allow" and (security.TOOL_RISK.get(name) in ("desktop", "plan") or name in security.PER_CALL):
-            # decided for this very step (you let Argus work in your apps without asking each step): no prompt
+        if decision == "allow" and (security.TOOL_RISK.get(name) in ("desktop", "plan") or security.per_call(name)):
+            # decided for this very step (an ordinary browser step or save, or you let Argus work in your apps
+            # without asking each step): no prompt
             if name == "propose_plan":
                 self.plan = plans.parse(args)
             elif self.plan is not None:
@@ -643,6 +644,8 @@ class Agent:
 
             bridge = ApprovalBridge(self._bridge_decide)
             env.update(ARGUS_APPROVAL_URL=bridge.url, ARGUS_APPROVAL_TOKEN=bridge.token)
+        else:  # Claude Code can't ask anyone, so the MCP server refuses what needs your OK instead of trusting it
+            env["ARGUS_NO_APPROVER"] = "1"
         mcp_exe, mcp_args = runtime.mcp_cmd()
         mcp = {"mcpServers": {"argus": {"command": mcp_exe, "args": mcp_args, "env": env}}}
         cc = self.cfg.get("claude_code", {})
@@ -653,7 +656,9 @@ class Agent:
                    and security.TOOL_RISK.get(n) not in security.TAINT_ESCALATE
                    # a plan comes through Argus, which keeps it; a desktop step's review depends on its app and target
                    and security.TOOL_RISK.get(n) not in ("plan", "desktop")
-                   and not (bridge and n in security.PER_CALL)]  # with nobody to ask, these stay pre-approved
+                   # browser steps and saves are decided call by call; with nobody to ask they stay pre-approved
+                   # and the MCP server refuses the calls that would ask
+                   and not (bridge and security.per_call(n))]
         allowed += cc.get("allow_builtin_tools", [])
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--mcp-config", json.dumps(mcp), "--strict-mcp-config",

@@ -142,6 +142,87 @@ def test_policy_checks_never_start_a_browser_or_host(isolated):
     assert not os.path.exists(os.path.join(isolated["data_dir"], "bip", "host.json"))
 
 
+# --------------------------------------------------------------------------- Claude Code as the brain
+
+RISKY = {"ref": 3, "text": "Ada", "submit": True}  # Enter after typing in a form field: asks first
+PAGE = {2: SEARCH, 3: NAME, 5: LINK, 7: ORDER}  # the elements on the agent's page, by ref
+
+
+def _launch(monkeypatch, approver):
+    """What one Claude Code turn would start: the tools it may use without asking, and the Argus MCP server's env."""
+    from argus.agent import Agent
+
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def popen(cmd, **kw):
+        seen["allowed"] = cmd[cmd.index("--allowedTools") + 1].split(",")
+        seen["env"] = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["argus"]["env"]
+        raise Stop
+
+    monkeypatch.setattr("subprocess.Popen", popen)
+    with pytest.raises(Stop):
+        list(Agent(model="claude-code/opus", approver=approver)._claude_run("/usr/bin/claude", "hi", "claude-code/opus", []))
+    return [t.removeprefix("mcp__argus__") for t in seen["allowed"]], seen["env"]
+
+
+def _call(server, tool, args):
+    out = asyncio.run(server.call_tool(tool, args))
+    return "".join(getattr(c, "text", "") for c in getattr(out, "content", out))
+
+
+def test_claude_code_checks_every_browser_action_with_argus(monkeypatch):
+    assert security.decide("browser_type", json.dumps(RISKY), skills._cfg(), False)[0] == "ask"
+    allowed, env = _launch(monkeypatch, approver=lambda *a: True)
+    assert {"browser_open", "browser_snapshot", "browser_read"} <= set(allowed)  # reading pages needs no OK
+    assert [t for t in allowed if security.TOOL_RISK.get(t) == "browse"] == []  # acting on them: Argus decides each one
+    assert "ARGUS_NO_APPROVER" not in env
+
+
+def test_argus_asks_you_only_about_browser_actions_that_need_your_ok(monkeypatch):
+    from argus.agent import Agent
+
+    monkeypatch.setattr(browser, "_target", lambda tool, args: (PAGE.get(args.get("ref")), "shop.example"))
+    asked = []
+    agent = Agent(model="claude-code/opus", approver=lambda name, args, reason: asked.append(reason) or False)
+    assert agent._bridge_decide("mcp__argus__browser_click", {"ref": 5}) is True  # a link
+    assert agent._bridge_decide("mcp__argus__browser_type", {"ref": 2, "text": "owls", "submit": True}) is True  # search
+    assert agent._bridge_decide("mcp__argus__browser_type", {"ref": 3, "text": "Ada"}) is True
+    assert asked == []  # ordinary steps: no prompt
+    assert agent._bridge_decide("mcp__argus__browser_click", {"ref": 7}) is False  # Place order: you said no
+    assert agent._bridge_decide("mcp__argus__browser_type", RISKY) is False
+    agent.tainted = True  # after reading a page, typing into a form asks too
+    assert agent._bridge_decide("mcp__argus__browser_type", {"ref": 3, "text": "Ada"}) is False
+    assert len(asked) == 3 and 'button "Place order" on shop.example' in asked[0]
+    assert "pressing Enter" in asked[1] and "after reading untrusted content" in asked[2]
+
+
+def test_with_nobody_to_ask_browser_actions_that_need_your_ok_are_refused(monkeypatch):
+    from argus import mcp_server
+
+    allowed, env = _launch(monkeypatch, approver=None)
+    assert "browser_type" in allowed and env.get("ARGUS_NO_APPROVER") == "1"  # Claude Code can't ask anyone here
+    ran = []
+    monkeypatch.setattr(skills, "call_skill", lambda name, args: ran.append(name) or "done")
+    monkeypatch.setenv("ARGUS_NO_APPROVER", "1")
+    server = mcp_server.build_server()
+    out = _call(server, "browser_type", RISKY)
+    assert "Refused by Argus policy" in out and "pressing Enter" in out and "no way to ask you" in out and ran == []
+    assert _call(server, "browser_type", {"ref": 3, "text": "Ada"}) == "done" and ran == ["browser_type"]  # ordinary
+
+
+def test_mcp_clients_that_ask_you_themselves_work_as_before(monkeypatch):
+    from argus import mcp_server
+
+    monkeypatch.delenv("ARGUS_NO_APPROVER", raising=False)
+    ran = []
+    monkeypatch.setattr(skills, "call_skill", lambda name, args: ran.append(name) or "done")
+    assert _call(mcp_server.build_server(), "browser_type", RISKY) == "done"  # Claude Desktop asked you before calling
+    assert ran == ["browser_type"]
+
+
 # --------------------------------------------------------------------------- unattended team runs
 
 def test_unattended_runs_never_press_consequential_buttons():

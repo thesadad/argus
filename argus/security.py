@@ -286,8 +286,15 @@ DEFAULT_POLICY = {"read": "allow", "net": "allow", "exec": "ask", "persist": "al
 # mcp_auto = the same, from a server you set to "Run without asking": allowed, but asks again after untrusted content.
 # (Read-only MCP tools are "net".)
 PER_CALL = {"save_file"}  # decided from each call's arguments: Claude Code checks with Argus every time (no pre-approval)
+PER_CALL_RISKS = {"browse"}  # the same for every browser action: browser.review() looks at its element and page each time
 TAINT_ESCALATE = {"exec", "persist", "egress", "mcp_auto"}  # these become "ask" once untrusted content is present
 UNTRUSTED_OUTPUT = {"net", "browse", "mcp", "mcp_auto", "apps"}  # browser actions return the page they lead to; apps return outside data; app bridges return tool and build output
+
+
+def per_call(tool: str) -> bool:
+    """True when decide() answers for this tool call by call (from its arguments, the element or folder it acts on,
+    and outside content read before it), so a client must check each call with Argus instead of pre-approving it."""
+    return tool in PER_CALL or TOOL_RISK.get(tool) in PER_CALL_RISKS
 
 
 def _works_alone(tool: str, cfg: dict) -> bool:
