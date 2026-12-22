@@ -113,6 +113,10 @@ class Agent:
         apps = [] if self.cfg.get("team_agent") else self._named_apps()
         if apps:
             base += "\n\n" + app_hint(apps)
+        enabled = skills.enabled_skills(self.cfg)
+        if "save_file" in enabled:
+            makers = [t for t in MAKERS if t in enabled]
+            base += "\n\n" + SAVE_FILES.format(makers=f", {', '.join(makers)} for documents" if makers else "")
         base += "\n\n" + HONEST_FILES
         return base + ("\n" + prompt_block() if "use_skill" in skills.enabled_skills(self.cfg) else "")
 
@@ -382,7 +386,7 @@ class Agent:
         then answers with nothing."""
         return self.model.startswith(("ollama", "ollama_chat", "lm_studio", "llamafile")) or bool(self.cfg.get("tool_limit"))
 
-    CORE_TOOLS = ("get_datetime", "recall", "remember", "read_file", "web_search", "fetch_url", "propose_plan")
+    CORE_TOOLS = ("get_datetime", "recall", "remember", "read_file", "save_file", "web_search", "fetch_url", "propose_plan")
     APP_TOOLS = ("desktop_open", "desktop_look", "desktop_do", "desktop_read", "desktop_menu")
 
     def _relevant_tools(self, schemas: list[dict]) -> list[dict]:
@@ -571,7 +575,7 @@ class Agent:
             self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
             return True
-        if decision == "allow" and security.TOOL_RISK.get(name) in ("desktop", "plan"):
+        if decision == "allow" and (security.TOOL_RISK.get(name) in ("desktop", "plan") or name in security.PER_CALL):
             # decided for this very step (you let Argus work in your apps without asking each step): no prompt
             if name == "propose_plan":
                 self.plan = plans.parse(args)
@@ -648,7 +652,8 @@ class Agent:
                    if security.decide(n, "{}", self.cfg, tainted=False)[0] == "allow"
                    and security.TOOL_RISK.get(n) not in security.TAINT_ESCALATE
                    # a plan comes through Argus, which keeps it; a desktop step's review depends on its app and target
-                   and security.TOOL_RISK.get(n) not in ("plan", "desktop")]
+                   and security.TOOL_RISK.get(n) not in ("plan", "desktop")
+                   and not (bridge and n in security.PER_CALL)]  # with nobody to ask, these stay pre-approved
         allowed += cc.get("allow_builtin_tools", [])
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
@@ -752,6 +757,10 @@ STOPWORDS = {"the", "and", "you", "your", "are", "what", "how", "can", "could", 
 # The document tools, and the apps that open what they make: a deck asked for "in Keynote" opens in Keynote.
 MAKER_APPS = {"make_pptx": ("keynote", "microsoft powerpoint"), "make_docx": ("pages", "microsoft word"),
               "make_xlsx": ("numbers", "microsoft excel")}
+MAKERS = ("make_pdf", "make_docx", "make_xlsx", "make_pptx")
+SAVE_FILES = ("You can create files on the user's computer: save_file for text files (a web page or browser game as one "
+              ".html file, notes, CSV, JSON){makers}. When the user wants something to open, play or keep, save it and "
+              "tell them where it is instead of asking them to copy code. Don't say you can't create files.")
 HONEST_FILES = ("When you make a file or change something in an app, tell the user only what the tool result says "
                 "you made or did. Never add design details, features, tests or results it doesn't mention.")
 

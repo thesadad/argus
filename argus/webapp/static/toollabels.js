@@ -20,7 +20,7 @@ const TOOL_LABELS = {
   graph_path: ["How two things connect", "Your knowledge"], graph_remember: ["Add to the knowledge graph", "Your knowledge"],
   read_file: ["Read a file", "Documents"], find_files: ["Find your files", "Documents"], share_file: ["Share a file", "Documents"],
   make_pdf: ["Make a PDF", "Documents"], make_docx: ["Make a Word document", "Documents"], make_xlsx: ["Make a spreadsheet", "Documents"],
-  make_pptx: ["Make slides", "Documents"], generate_image: ["Make an image", "Documents"],
+  make_pptx: ["Make slides", "Documents"], save_file: ["Save a file", "Documents"], generate_image: ["Make an image", "Documents"],
   find_report: ["Find a past report", "Team and goals"], read_report: ["Read a past report", "Team and goals"], team_reports: ["Team's recent reports", "Team and goals"],
   run_python: ["Run Python (sandboxed)", "Code"], repo_checkout: ["Get a code repository", "Code"], repo_files: ["List code files", "Code"],
   repo_read: ["Read code", "Code"], repo_search: ["Search code", "Code"], repo_edit: ["Edit code", "Code"], repo_write: ["Write a code file", "Code"],

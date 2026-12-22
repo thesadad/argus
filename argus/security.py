@@ -252,7 +252,7 @@ TOOL_RISK = {
     "stripe_payment_link": "queue", "crm_qualify": "record", "crm_history": "net",
     # agent skills (agentskills.py): pinned Anthropic skills or the owner's own, so their text is trusted instructions
     "use_skill": "read", "read_skill_file": "read", "share_file": "workspace",
-    "make_docx": "workspace", "make_xlsx": "workspace", "make_pptx": "workspace",
+    "make_docx": "workspace", "make_xlsx": "workspace", "make_pptx": "workspace", "save_file": "workspace",
     # the real browser (browser.py): reading pages is "net"; acting on them is "browse", and browser.review() makes
     # consequential actions (buy, send, submit, typing after taint...) ask first
     "browser_open": "net", "browser_snapshot": "net", "browser_read": "net", "browser_scroll": "net",
@@ -274,7 +274,9 @@ TOOL_RISK = {
 # record = writes to shared team records (CRM, delegated tasks). Safe after taint because every read-back of
 #          those records is fenced as untrusted, and delegated work inherits the taint.
 # queue  = creates an item in the owner's outbox. Nothing happens until the owner approves it there.
-# workspace = edits files inside an agent's own code checkout (never your files; nothing leaves until a PR is approved).
+# workspace = edits files inside an agent's own code checkout (never your files; nothing leaves until a PR is approved),
+#             or makes new files (documents, save_file) without replacing any. After untrusted content, saving
+#             outside Argus' own folder asks first.
 # sandbox = runs a repo's own commands in the Docker sandbox (no network, only the checkout mounted). Without
 #           Docker it is treated as exec.
 DEFAULT_POLICY = {"read": "allow", "net": "allow", "exec": "ask", "persist": "allow", "egress": "allow",
@@ -283,6 +285,7 @@ DEFAULT_POLICY = {"read": "allow", "net": "allow", "exec": "ask", "persist": "al
 # mcp = a tool from an MCP server you connected that may change something (it isn't marked read-only): asks first.
 # mcp_auto = the same, from a server you set to "Run without asking": allowed, but asks again after untrusted content.
 # (Read-only MCP tools are "net".)
+PER_CALL = {"save_file"}  # decided from each call's arguments: Claude Code checks with Argus every time (no pre-approval)
 TAINT_ESCALATE = {"exec", "persist", "egress", "mcp_auto"}  # these become "ask" once untrusted content is present
 UNTRUSTED_OUTPUT = {"net", "browse", "mcp", "mcp_auto", "apps"}  # browser actions return the page they lead to; apps return outside data; app bridges return tool and build output
 
@@ -349,6 +352,12 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, st
             return "allow", extra[1]
         if extra:
             return "ask", f"Argus wants to {extra[1]}"
+    if tool == "save_file" and decision == "allow" and tainted and cfg.get("taint_escalation", True):
+        from .documents import save_outside
+
+        where = save_outside(args_json)
+        if where:  # a page Argus read mustn't drop files on your Desktop by itself
+            return "ask", f"Argus wants to save a file in your {where} folder after reading outside content"
     trusted_exec = risk == "exec" and cfg.get("exec_after_taint")  # team agents with "trusted" autonomy + Docker
     if decision == "allow" and tainted and risk in TAINT_ESCALATE and cfg.get("taint_escalation", True) and not trusted_exec:
         return "ask", f"{tool} requested after reading untrusted content (possible prompt injection)"

@@ -159,7 +159,7 @@ const TOOLS = {
   delegate: ["users", "Handed off a task", "Handing off a task"],
   use_skill: ["sparkles", "Used a skill", "Loading a skill"], read_skill_file: ["sparkles", "Read a skill file", "Reading a skill file"],
   share_file: ["file", "Shared a file", "Sharing a file"], make_docx: ["file", "Made a Word document", "Making a Word document"],
-  make_xlsx: ["file", "Made a spreadsheet", "Making a spreadsheet"], make_pptx: ["file", "Made a slide deck", "Making a slide deck"], team_reports: ["activity", "Read team reports", "Reading team reports"],
+  make_xlsx: ["file", "Made a spreadsheet", "Making a spreadsheet"], make_pptx: ["file", "Made a slide deck", "Making a slide deck"], save_file: ["file", "Saved a file", "Saving a file"], team_reports: ["activity", "Read team reports", "Reading team reports"],
   check_site: ["server", "Checked a site", "Checking a site"],
   gh_issues: ["git", "Checked GitHub", "Checking GitHub"], gh_read: ["git", "Read an issue", "Reading an issue"],
   gh_draft_issue: ["git", "Drafted an issue", "Drafting an issue"], gh_draft_comment: ["git", "Drafted a comment", "Drafting a comment"],

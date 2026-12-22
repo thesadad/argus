@@ -7,6 +7,12 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Argus saves the files it writes for you** (`save_file`). Ask for a small browser game, a page, notes or a CSV and
+  it saves the file instead of telling you to copy the code: a game or page as one `.html` file you double-click to
+  open in your browser. Files go to your Argus folder, or to Downloads, Desktop or Documents when you ask ("save it in
+  /download" works). Only text files that don't run anything when opened (no scripts, apps or installers), never over
+  an existing file, and never with something that looks like a password or key in it. After Argus has read a web page
+  or other outside content, saving outside its own folder asks you first.
 - **Designed slides, and decks that open in Keynote.** `make_pptx` now lays out a deck instead of plain bullet
   slides. Short points become cards (two to six on a slide, in a grid) and longer lists become bullets sized to fit,
   on a light, dark or colourful theme with a gradient header and Avenir Next on a Mac. Ask for "a single page" and you
@@ -104,6 +110,10 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **Argus said it couldn't create files.** Asked to save a game it had written in Downloads, qwen3:4b answered that
+  security rules stopped it and told you to copy the code by hand. It had no tool for a plain file, and nothing told
+  it otherwise. Every model now has `save_file`, small local models always get it, and Argus tells the model it can
+  create files.
 - **A Mac app you built yourself asked for its permissions again after every rebuild.** macOS ties Accessibility,
   Screen Recording, Automation and folder access to the app's signature, and the build signed ad-hoc, which changes
   with every build. `packaging/build.py` now signs with your Apple Development identity when your keychain has one (or

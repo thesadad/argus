@@ -700,3 +700,132 @@ def make_pptx(title: str, slides: str, filename: str = "", subtitle: str = "", t
     if str(open_in or "").strip():
         out += "\n" + _open_in(str(open_in).strip(), path)
     return out + f"\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
+
+
+# --------------------------------------------------------------------------- plain files (save_file)
+# Text Argus writes for you: pages and games, notes, data. Nothing that runs code when double-clicked (scripts, apps,
+# installers; desktopctl._RUNNABLE), so a file it saves can't do anything until you open it in a browser or an editor.
+SAVE_EXT = {".html", ".htm", ".css", ".js", ".json", ".md", ".txt", ".csv", ".tsv", ".svg", ".xml", ".yaml", ".yml",
+            ".toml", ".tex", ".srt", ".vtt"}
+SAVE_FOLDERS = ("Downloads", "Desktop", "Documents")
+
+
+def _save_folder(name: str) -> Path | None:
+    """The folder the user asked for ("/download", "~/Desktop", "my documents folder"), or the Argus folder when they
+    named none. None for any other folder."""
+    raw = str(name or "").strip().replace("\\", "/")
+    if not raw.strip("/.~ "):
+        return output_dir()
+    home = Path.home()
+    exact = Path(raw).expanduser()
+    for d in (output_dir(), *(home / f for f in SAVE_FOLDERS)):
+        if exact == d:  # a full path, e.g. "/Users/me/Downloads"
+            return d
+    parts = [x for x in raw.lower().split("/") if x not in ("", "~", ".")]
+    if parts[-2:] == ["documents", "argus"]:
+        return output_dir()
+    if len(parts) != 1:  # some other folder, or one inside these
+        return None
+    key = re.sub(r"^(my|the)\s+|\s+folder$", "", parts[0].strip())
+    if key == "argus":
+        return output_dir()
+    for f in SAVE_FOLDERS:
+        if key in (f.lower(), f.lower().rstrip("s")):  # "/download" means Downloads
+            return home / f
+    return None
+
+
+def _save_target(filename: str, folder: str) -> Path | None:
+    parent = str(Path(str(filename or "").replace("\\", "/")).parent)
+    if not str(folder or "").strip() and parent not in ("", "."):  # "~/Downloads/game.html": the folder is in the name
+        folder = parent
+    return _save_folder(folder)
+
+
+def save_outside(args_json: str) -> str:
+    """For security.decide: the folder a save_file call writes to when that isn't Argus' own folder, else ""."""
+    try:
+        args = json.loads(args_json or "{}")
+        where = _save_target(str(args.get("filename") or ""), str(args.get("folder") or ""))
+        return where.name if where and where.resolve() != output_dir().resolve() else ""
+    except (ValueError, AttributeError, OSError):
+        return ""
+
+
+def _file_kind(ext: str) -> str:
+    return {".html": "web page", ".htm": "web page", ".svg": "image", ".md": "note", ".txt": "text file",
+            ".csv": "table", ".tsv": "table", ".json": "data file"}.get(ext, "file")
+
+
+def _write_new(folder: Path, name: str, text: str) -> Path:
+    path = _unique(folder / name)
+    with open(path, "x", encoding="utf-8") as f:  # "x": never replaces a file, even one made a moment ago
+        f.write(text)
+    return path
+
+
+@skill
+def save_file(filename: str, content: str, folder: str = "", open_in: str = "") -> str:
+    """Save text you wrote as a file on the user's computer and give them a link: a web page or small browser game
+    (one self-contained .html file with its CSS and JavaScript inside, playable with keys or mouse, with a score and
+    a restart), notes (.md, .txt), data (.csv, .json), an SVG and similar. Use it whenever the user wants a file, or
+    you wrote a whole page or game they'll open, instead of asking them to copy code. It goes to their Argus folder,
+    or Downloads, Desktop or Documents if they asked, and never overwrites a file.
+
+    Args:
+        filename: the file name with its extension, e.g. "star-catcher.html"
+        content: the whole file
+        folder: optional: "Downloads", "Desktop" or "Documents", only when the user asked for that folder
+        open_in: optional app to open it in once it's saved, e.g. "Safari", when the user asked
+    """
+    import sys
+
+    from . import security
+
+    text = str(content or "")
+    fenced = re.fullmatch(r"\s*```[\w+.-]*[ \t]*\n(.*?)\n?```\s*", text, re.S)  # a model that wrapped the file in ```
+    if fenced:
+        text = fenced.group(1)
+    if not text.strip():
+        return "Not saved: the content is empty."
+    if len(text) > MAX_CHARS:
+        return f"Not saved: longer than {MAX_CHARS:,} characters."
+    fname = Path(str(filename or "").replace("\\", "/")).name
+    ext = Path(fname).suffix.lower()
+    if not ext:  # a name without an extension: go by what the file is
+        head = text.lstrip()[:200].lower()
+        ext = ".html" if head.startswith(("<!doctype html", "<html")) else ".svg" if head.startswith("<svg") else ".txt"
+    if ext not in SAVE_EXT:
+        return (f"Not saved: Argus doesn't save {ext} files (files that run code when opened, or binary files). It "
+                f"saves {', '.join(sorted(SAVE_EXT))}.")
+    if ext == ".js" and sys.platform == "win32":
+        return "Not saved: on Windows a .js file runs when it's double-clicked. Put the script inside an .html page."
+    secret = security.find_secret(text)
+    if secret:
+        return f"Not saved: it contains something that looks like a secret ({secret})."
+    where = _save_target(filename, folder)
+    if where is None:
+        return (f"Not saved: Argus saves files in your Argus folder ({str(output_dir()).replace(str(Path.home()), '~', 1)}), "
+                f"{', '.join(SAVE_FOLDERS[:-1])} or {SAVE_FOLDERS[-1]}.")
+    name = safe_name(Path(fname).stem or "file", ext)
+    note = ""
+    try:
+        path = _write_new(where, name, text)
+    except OSError as e:  # no such folder, or macOS hasn't let Argus use it yet
+        if where.resolve() == output_dir().resolve():
+            return f"Not saved: {type(e).__name__}: {e}"
+        why = ("there's no such folder" if not where.is_dir() else
+               "macOS hasn't let Argus use it yet (Settings → Desktop apps → Set up asks for it)" if sys.platform == "darwin"
+               else "Argus can't write there")
+        note = f"\nNot in {where.name}: {why}. Saved in your Argus folder instead."
+        path = _write_new(output_dir(), name, text)
+    size = path.stat().st_size
+    shown = str(path).replace(str(Path.home()), "~", 1)
+    out = f"Saved a {_file_kind(ext)} ({f'{size / 1024:.0f} KB' if size >= 1024 else f'{size} bytes'}): {shown}{note}"
+    if str(open_in or "").strip():
+        out += "\n" + _open_in(str(open_in).strip(), path)
+    elif ext in (".html", ".htm"):
+        out += "\nTo play or view it, double-click the file: it opens in the browser."
+    if path.parent.resolve() == output_dir().resolve():
+        out += f"\nDownload: [/api/files/{path.name}](/api/files/{path.name})"
+    return out
