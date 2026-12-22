@@ -7,6 +7,17 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Argus works in spreadsheets, long lists and Finder like you would.** It types a block of cells in one go ("Name, City,
+  Budget" and three rows), selects a cell or several files by name, selects words in a text, right-clicks, and reads
+  apps that say what's in them only to a screen reader (Numbers, browsers and many others; it switches that off again
+  90 seconds after the last look). A long list no longer crowds out the rest of the window. It opens a file named in your
+  request in the right app before the model has answered, and works in the window you meant when an app has several.
+- **`argus bench apps`: watch Argus do eight everyday jobs in your real apps, timed and checked.** A sum in Calculator,
+  nine files sorted in Finder, a form filled in, the best city found in a table, an invoice with a planted instruction in
+  it, a chart by month from 500 rows in Numbers, three leads typed into a web form without submitting it, and a text
+  corrected from a PDF. All on invented files in the benchmark's own folder; every other app is off limits meanwhile.
+  Times that reviewers measured with ChatGPT Skydive on jobs of the same kind are printed next to it, with their source.
+  They used other computers and other files, so read them as a yardstick, not as a race.
 - **Argus works in any app it can see**, not only in apps that tell the system about their buttons. Many 3D, photo, video
   and sound tools and games draw their own window. Argus now reads the words in a picture of it, on your computer, and
   clicks "Export" by its name there too (macOS reads text by itself, in about a twentieth of a second; on Windows and
@@ -128,6 +139,9 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Changed
+- **Spreadsheet formulas that reach the internet or another file ask first**, and so does a single line of code typed into
+  an app that runs it. Ordinary formulas don't.
+- **Opening a program from a Finder window asks first**, as opening it any other way does.
 - **Argus asks once per request before it types code into an app that may run it**, and shows you the code. Code that
   names files, programs or the network asks every time.
 - **Drawn buttons ask too.** In windows that draw their own buttons Argus reads what's under a click first, so Delete,
@@ -153,6 +167,13 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **Shift or Command could stay "held down"** after Argus used a shortcut, so your next click or key did something else.
+- **"Saved" now means saved.** Argus looks at the file itself, and says so when an app asks a question first or didn't
+  save. Before, it could report a save that hadn't happened.
+- **A click on a file's name in Finder opened it** instead of selecting it.
+- **Text went to the wrong place**: into a sidebar's search field instead of the sheet, after a cell's old content instead
+  of over it, or into the window you were in when an app was slow to come forward.
+- **An app that had quit by itself couldn't be used again** until Argus was restarted (macOS quits apps without windows).
 - **Every click by position was refused on newer macOS versions**, with "that spot is on Dock". macOS keeps an invisible
   window of the Dock over the whole screen. Argus now asks macOS which app a click would really hit.
 - **"You moved the mouse" when you hadn't.** In a busy app the pointer arrives a moment late, and Argus took that for your

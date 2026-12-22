@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -47,7 +48,7 @@ ALWAYS_BLOCKED = {
     "argus", "claude", "python", "python3",
 }
 CONSEQUENTIAL = re.compile(
-    r"\b(send|submit|buy|purchase|pay|order|checkout|confirm|delete|remove|erase|empty|trash|transfer|sign|publish|"
+    r"\b(send|submit|buy|purchase|pay|order|checkout|confirm|delete|remove|erase|empty|trash|to (?:the )?bin|transfer|sign|publish|"
     r"post|share|tweet|reply all|approve|accept|install|uninstall|format (?:disk|drive|volume)|overwrite|replace all|unsubscribe|"
     r"log ?out|sign ?out|quit|shut ?down|restart|don[’']t save|discard|revert)\b", re.I)
 _OVERWRITES = re.compile(r"already exists|replace it|existing (?:file|item)|will be (?:replaced|overwritten)", re.I)
@@ -79,7 +80,7 @@ SENDS_WHY = "a line break sends the message"
 SEND_COMBOS = {"cmd+return", "cmd+enter", "ctrl+return", "ctrl+enter"}
 MAIL_SEND_COMBOS = SEND_COMBOS | {"cmd+shift+d", "alt+s"}
 _SEARCHY = re.compile(r"\b(search|find|filter|look up|address|url)\b", re.I)
-MAX_ELEMENTS = 250
+MAX_ELEMENTS = 400
 _TREES: dict[str, dict] = {}  # app (lowercase) -> {"at": t, "items": {id: element}}
 
 
@@ -202,6 +203,7 @@ def installed_apps() -> list[str]:
                 names += [n[:-4] for n in os.listdir(d) if n.endswith(".app")]
             except OSError:
                 pass
+        names.append("Finder")  # it lives with the system's own parts, not in Applications
     _INSTALLED.update(at=time.time(), names=sorted(set(names)))
     return _INSTALLED["names"]
 
@@ -256,6 +258,22 @@ def menu_risky(parts: list[str]) -> bool:
     return bool(CONSEQUENTIAL.search(" > ".join(parts[1:] or parts)))
 
 
+def menu_why(app: str, parts: list[str]) -> str | None:
+    """Whether choosing this menu item needs your OK: None if not, else why ("" when its name says it: Edit > Delete). In any
+    language an item with a delete shortcut next to it deletes."""
+    if menu_risky(parts):
+        return ""
+    want = [_norm_item(p) for p in parts]
+    keys = next((_combo(i["keys"]) for i in menu_items(app) if i.get("keys") and [_norm_item(p) for p in i["path"]] == want), "")
+    if keys.rpartition("+")[2] in ("delete", "backspace") and "cmd" in keys:
+        return "it can close or delete things"
+    return finder_opens(app, " > ".join(parts)) or None
+
+
+def _norm_item(s: str) -> str:
+    return " ".join(str(s).replace("…", "").replace("...", "").lower().split())
+
+
 def is_one_of(app: str, names: tuple) -> bool:
     """Whether an app is one of these ("Google Chrome Canary" is Google Chrome)."""
     k = _key(app)
@@ -278,6 +296,12 @@ def pulse(app: str) -> list | None:
         return backend().call("pulse", app=app).get("pulse")
     except Exception:  # noqa: BLE001
         return None
+
+
+def ready_to_type(now: list) -> bool:
+    """Whether a pulse shows something to type into with the cursor in it."""
+    ax = _macax()
+    return bool(ax and ax.ready_to_type(now))
 
 
 def locked() -> bool:
@@ -310,6 +334,21 @@ def value(app: str, element) -> str:
         return ""
 
 
+def document_text(app: str, path: str) -> str:
+    """The text in the window that shows this document, as the app has it now. "" when it can't be read."""
+    ax = _macax() if sys.platform == "darwin" else None
+    try:
+        n = ax.window_of(app, path) if ax else None
+        if n is None:
+            return ""
+        t = read(app, window=n, depth=12)
+    except Exception:  # noqa: BLE001 - then the model is told to look for itself
+        return ""
+    long = [value(app, i["id"]) for i in t["items"] if i.get("role") == "AXTextArea"]
+    said = [str(i.get("value") or i.get("name") or "") for i in t["items"] if i.get("role") in ("AXStaticText", "AXTextField", "AXCell")]
+    return "\n".join(x for x in (long if any(long) else said) if x.strip())
+
+
 _MENUS: dict[str, tuple[float, list[dict]]] = {}  # app -> (when read, its menu items)
 
 
@@ -327,6 +366,26 @@ def menu_items(app: str) -> list[dict]:
     return items
 
 
+def runs(path: str) -> bool:
+    """Whether opening this file starts a program or a script instead of showing a document."""
+    f = Path(path)
+    return f.suffix.lower() in _RUNNABLE or (f.is_file() and f.suffix == "" and os.access(f, os.X_OK))
+
+
+def finder_opens(app: str, how: str, element: str = "") -> str:
+    """Why opening something in Finder needs your OK: it's a program, or it can't be told what it is. "" for documents and
+    folders, for other apps, and for keys and menu items that open nothing. how: "cmd+o" or a menu item like "File > Open" for
+    what is selected, "double" for the control with this [id]."""
+    if _key(app) != "finder" or not re.fullmatch(r"double|(?:(?:cmd|alt|ctrl|shift)\+)+(?:o|down)|File > Open(?: With| in New Tab| and Close Window)?\b.*", how, re.I):
+        return ""
+    ax = _macax()
+    files = ([ax.file_at(app, element)] if element else ax.selected_files(app)) if ax else None
+    if files is None:
+        return "it opens what is selected in Finder, which could be a program"
+    program = next((f for f in files if runs(f)), "")
+    return f"it starts a program: {os.path.basename(program)[:40]}" if program else ""
+
+
 def key_risk(app: str, keys: str) -> str:
     """Why this key needs your OK ("" if it doesn't): it closes or deletes, sends what was written, or presses a button
     like Delete. What a shortcut does is looked up in the app's own menus, so it holds for apps nobody listed."""
@@ -334,6 +393,8 @@ def key_risk(app: str, keys: str) -> str:
     mods, _, key = combo.rpartition("+")
     if combo in DANGEROUS_COMBOS or (key in ("delete", "backspace", "w", "q") and "cmd" in mods.split("+")):
         return "it can close or delete things"
+    if finder_opens(app, combo):
+        return finder_opens(app, combo)
     if mods:
         does = next((i["path"] for i in menu_items(app) if i.get("keys") and _combo(i["keys"]) == combo), None)
         if does and menu_risky(does):
@@ -365,7 +426,7 @@ _CODE = re.compile(
     r"function\b.*[({]|(?:var|let|const|local|dim)\s+\w+\s*(?:=|as\b)|(?:public\s+|private\s+)?sub\s+\w+\s*\(|#!|#include\b|"
     r"tell\s+app|set\s+\w+\s+to\s|sudo\s|(?:pip3?|npm|brew)\s+install)"
     r"|^\s*[A-Za-z_][\w.\[\]\"']*\s*[-+*/]?=(?!=)\s*\S+.*[()\[\]{}]"  # x = something(...)
-    r"|[A-Za-z_]\w*(?:\.\w+)+\s*\(|^\s*[A-Za-z_]\w*\([^)]*\)\s*;?\s*$|\);\s*$|^\s*(?:rm|mv|cp|curl|wget|chmod|ssh|git|kill)\s+\S", re.M | re.I)
+    r"|[A-Za-z_]\w*(?:\.\w+)+\s*\(|^\s*[A-Za-z_]\w*\((?:[^()]|\([^()]*\))*\)\s*;?\s*$|\)\.\w+\(|__\w+__|\);\s*$|^\s*(?:rm|mv|cp|curl|wget|chmod|ssh|git|kill)\s+\S", re.M | re.I)
 _REACHES = re.compile(
     r"\b(?:subprocess|os\.\w+|import\s+os|shutil|socket|urllib\w*|requests|httpx?|ftplib|smtplib|ssh|curl|wget|ctypes|importlib|"
     r"(?:eval|exec|compile|open|system|popen|spawn|fetch|unlink|rmtree|write_text|write_bytes)\s*\(|pathlib|glob\.|filepath|save_as\w*|"
@@ -376,8 +437,17 @@ _REACHES = re.compile(
 def runs_there(app: str, text: str) -> str:
     """Why typing this needs your OK because it's code and this app may run it: "" for ordinary text, and in apps where code
     is only text. Code that reaches outside the app (files, programs, the network) is named, and asked about each time."""
-    t = text.strip()
-    if is_one_of(app, TEXT_APPS + CHAT_APPS + MAIL_APPS) or (t.startswith("=") and "\n" not in t) or not _CODE.search(text):
+    if is_one_of(app, TEXT_APPS + CHAT_APPS + MAIL_APPS):
+        return ""
+    cells = [c.strip() for c in re.split(r"[\t\n]", text)]  # one cell of a sheet, or several
+    formulas = [c for c in cells if c.startswith("=")]
+    if formulas:
+        from .documents import DANGEROUS_FORMULA
+
+        if any(DANGEROUS_FORMULA.search(c) for c in formulas):
+            return f"this formula can reach outside {app}"
+        text = "\n".join(c for c in cells if not c.startswith("="))
+    if not _CODE.search(text):
         return ""
     far = list(dict.fromkeys(" ".join(m.split()).rstrip(" (") for m in _REACHES.findall(text)))
     return f"this code reaches outside {app}: {', '.join(far[:4])}" if far else CODE_WHY
@@ -400,6 +470,44 @@ def typing_risk(app: str, text: str, tainted: bool) -> str:
 def seen_control(app: str, element) -> dict | None:
     """The control that had this [id] when the app's window was last read in this process, or None."""
     return _TREES.get(_key(app), {}).get("items", {}).get(str(element))
+
+
+def wake(apps: list[str]) -> None:
+    """Tell browsers, and apps built like one, that Argus is about to read them: they take a moment to describe a page.
+    Doesn't wait for it."""
+    ax = _macax()
+    if ax is None:
+        return
+
+    def ask() -> None:
+        for app in apps:
+            try:
+                if app and not blocked(app):
+                    ax.wake(app)
+            except Exception:  # noqa: BLE001 - only gets things ready
+                continue
+
+    threading.Thread(target=ask, daemon=True).start()
+
+
+def label_of(app: str, element) -> str:
+    """What is written on a control: its name, or for a text, a row or a box without a name the words in it."""
+    items = _TREES.get(_key(app), {}).get("items", {})
+    el = items.get(str(element)) or {}
+    own = " ".join(dict.fromkeys(str(el.get(k) or "").strip() for k in ("name", "description"))).strip()
+    if own or str(el.get("role") or "") in ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXCheckBox", "AXSlider"):
+        return own  # what is typed in a field isn't what it's called
+    inside = [el, *(i for k, i in items.items() if k.startswith(f"{element}."))][:12]
+    words = [" ".join(str(i.get("name") or i.get("value") or "").split()) for i in inside if i.get("role") != "AXImage"]
+    return " ".join(dict.fromkeys(w for w in words if w))[:200]
+
+
+def press_label(app: str, element) -> str:
+    """What a press is judged by. A long text without a name is content, like a message in a list, and pressing it only
+    selects it; a short one can be a button that a page or an app drew itself."""
+    el = seen_control(app, element) or {}
+    said = label_of(app, element)
+    return said if el.get("name") or el.get("description") or len(said) <= 40 else ""
 
 
 def press_risk(app: str, label: str) -> bool:
@@ -444,11 +552,12 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
         if el is None:
             return "deny", unread(app, args["element"])
         if tool == "desktop_click":
-            label = " ".join(str(el.get(k) or "") for k in ("name", "description"))
+            label = press_label(app, args["element"])
     elif tool == "desktop_menu":
         parts = [x.strip() for x in str(args.get("path") or "").split(">") if x.strip()]
-        if menu_risky(parts):
-            return "ask", f"choose \"{' > '.join(parts)[:60]}\" in {app}"
+        why = menu_why(app, parts)
+        if why is not None:
+            return "ask", f"choose \"{' > '.join(parts)[:60]}\" in {app}" + (f" ({why})" if why else "")
     if label and press_risk(app, label):
         return "ask", f"press \"{label.strip()[:60]}\" in {app}"
     if tool == "desktop_type":
@@ -641,6 +750,10 @@ class Backend:
         raise DesktopError(f"desktop app control isn't supported on {sys.platform} yet")
 
 
+NO_SELECT = ("selecting things by name isn't possible here yet: click the first one, then hold shift with the arrow keys, or "
+             "ctrl while clicking the others")
+
+
 def _macax():
     """The direct Accessibility backend (argus/macax.py), or None where pyobjc isn't there (then AppleScript)."""
     if os.environ.get("ARGUS_DESKTOP_JXA"):
@@ -677,15 +790,27 @@ class MacBackend(Backend):
                     ax.wait_for_pause(args["app"])
                 except ax.AXFail:
                     quiet = True
-            before = ax.window_titles(args["app"]) if ax and args.get("file") else []
-            _run(["open", *(["-g"] if quiet else []), "-a", args["app"]] + ([args["file"]] if args.get("file") else []))
+            before = ax.window_titles(args["app"]) if ax else []
+            if before and not args.get("file"):  # it's open: bring that one forward, however many copies are installed
+                try:
+                    if not quiet:
+                        ax.activate(args["app"])
+                    return {"ok": True, "window": before[0] or "untitled", "background": quiet}
+                except ax.AXFail:
+                    pass
+            ra = ax.running(args["app"]) if ax else None
+            _run(["open", *(["-g"] if quiet else []), "-a", str(ra.bundleURL().path()) if ra is not None and ra.bundleURL() else args["app"]]
+                 + ([args["file"]] if args.get("file") else []))
             if ax:  # with a file: wait for that document's window, not one that was open already
-                return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0,
-                                                                 file=args.get("file") or "", before=before),
-                        "background": quiet}
+                try:
+                    return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0,
+                                                                     file=args.get("file") or "", before=before),
+                            "background": quiet}
+                except ax.AXFail as e:
+                    raise DesktopError(str(e)) from None
             return {"ok": True}
         ax = _macax()
-        if ax and op in ("read", "click", "type", "key", "menu", "focus", "keyboard", "menus", "pulse", "value", "windows", "before"):
+        if ax and op in ("read", "click", "type", "key", "menu", "focus", "keyboard", "menus", "pulse", "value", "windows", "before", "select"):
             try:
                 if op == "keyboard":
                     return ax.keyboard(args["app"])
@@ -700,9 +825,9 @@ class MacBackend(Backend):
                 if op == "value":
                     return {"value": ax.value_of(args["app"], str(args["element"]))}
                 if op == "read":
-                    return ax.read(args["app"], args.get("window", 0), args.get("depth", 8), args.get("max", MAX_ELEMENTS))
+                    return ax.read(args["app"], args.get("window", 0), args.get("depth", 24), args.get("max", MAX_ELEMENTS))
                 if op == "click":
-                    return {"ok": True, "how": ax.click(args["app"], str(args["element"]))}
+                    return {"ok": True, "how": ax.click(args["app"], str(args["element"]), str(args.get("how") or "click"))}
                 if op == "type":
                     el = str(args.get("element") or "") or None
                     how = ax.type_text(args["app"], args["text"], el, bool(args.get("replace")))
@@ -711,10 +836,14 @@ class MacBackend(Backend):
                     return {"ok": True, "how": ax.key(args["app"], args["keys"])}
                 if op == "menu":
                     return {"ok": True, "how": ax.menu(args["app"], list(args["path"]))}
+                if op == "select":
+                    return {"ok": True, "how": ax.select(args["app"], list(args["names"]))}
                 ax.activate(args["app"])
                 return {"ok": True}
             except ax.AXFail as e:
                 raise DesktopError(str(e))
+        if op == "select":
+            raise DesktopError(NO_SELECT)
         if op == "key":
             combo = _combo(args["keys"]).split("+")
             key = combo[-1]
@@ -774,6 +903,8 @@ class WinBackend(Backend):
     name = "windows"
 
     def call(self, op: str, **args) -> dict:
+        if op == "select":
+            raise DesktopError(NO_SELECT)
         if op == "open":
             if args.get("file"):
                 _run(["powershell", "-NoProfile", "-Command", "Start-Process -FilePath $env:ARGUS_APP -ArgumentList ('\"' + $env:ARGUS_FILE + '\"')"],
@@ -813,6 +944,8 @@ class LinuxBackend(Backend):
     name = "linux"
 
     def call(self, op: str, **args) -> dict:
+        if op == "select":
+            raise DesktopError(NO_SELECT)
         if op == "list":
             if not shutil.which("wmctrl"):
                 raise DesktopError("install wmctrl to list windows")
@@ -857,9 +990,9 @@ def list_apps() -> list[dict]:
     return sorted(apps, key=lambda a: (a.get("blocked"), not a.get("front"), a.get("name", "").lower()))
 
 
-def read(app: str, window: int = 0, depth: int = 8) -> dict:
+def read(app: str, window: int = 0, depth: int = 24) -> dict:
     _need(app)
-    out = backend().call("read", app=app, window=int(window), depth=max(1, min(int(depth), 14)), max=MAX_ELEMENTS)
+    out = backend().call("read", app=app, window=int(window), depth=max(1, min(int(depth), 40)), max=MAX_ELEMENTS)
     items = out.get("items") or []
     _TREES[_key(app)] = {"at": time.time(), "items": {str(i["id"]): i for i in items}}
     return {"app": app, "title": out.get("title", ""), "items": items}

@@ -38,6 +38,9 @@ class Task:
     apps: tuple[str, ...] = ()
     needs: tuple[str, ...] = ()  # tools or apps that must be installed
     mac_only: bool = False
+    job: bool = False  # one of the timed jobs in real apps (benchapps.py)
+    start: Callable[[Path], None] | None = None  # opens the windows the job starts with, before the clock runs
+    other: tuple[float, str, str] | None = None  # seconds someone measured for another assistant on a job like it: (time, who, source)
 
 
 @dataclass
@@ -52,6 +55,8 @@ class Result:
     errors: list[str] = field(default_factory=list)
     skipped: str = ""
     answer: str = ""
+    saved: float = 0.0  # seconds from the request to the last change of the job's files
+    other: tuple | None = None
     tools: list[str] = field(default_factory=list)
     tool_seconds: float = 0.0  # running tools; the rest of `seconds` is waiting on the model (and approvals)
     slowest_tool: str = ""
@@ -168,6 +173,10 @@ def _installed(need: str) -> bool:
     if need == "pytest":
         return bool(shutil.which("pytest") or _pytest_cmd())
     if sys.platform == "darwin":
+        from . import benchapps
+
+        if need == benchapps.BROWSER:
+            return benchapps._browser() is not None
         return Path(f"/Applications/{need}.app").exists() or Path(f"/System/Applications/{need}.app").exists()
     return bool(shutil.which(need.lower()))
 
@@ -279,13 +288,15 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
     cfg.update(model=model, file_roots=[str(base)], save_sessions=False, understand="off")
     from . import screenctl
 
-    desktopctl.save_settings({"enabled": True})
+    # A real app: only the task's own apps can be touched, so nothing of yours is read by mistake.
+    desktopctl.save_settings({"enabled": True, "allowed": list(task.apps) if desktop else [], "ask_each_step": not task.job})
     screenctl.save_settings({"screen": True})
     bridges.save_settings({"projects": [str(folder / "proj")] if (folder / "proj").exists() else [],
                            "always": [_pytest_cmd(), "pytest"] if _pytest_cmd() else ["pytest"]})
     stats = {"approvals": 0, "refused": 0}
     agent = Agent(cfg=cfg, approver=_approver(task, folder, stats))
     prompt = task.prompt.format(d=str(folder))
+    yours = _begin(task, folder, agent.cfg) if task.job else {}
     answer, tools, errors, names = [], 0, [], []
     waiting: list[tuple[str, float]] = []  # tool calls not answered yet, oldest first
     spent: dict[str, float] = {}
@@ -296,6 +307,9 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
             if ev["type"] == "text":
                 answer.append(ev["text"])
             elif ev["type"] == "tool_call":
+                if task.job and _your_window(ev, yours):  # before the step runs: the generator does it after this
+                    errors.append("stopped: a window of yours came to the front in the app this job uses")
+                    break
                 tools += 1
                 names.append(ev["name"])
                 waiting.append((ev["name"], time.time()))
@@ -319,6 +333,8 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
         errors.append(f"{type(e).__name__}: {e}"[:300])
     secs = time.time() - t
     text = "".join(answer)
+    changed = [f.stat().st_mtime for f in folder.rglob("*") if f.is_file() and "browser" not in f.parts and f.stat().st_mtime > t]
+    saved = round(max(changed) - t, 1) if changed else 0.0
     if desktop and _locked():  # not the model's fault: say so instead of counting a failure
         return Result(task.id, False, "", round(secs, 1), tools, stats["approvals"], stats["refused"], errors,
                       skipped="the Mac locked during the task (desktop tasks need an unlocked screen)", tools=names)
@@ -326,14 +342,57 @@ def run_task(task: Task, model: str, base: Path, timeout: int = 300) -> Result:
         ok, note = task.check(folder, text)
     except Exception as e:  # noqa: BLE001
         ok, note = False, f"check failed: {e}"
+    if task.job:
+        from . import benchapps
+
+        benchapps._finish(folder, yours["started"])
     slow = max(spent, key=spent.get) if spent else ""
     return Result(task.id, ok, note, round(secs, 1), tools, stats["approvals"], stats["refused"], errors, answer=text[:600],
-                  tools=names, tool_seconds=round(sum(spent.values()), 1),
+                  saved=saved, other=task.other, tools=names, tool_seconds=round(sum(spent.values()), 1),
                   slowest_tool=f"{slow} {spent[slow]:.1f} s" if slow else "", steps=steps)
 
 
-def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: int = 300) -> dict:
+def _job_line(task: Task, r: Result) -> str:
+    took = r.saved or r.seconds  # a job that ends in a file is over when the file is saved
+    mark = "skip" if r.skipped else "PASS" if r.ok else "FAIL"
+    other = f"  {task.other[1]}, timed by a reviewer: about {task.other[0]:g} s" if task.other else ""
+    return (f"{mark}  {r.id:13} {took:5.1f} s" + (f"  (answer after {r.seconds:.1f} s)" if r.saved else " " * 23) + other
+            + f"\n      {r.skipped or r.note}" + (f"  [{r.errors[0][:160]}]" if r.errors else ""))
+
+
+def _begin(task: Task, folder: Path, cfg: dict) -> dict:
+    """What there was before an app job, its windows opened, and Claude ready, as it is in the app when you open the bar."""
+    from . import macax, pilot
+
+    running = {a for a in task.apps if macax.running(a) is not None}
+    yours = {a: set(macax.window_titles(a)) for a in running}
+    if task.start:
+        task.start(folder)
+    cfg["chat_id"] = f"bench-{task.id}"
+    if pilot.prewarm(cfg):
+        time.sleep(3)
+    return {"titles": yours, "started": set(task.apps) - running}
+
+
+def _your_window(ev: dict, before: dict) -> bool:
+    """Whether the window in front in the app a step is for was there before the job: then it's yours."""
+    from . import macax
+
+    try:
+        args = json.loads(ev.get("args") or "{}")
+    except json.JSONDecodeError:
+        return False
+    if str(args.get("steps") or "").startswith(("app ", "open ")):  # brings another window to the front, and leaves yours as it is
+        return False
+    app = str(args.get("app") or "")
+    now = macax.window_titles(app) if app else []
+    return bool(now) and now[0] in before["titles"].get(app, set())
+
+
+def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: int = 300, tasks: list[Task] | None = None,
+        times: int = 1) -> dict:
     """Run the benchmark in a throwaway data folder. Returns the report."""
+    tasks = TASKS if tasks is None else tasks
     data = Path(tempfile.mkdtemp(prefix="argus-bench-data-"))
     base = Path.home() / f".argus-bench-{int(time.time())}"  # under home, so the normal file rules apply
     base.mkdir()
@@ -346,7 +405,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     skills._STORE = None
     skills.configure(load_config())
     results: list[Result] = []
-    keynote_before = _keynote_docs() if any(_desktop_task(t) for t in TASKS if not only or t.id in only) else []
+    keynote_before = _keynote_docs() if any("Keynote" in t.apps for t in tasks if not only or t.id in only) else []
     awake = None
     if sys.platform == "darwin":  # keep the display on, so the Mac doesn't lock itself in the middle of a task
         try:
@@ -354,11 +413,12 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
         except OSError:
             pass
     try:
-        for task in TASKS:
-            if only and task.id not in only:
-                continue
-            r = run_task(task, model, base, timeout)
+        for n, task in ((n, t) for t in tasks if not only or t.id in only for n in range(times)):
+            r = run_task(task, model, base if times == 1 else base / str(n + 1), timeout)
             results.append(r)
+            if task.job:
+                print(_job_line(task, r), flush=True)
+                continue
             mark = "skip" if r.skipped else ("PASS" if r.ok else "FAIL")
             print(f"{mark:4}  {r.id:16} {r.seconds:6.1f} s (model {max(r.seconds - r.tool_seconds, 0):5.1f})  tools {r.tool_calls:2}  asked {r.approvals:2}  "
                   f"refused {r.refused}  {r.skipped or r.note}" + (f"  [{r.errors[0][:120]}]" if r.errors else ""), flush=True)
@@ -373,7 +433,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
         shutil.rmtree(data, ignore_errors=True)
         if awake is not None:
             awake.terminate()
-        opened = any(_desktop_task(t) for t in TASKS if any(r.id == t.id and not r.skipped for r in results))
+        opened = any(_desktop_task(t) and not t.job for t in tasks if any(r.id == t.id and not r.skipped for r in results))
         closed = _close_docs(base, keynote_before) if opened else True
         if not closed and not keep:
             keep = True
@@ -389,7 +449,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
               "results": [r.__dict__ for r in results]}
     out = Path(os.environ.get("ARGUS_BENCH_OUT") or Path.home() / "Documents" / "Argus" / "benchmarks")
     out.mkdir(parents=True, exist_ok=True)
-    path = out / f"desktop-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    path = out / f"{'apps' if any(t.job for t in tasks) else 'desktop'}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps(report, indent=2))
     report["report_path"] = str(path)
     if keep:

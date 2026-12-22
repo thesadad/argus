@@ -29,6 +29,7 @@ def mac_front(monkeypatch):
     monkeypatch.setattr(macax, "running", lambda app: _App(200))
     monkeypatch.setattr(macax, "is_front", lambda ra: st["front"] == ra.processIdentifier())
     monkeypatch.setattr(macax, "front_pid", lambda: st["front"])
+    monkeypatch.setattr(macax, "keyboard_pid", lambda: st["front"])
 
     def activate(app, wait=1.5):
         st["events"].append(("activate", app, round(time.time(), 2)))
@@ -209,6 +210,7 @@ def test_opening_an_app_while_you_work_keeps_it_behind(monkeypatch):
     cmds = []
     monkeypatch.setattr(desktopctl, "_run", lambda cmd, **kw: cmds.append(cmd) or "")
     monkeypatch.setattr(macax, "busy", lambda: True)
+    monkeypatch.setattr(macax, "running", lambda app: None)
     monkeypatch.setattr(macax, "window_titles", lambda app: [])
     monkeypatch.setattr(macax, "wait_for_window", lambda app, timeout=10.0, **kw: "note.txt")
     r = desktopctl.MacBackend().call("open", app="TextEdit", file="/tmp/note.txt")
@@ -218,6 +220,32 @@ def test_opening_an_app_while_you_work_keeps_it_behind(monkeypatch):
     monkeypatch.setattr(macax, "wait_for_pause", lambda app: None)
     desktopctl.MacBackend().call("open", app="TextEdit", file="/tmp/note.txt")
     assert cmds[-1] == ["open", "-a", "TextEdit", "/tmp/note.txt"]  # you're watching: it comes to the front
+
+
+@mac
+def test_an_app_that_is_open_comes_forward_instead_of_a_second_copy_of_it(monkeypatch):
+    from argus import macax
+
+    class Url:
+        def path(self):
+            return "/Volumes/Tools/TextEdit.app"
+
+    class Ra(_App):
+        def bundleURL(self):
+            return Url()
+
+    cmds, forward = [], []
+    monkeypatch.setattr(desktopctl, "_run", lambda cmd, **kw: cmds.append(cmd) or "")
+    monkeypatch.setattr(macax, "busy", lambda: False)
+    monkeypatch.setattr(macax, "wait_for_pause", lambda app: None)
+    monkeypatch.setattr(macax, "running", lambda app: Ra(200))
+    monkeypatch.setattr(macax, "activate", lambda app: forward.append(app))
+    monkeypatch.setattr(macax, "window_titles", lambda app: ["note.txt"])
+    monkeypatch.setattr(macax, "wait_for_window", lambda app, timeout=10.0, **kw: "other.txt")
+    assert desktopctl.MacBackend().call("open", app="TextEdit")["window"] == "note.txt"
+    assert (cmds, forward) == ([], ["TextEdit"])
+    desktopctl.MacBackend().call("open", app="TextEdit", file="/tmp/other.txt")  # in the copy that runs, not in another one
+    assert cmds == [["open", "-a", "/Volumes/Tools/TextEdit.app", "/tmp/other.txt"]]
 
 
 class _Keys:
@@ -256,28 +284,35 @@ def test_cursor_keys_move_the_cursor_through_accessibility_without_the_front(mac
 
 
 @mac
-def test_save_goes_through_the_apps_scripting_only_when_macos_allows_it(mac_front, monkeypatch):
+def test_save_goes_through_the_apps_scripting_only_when_macos_allows_it(mac_front, monkeypatch, tmp_path):
     from argus import macax
 
     class Ra(_App):
         def bundleIdentifier(self):
             return "com.apple.TextEdit"
 
-    calls = []
+    calls, note = [], tmp_path / "note.txt"
+    note.write_text("before")
 
     class Done:
         returncode, stdout = 0, "saved\n"
 
+    def run(cmd, **kw):
+        calls.append(cmd)
+        note.write_text(f"saved {len(calls)} times")
+        return Done()
+
     monkeypatch.setattr(macax, "running", lambda app: Ra(200))
-    monkeypatch.setattr(macax, "doc_path", lambda app: "/tmp/note.txt")
-    monkeypatch.setattr(macax.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done())
+    monkeypatch.setattr(macax, "doc_path", lambda app: str(note))
+    monkeypatch.setattr(macax, "asks", lambda app: "")
+    monkeypatch.setattr(macax.subprocess, "run", run)
     monkeypatch.setattr(desktopctl, "may_prompt", lambda: False)
 
     monkeypatch.setattr(macax, "automation_allowed", lambda bid: 0)
     assert macax.key("TextEdit", "cmd+s") == "Saved note.txt"
     assert macax.menu("TextEdit", ["File", "Save"]) == "Saved note.txt"
     assert calls[0][:4] == ["osascript", "-l", "JavaScript", "-e"] and calls[0][5] == "com.apple.TextEdit"
-    assert "/tmp/note.txt" in calls[0][6:] and mac_front["events"] == []
+    assert str(note) in calls[0][6:] and mac_front["events"] == []
 
     monkeypatch.setattr(macax, "automation_allowed", lambda bid: -1744)  # macOS would ask, and Argus may not ask now
     assert macax.save_quietly("TextEdit") == "" and len(calls) == 2

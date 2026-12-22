@@ -432,27 +432,32 @@ def cmd_bip(rest: list[str]) -> None:
 
 
 def cmd_bench(rest: list[str]) -> None:
-    """argus bench desktop [--model M] [--only a,b] [--keep] [--timeout S]: real desktop tasks, checked automatically."""
+    """argus bench desktop|apps [--model M] [--only a,b] [--times N] [--keep] [--timeout S]: real tasks, checked automatically."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="argus bench")
-    ap.add_argument("suite", choices=["desktop"])
+    ap.add_argument("suite", choices=["desktop", "apps"], help="desktop: tasks with apps and tools; apps: timed everyday jobs in real apps")
     ap.add_argument("--model", help="model to test (default: your configured model)")
     ap.add_argument("--only", default="", help="comma-separated task ids")
     ap.add_argument("--keep", action="store_true", help="keep the task files")
+    ap.add_argument("--times", type=int, default=1, help="how often to do each")
     ap.add_argument("--timeout", type=int, default=300, help="seconds per task")
     ap.add_argument("--list", action="store_true", help="list the tasks")
     a = ap.parse_args(rest)
     from . import bench
 
+    from .benchapps import JOBS
+
+    tasks = JOBS if a.suite == "apps" else bench.TASKS
     if a.list:
-        for t in bench.TASKS:
+        for t in tasks:
             print(f"{t.id:16} {t.prompt.format(d='<folder>')}")
         return
     model = a.model or load_config()["model"]
-    print(f"Argus desktop benchmark with {model}. Runs in its own data folder on throwaway files; approves only steps "
-          "inside the benchmark. Takes a few minutes.\n")
-    r = bench.run(model, [x for x in a.only.split(",") if x] or None, a.keep, a.timeout)
+    print((f"Everyday jobs in real apps with {model}. Take your hands off the mouse and watch; moving it stops the job.\n"
+           if a.suite == "apps" else f"Argus desktop benchmark with {model}.")
+          + " Runs in its own data folder on throwaway files; approves only steps inside the benchmark. Takes a few minutes.\n")
+    r = bench.run(model, [x for x in a.only.split(",") if x] or None, a.keep, a.timeout, tasks, max(1, min(a.times, 20)))
     print(f"\n{r['passed']}/{r['ran']} passed, median {r['median_seconds']} s per task. Report: {r['report_path']}")
 
 

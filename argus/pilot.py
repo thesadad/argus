@@ -38,13 +38,15 @@ MAX_COMMANDS = 120    # commands run for one request
 MAX_SECONDS = 900
 MAX_FAILS = 4         # steps in a row that didn't work: then it says so instead of trying on
 WINDOW_CHARS = 9000   # of a window's text for the model
+MENU_CHARS = 7000     # of an app's menus, told once
+SUBMENU_CHARS = 220   # of what is in one submenu
 TEXT_CHARS = 3000     # of the text in a document
 KEEP_WARM = 240       # seconds a Claude process waits for your next request in the same chat
 SILENCE = 60          # seconds without a word from the model: give up
 LOCAL_WAIT = 120      # seconds a model on this computer gets for its first command
 FOLLOW_UP = 900       # seconds in which "now make it bold" still means the app you were just in
 
-COMMANDS = ("app", "open", "menu", "key", "press", "type", "click", "double", "right", "drag", "scroll", "move", "wait",
+COMMANDS = ("app", "open", "menu", "key", "press", "type", "select", "click", "double", "right", "drag", "scroll", "move", "wait",
             "look", "see", "say", "ask", "done", "pass")
 LINE = re.compile(rf"^\s*(?:[-*•]\s+|\d+[.)]\s+)?({'|'.join(COMMANDS)})\b[:\s]*(.*)$", re.I)
 
@@ -52,20 +54,21 @@ SYSTEM = """You work in apps on the user's {computer} for them, quickly and prec
 
 Commands
 app NAME - open or switch to an app; the lines after it are for that app
-open ~/folder/file - open a document in this app
+open ~/folder/file - open a document in this app, or bring its window to the front. To write into a file that exists, open it; never make a new document for it
 menu File > Export To > PDF… - choose an item from the app's menus as you are shown them. A menu drawn inside the window isn't one of these: click it like a button
 key {save} - press a shortcut or a key: return, tab, escape, space, delete, up, down, left, right, pageup, pagedown. {moves}
 type TEXT - type where the cursor is; \\n starts a new line
-type [0.2] TEXT - type into that control
+type [12] TEXT - type into the control with this number
 type <<<
 several lines of text or code, exactly as they should be
 >>> - for anything long, or where spaces at the start of a line matter
-click [0.3.1] - press that control
+select "photo-*", "notes.txt" - select these by what they say, in a list (files, messages, layers, rows): then a shortcut or a menu item works on them. * stands for anything. In a text, select "the old words" and then type puts new ones in their place
+click [12] - press that control, or select that row. The numbers are the ones you are shown; each belongs to its app, so a step on another app's number switches to it by itself
 click "Save" - press the control with this label, also one that is about to appear, like a button in a dialog you just opened. Works for any words you see in the picture too
 click 412 230 (or double, right) - at that spot in the picture
 drag 100 200 400 200 - from one spot to another
 scroll 400 300 5 - at that spot; + is down, - is up
-wait 1 - seconds
+wait 3 - seconds. Only for something slow, like a page that loads: after every step Argus already waits until the app has reacted
 look - get the window as it is now, then go on
 see - the same with a picture
 say TEXT - tell the user something while you work (rarely needed)
@@ -75,12 +78,15 @@ pass - this isn't work in an app (a general question, research, writing a file, 
 
 How to work
 - Write every step you are sure of in one reply, then "done". Use "look" instead when you have to see what happened first: a dialog, a search result, a page, a value you were asked for.
-- Shortcuts and menus are quicker and surer than clicking. An [id] or a "label" is surer than a spot in the picture. [ids] change when the window changes: after a step that opens or closes something, use labels or look.
+- Before many small steps, look for one that does it all: select everything it is for, then a menu item that works on a selection. Leave the clipboard alone where you can: the user may have something in it.
+- Shortcuts and menus are quicker and surer than clicking. A [number] or a "label" is surer than a spot in the picture. Numbers can change when the window changes: after a step that opens or closes something, use labels or look.
+- In a sheet, type over a whole block at once from its first cell: a tab between cells, a new line for each row. Totals by month, person or product, and charts of them, don't need formulas: click the table, make a pivot table from it with the menu, tick its fields, and insert the chart while that table is selected.
 - Some apps draw their own window. Then you get a picture, and the words in it with their positions. Keys often go to the part of the window the pointer is over, so click there first.
 - Many apps can be scripted from the inside: a script or macro editor, a console, a command line, formulas. For work that would take dozens of clicks (building a scene or a drawing, changing many cells, layers or files) that is how an expert does it: open the app's own editor, type the script as a block, run it with the app's shortcut or button, then look at the result and at any error. The user is asked once before code runs. Keep to the app itself: no files, programs or network from a script.
 - If the user wants to watch, first arrange the window so the result is large and easy to see while you work, then go in stages of 10 to 50 lines that each show something new, with "see" after each and a short "say" now and then.
 - Something made for the eye (a drawing, a scene, a character, a page) deserves care. Decide first what makes it appealing: a clear idea with personality, proportions, colors that go together, light, a pose or composition with life. A handful of basic shapes is a sketch, not a result: join and round the forms, and add the details that make it believable. Judge each picture like a strict art director: what is missing, floating, sunk in, stiff, out of proportion or dull? Put that right, at least twice, and end with the best view of it on screen.
 - If a step didn't work you get the reason and the window. Try another way. After two tries, say what didn't work with "done".
+- Do what was asked and leave the rest as it is. A new document that has no file yet can stay open unsaved: only save it, export it or close windows when the user asked for that.
 - "done" says only what happened or what you saw, in the user's language. Never claim more.
 - Before anything is sent, bought, deleted or published, the user is asked automatically: write that step on its own line. If they say no, don't look for another way: finish with "done".
 - Never type passwords, codes or card numbers.
@@ -408,29 +414,156 @@ _BOXES = {"group", "unknown", "layoutarea", "splitgroup", "scrollarea", "pane", 
           "outline", "table", "list", "webarea", "browser", "grid", "column", "layoutitem"}
 
 
-def window_text(t: dict, values: dict[str, str] | None = None) -> str:
-    """A window as short lines, "[0.3] button "Save"": what can be used or read, without the boxes around it."""
-    lines, size = [], 0
+_WINDOW_BUTTONS = ("AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton")  # key cmd+w and the like do that
+_SELECTED = {"row", "outlinerow", "tablerow", "listitem", "treeitem", "dataitem", "table", "image", "layoutitem"}
+_ROWS = {"row", "outlinerow", "tablerow", "listitem", "treeitem", "dataitem"}
+_SAID = {"statictext", "text", "label", "cell", "tablecell", "group", "unknown", "custom", "layoutitem", "heading"}  # in a row: only what it says
+
+
+class Ids:
+    """Short numbers for the controls of one request: "[12]" is written much quicker than "[0.0.2.0.0.5.0.1]". A control
+    keeps its number for as long as it keeps its place in the window."""
+
+    def __init__(self):
+        self.numbers, self.places = {}, {}
+
+    def short(self, app: str, id_: str) -> str:
+        at = (desktopctl._key(app), str(id_))
+        if at not in self.numbers:
+            self.numbers[at] = str(len(self.numbers) + 1)
+            self.places[self.numbers[at]] = (app, str(id_))
+        return self.numbers[at]
+
+    def app(self, number: str) -> str:
+        """The app a number belongs to, "" when it isn't one of ours."""
+        return self.places.get(number, ("", ""))[0]
+
+    def full(self, app: str, number: str) -> str:
+        if "." in number:
+            return number
+        if desktopctl._key(self.app(number)) != desktopctl._key(app):
+            raise DesktopError(f"there's no [{number}] in {app}'s window. Use the numbers of the last look, or a \"label\"")
+        return self.places[number][1]
+
+    def written(self, app: str, text: str) -> str:
+        """A message with the short numbers in it, as the model knows them."""
+        return re.sub(r"\[(\d+(?:\.\d+)+)\]", lambda m: f"[{self.short(app, m.group(1))}]", text)
+
+
+def _raw(i: dict) -> str:
+    return re.sub(r"^AX", "", i.get("role") or "").lower().replace(" ", "")
+
+
+def _control(i: dict, number: str, value: str) -> str:
+    """One control as the model reads it: [12] button "Save" (greyed out)."""
+    raw, label = _raw(i), " ".join(str(i.get("name") or i.get("description") or "").split())
+    role = "search field" if i.get("subrole") == "AXSearchField" else _ROLES.get(raw, raw or "element")
+    line = f"[{number}] {role}" + (f" \"{label[:100]}\"" if label else "")
+    if raw in ("checkbox", "radiobutton", "switch", "toggle") and value in ("0", "1"):
+        line += " (on)" if value == "1" else " (off)"
+    elif raw == "disclosuretriangle":
+        line += " (open)" if value == "1" else " (closed)"
+    elif value and value != label and not value.startswith("AX"):
+        line += " = " + json.dumps(value[:TEXT_CHARS], ensure_ascii=False)
+    if i.get("subrole") in ("AXSecureTextField", "password"):
+        line += " (password: never type here)"
+    if i.get("rows"):
+        line += " (rows {from} to {to} of {of} are ".format(**i["rows"]) + ("listed)" if i["rows"].get("cut") else "in view)")
+    return line + _state(i)
+
+
+def _state(i: dict) -> str:
+    return "".join(f" ({w})" for w, on in (("greyed out", i.get("enabled") is False), ("selected", i.get("selected") and _raw(i) in _SELECTED),
+                                           ("has the cursor", i.get("focused"))) if on)
+
+
+def _row(row: dict, cells: list[dict], number, value) -> str:
+    """A row of a list or table on one line: what is written in it, and what in it can be used by itself."""
+    me, said, icons = number(row), [], []
+    boxes = {str(c["id"]).rsplit(".", 1)[0] for c in cells}
+    for c in cells:
+        raw = _raw(c)
+        text = " ".join(str(c.get("name") or c.get("description") or value(c) or "").split())[:120]
+        if raw == "image":
+            icons.append(text)
+        elif raw not in _SAID:
+            said.append(_control(c, number(c), value(c)))
+        elif text and raw in ("cell", "tablecell") and str(c["id"]) not in boxes:  # a cell of a sheet can be clicked by itself
+            said.append(f"[{number(c)}] " + re.sub(r"(?:, (?:Column|Row) header cell)+$", "", text) + ("" if not c.get("focused") else " (has the cursor)"))
+        elif text and text not in said:
+            said.append(text)
+    name = " ".join(str(row.get("name") or row.get("description") or "").split())[:100]
+    said = said or [x for x in icons if x][:1]
+    if not (said or name):
+        return ""
+    return f"[{me}] row" + (f" {name}" if name else "") + (": " + " | ".join(said) if said else "") + _state(row)
+
+
+MORE_ROWS = "(more rows: scroll to see them)"
+
+
+def _alike(found: list[tuple[dict, list[dict]]], n: int, value) -> int:
+    """Where a run of controls ends that differ only in a number or a letter: the days of a month, the rows of a sheet."""
+    def looks(i: dict) -> tuple:
+        name = " ".join(str(i.get("name") or i.get("description") or "").split())
+        return (_raw(i), str(i["id"]).rsplit(".", 1)[0], re.sub(r"\d+|\b[A-Z]{1,2}\b", "#", name), value(i), i.get("enabled"), i.get("selected"), i.get("focused"))
+
+    first, end = looks(found[n][0]), n + 1
+    while "#" in first[2] and end < len(found) and not found[end][1] and looks(found[end][0]) == first:
+        end += 1
+    return end
+
+
+def window_text(t: dict, values: dict[str, str] | None = None, ids: Ids | None = None) -> str:
+    """A window as short lines, "[3] button "Save"": what can be used or read, without the boxes around it. A row of a list
+    or table is one line."""
+    def number(i: dict) -> str:
+        return ids.short(t.get("app", ""), i["id"]) if ids else str(i["id"])
+
+    def value(i: dict) -> str:
+        return (values or {}).get(str(i["id"])) or str(i.get("value") if i.get("value") is not None else "")
+
+    found: list[tuple[dict, list[dict]]] = []  # each control, and for a row what is in it
+    rows: list[tuple[dict, list[dict]]] = []
     for i in t["items"]:
-        raw = re.sub(r"^AX", "", i.get("role") or "").lower()
-        label = " ".join(str(i.get("name") or i.get("description") or "").split())
-        value = (values or {}).get(str(i["id"])) or str(i.get("value") if i.get("value") is not None else "")
-        if raw in _BOXES and not label and not value:
+        while rows and not str(i["id"]).startswith(str(rows[-1][0]["id"]) + "."):
+            rows.pop()
+        if rows and _raw(i) not in _ROWS:
+            rows[-1][1].append(i)
             continue
-        if raw == "window":
+        found.append((i, []))
+        if _raw(i) in _ROWS:
+            rows.append(found[-1])
+    lines, size, skip = [], 0, 0
+    listed: dict[str, int] = {}  # what each list or table has used of the room, so that it doesn't push out the toolbars
+    names = [" ".join(str(i.get("name") or i.get("description") or value(i) or "").split()) for i, _ in found]
+    for n, (i, cells) in enumerate(found):
+        if n < skip:
             continue
-        role = "search field" if i.get("subrole") == "AXSearchField" else _ROLES.get(raw, raw or "element")
-        line = f"[{i['id']}] {role}" + (f" \"{label[:100]}\"" if label else "")
-        if raw in ("checkbox", "radiobutton", "switch", "toggle") and value in ("0", "1"):
-            line += " (on)" if value == "1" else " (off)"
-        elif value and value != label:
-            line += " = " + json.dumps(value[:TEXT_CHARS], ensure_ascii=False)
-        if i.get("subrole") in ("AXSecureTextField", "password"):
-            line += " (password: never type here)"
-        line += "".join(f" ({w})" for w, on in (("greyed out", i.get("enabled") is False), ("has the cursor", i.get("focused"))) if on)
+        raw = _raw(i)
+        if raw == "statictext" and names[n] and names[n] in (names[n - 1] if n else "", *names[n + 1:n + 2]):
+            continue  # the words of the heading before it, or of the field after it
+        if raw == "window" or i.get("subrole") in _WINDOW_BUTTONS or raw in _BOXES and not (i.get("name") or i.get("description") or value(i) or i.get("rows")):
+            continue
+        line = _row(i, cells, number, value) if raw in _ROWS else _control(i, number(i), value(i))
+        if not line:
+            continue
+        same = _alike(found, n, value) if raw not in _ROWS else n
+        if same - n >= 5:  # "Row 1", "Row 2" … "Row 40" on one line
+            numbers = [number(f[0]) for f in found[n:same]]
+            ends = [x.rsplit(".", 1)[-1] for x in (numbers[0], numbers[-1])]
+            if int(ends[1]) - int(ends[0]) == same - n - 1:
+                line, skip = f"{line} … [{numbers[-1]}] \"{names[same - 1][:100]}\"", same
+        if raw in _ROWS:
+            box = str(i["id"]).rsplit(".", 1)[0]
+            listed[box] = listed.get(box, 0) + len(line) + 1
+            if listed[box] > WINDOW_CHARS // 2:
+                if lines[-1] != MORE_ROWS:
+                    lines.append(MORE_ROWS)
+                continue
         size += len(line) + 1
         if size > WINDOW_CHARS:
-            lines.append(f"(and {len(t['items']) - len(lines)} more)")
+            lines.append(f"(and {len(found) - n} more)")
             break
         lines.append(line)
     return "\n".join(lines) or "(nothing in this window can be read as text)"
@@ -456,8 +589,9 @@ def _words_in(shot) -> str:
     return "Words in the picture, each with its middle: " + " · ".join(said) if said else ""
 
 
-def _look(app: str, brain, picture: bool) -> tuple[str, Path | None]:
-    """The app's window for the model: text, plus a picture when asked for or when the text says too little."""
+def _look(app: str, brain, picture: bool, ids: Ids | None = None) -> tuple[str, Path | None]:
+    """The app's window for the model: text, plus a picture when asked for or when the text says too little. Without a
+    `brain`, as for a second app: only the text."""
     shot = None
     if desktopctl.window_count(app) == 0:  # reading would bring the app forward to look for one
         return f"{app} is open but has no window: open a document, or make a new one.", None
@@ -469,11 +603,11 @@ def _look(app: str, brain, picture: bool) -> tuple[str, Path | None]:
                 full = desktopctl.value(app, i["id"])
                 if full:
                     values[str(i["id"])] = full
-        text = f"{app}, window \"{t['title']}\":\n" + window_text(t, values)
+        text = f"{app}, window \"{t['title']}\":\n" + window_text(t, values, ids)
         few = _says_little(t["items"])
     except DesktopError as e:
         text, few = f"{app}: {e}", False
-    if picture or few:
+    if brain is not None and (picture or few):
         if not screenctl.settings()["screen"]:
             text += "\n\n(No picture: the user has \"See the screen\" switched off in Settings → Desktop apps.)"
         else:
@@ -485,21 +619,39 @@ def _look(app: str, brain, picture: bool) -> tuple[str, Path | None]:
                     text += "\n" + _words_in(shot)
             except DesktopError as e:
                 text += f"\n\n(No picture: {e})"
-    return security.wrap_untrusted(security.redact(text), f"the {app} window"), Path(shot.path) if shot and brain.sees else None
+    return security.wrap_untrusted(security.redact(text), f"the {app} window"), Path(shot.path) if shot and brain and brain.sees else None
+
+
+# Menus that list what the person has or did (pages, files, devices, people) rather than what the app can do.
+_THEIRS = re.compile(r"(?i)(open recent|recent|history|bookmarks|favou?rites|profiles?|people|accounts?|share|services|"
+                     r"(import|insert) from|<<import)\b")
 
 
 def menu_text(app: str) -> str:
-    """The app's menus with their shortcuts, read from the app itself. "" when it has none to read."""
-    tops: dict[str, list[str]] = {}
+    """The app's menus with their shortcuts and what is in short submenus, read from the app itself. "" when it has none to
+    read. Without the names of someone's pages, files or devices."""
+    tops: dict[str, list[tuple[str, bool]]] = {}
+    inside: dict[tuple[str, str], list[str]] = {}
     for it in desktopctl.menu_items(app):
-        path = it["path"]
-        if re.search(r"[\"“”„«»]", path[-1]) or path[1:2] == ["Services"]:  # names a file that was selected just then
+        path, keys = it["path"], f" ({it['keys']})" if it["keys"] else ""
+        if re.search(r"[\"“”„«»]", path[-1]) or not keys and any(_THEIRS.match(p) for p in path[:-1]):
             continue
         if len(path) == 2:
-            tops.setdefault(path[0], []).append(path[1] + (f" ({it['keys']})" if it["keys"] else " ▸" if it.get("sub") else ""))
-        elif len(path) == 3 and it["keys"] or (len(path) == 3 and path[1].startswith(("Export", "Insert", "Convert", "New"))):
-            tops.setdefault(path[0], []).append(f"{path[1]} > {path[2]}" + (f" ({it['keys']})" if it["keys"] else ""))
-    return "\n".join(f"{top}: " + ", ".join(names[:45]) for top, names in tops.items() if top not in ("Window", "Help"))[:5000]
+            tops.setdefault(path[0], []).append((path[1] + keys, bool(it.get("sub"))))
+        elif len(path) == 3:
+            inside.setdefault((path[0], path[1]), []).append(path[2] + keys)
+    out = []
+    for top, names in tops.items():
+        if top in ("Window", "Help"):
+            continue
+        said = []
+        for name, opens in names[:45]:
+            items = ", ".join(inside.get((top, name), []))
+            if len(items) > SUBMENU_CHARS:
+                items = items[:SUBMENU_CHARS].rsplit(", ", 1)[0] + ", …"
+            said.append(name + (f" ▸ [{items}]" if items else " ▸" if opens else ""))
+        out.append(f"{top}: " + ", ".join(said))
+    return "\n".join(out)[:MENU_CHARS]
 
 
 # --------------------------------------------------------------------------- what worked before
@@ -510,7 +662,7 @@ def _words(text: str) -> set[str]:
 
 def remember(app: str, request: str, lines: list[str]) -> None:
     """Keep the steps that worked, without what was typed, as a hint for the next request like it."""
-    kept = [re.sub(r"^(type(?: \[[\d.]+\])?) .*$", r"\1 …", s, flags=re.I) for s in lines if not s.lower().startswith(("wait", "click [", "say"))]
+    kept = [re.sub(r"^(type(?: into \".{0,60}\":)?) .*$", r"\1 …", s, flags=re.I) for s in lines if not s.lower().startswith(("wait", "click [", "say"))]
     if not 2 <= len(kept) <= 15 or security.find_secret(request):
         return
     st = skills.store()
@@ -534,7 +686,19 @@ def recall(app: str, request: str) -> str:
 # Keys after which the app usually opens or moves something: what comes next waits for that, so text never lands in
 # the window that was there before.
 _OPENERS = {"cmd+n", "cmd+t", "cmd+o", "cmd+f", "cmd+l", "cmd+p", "cmd+,", "cmd+k", "cmd+shift+n", "cmd+alt+f", "cmd+shift+g",
-            "cmd+shift+o", "cmd+shift+p", "cmd+shift+s", "cmd+w", "return", "enter", "escape", "tab"}
+            "cmd+shift+o", "cmd+shift+p", "cmd+shift+s"}
+_MOVERS = {"cmd+w", "return", "enter", "escape", "tab", "shift+tab"}
+_QUIET = {"cmd+c", "ctrl+c"}  # nothing in the window changes
+_OPENING = re.compile(r"…$|\.\.\.$|^(New|Open|Show|Find|Go to|Rename|Duplicate)\b")  # menu items that open something
+
+
+def _opens(app: str, keys: str) -> bool:
+    """Whether a shortcut opens something to type into: one of the usual ones, or what the app's own menu says it does."""
+    combo = desktopctl._combo(keys)
+    if combo in _OPENERS or "+" not in combo:
+        return combo in _OPENERS
+    does = next((i["path"][-1] for i in desktopctl.menu_items(app) if i.get("keys") and desktopctl._combo(i["keys"]) == combo), "")
+    return bool(_OPENING.search(does))
 _PRESSABLE = ("AXButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink",
               "AXDisclosureTriangle", "AXTab", "AXSwitch", "AXTextField", "AXTextArea", "AXComboBox", "AXCell", "AXRow",
               "AXStaticText", "AXImage")
@@ -575,6 +739,48 @@ def find_label(app: str, label: str, wait: float = 2.0) -> str:
         time.sleep(0.12)
 
 
+_PATH = re.compile(r"(?<![\w/~.:])(?:~/|/)(?=[^\s/])")
+_OUTPUT = re.compile(r"\b(?:export|sav|convert|render|print|mov|copy|renam|duplicat)\w*\b[^\n.;]{0,80}\b(?:as|to|into|called|named|at|in)\s+[\"“']?$", re.I)
+
+
+def files_in(text: str) -> list[tuple[str, int, int]]:
+    """The files that exist and are named in a request by their path: (path, where it starts, where it ends). Names with
+    spaces count in full: the longest piece that is a file."""
+    out, at = [], 0
+    for m in _PATH.finditer(text):
+        if m.start() < at:
+            continue
+        rest = text[m.start():m.start() + 400].split("\n")[0]
+        ends = [c.start() for c in re.finditer(r"[\s,;:!?\"'”’“)\]}]|\.(?=\s|$)", rest)] + [len(rest)]
+        for end in reversed(ends):
+            f = Path(os.path.expanduser(rest[:end].replace("\\ ", " ")))
+            try:
+                if end > 2 and f.is_file():
+                    out.append((str(f), m.start(), m.start() + end))
+                    at = m.start() + end
+                    break
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def to_open(text: str, main: str) -> list[tuple[str, str]]:
+    """The documents a request wants to be worked on, each with its app: the one named right after it ("… in Preview") or the
+    app the request is for. The one that is written into comes last, so its window is the one in front."""
+    found, last = [], None
+    for path, start, end in files_in(text):
+        if _OUTPUT.search(text[:start]) or desktopctl.runs(path):
+            continue  # it is about to be written, or isn't a document
+        m = re.match(r"[\"”')]*\s+(?:in|with|using)\s+[^,.;\n]{2,40}", text[end:], re.I)
+        app = (desktopctl.named_apps(m.group(0)) or [main])[0] if m else main
+        found.append((app, path))
+        if re.search(r"\binto\s+[\"“']?$", text[:start], re.I):
+            last = found[-1]
+    found = list(dict.fromkeys(found))[:4]
+    last = last or (found[0] if found else None)
+    return [f for f in found if f != last] + ([last] if last else [])
+
+
 class Run:
     """One request, from the first look to "done". `outcome` says how it ended; `answer` is what you're told."""
 
@@ -582,6 +788,10 @@ class Run:
         self.agent, self.brain, self.app, self.request = agent, brain, app, request
         self.hold, self.did, self.commands, self.fails = screenctl.Hold(), [], 0, 0
         self.outcome, self.answer, self.noted, self.t0, self.planned = "", "", set(), time.time(), False
+        self.pending: tuple | None = None  # what the last step may still set in motion: (the app before it, until when, a field to type in?)
+        self.opened: list[tuple[str, str]] = []  # (app, file) of the documents in the request that are open now
+        self.ids = Ids()
+        self.others = [a for a in desktopctl.named_apps(request)[:3] if desktopctl._key(a) != desktopctl._key(app)] if app else []
 
     # ---- talking to the model
     def _about(self, app: str) -> str:
@@ -594,11 +804,45 @@ class Run:
         if appnotes.for_app(app):
             out.append(f"About {app}: {appnotes.for_app(app)}")
         if menu_text(app):
-            out.append("The app's menus, with their shortcuts (▸ opens another one):\n"
+            out.append("The app's menus, with their shortcuts (▸ opens another one, with what is in it in brackets):\n"
                        + security.wrap_untrusted(menu_text(app), f"{app}'s menus"))
         if recall(app, self.request):
             out.append(f"Worked here before:\n{recall(app, self.request)}")
         return "\n\n".join(out)
+
+    def _open_named(self) -> Iterator[dict]:
+        """Open the documents the request names, so the model has their text with its first look and none is made anew by
+        mistake. Not when you want to be asked first: then opening them is part of what you're asked about."""
+        if not self.app or not desktopctl.works_alone():
+            return
+        main = self.app
+        for app, path in to_open(self.request, main):
+            args = json.dumps({"app": app, "steps": f"open {path}"}, ensure_ascii=False)
+            yield {"type": "tool_call", "name": "desktop_do", "args": args}
+            try:
+                self.app = app
+                said = self._do("open", path)
+            except (screenctl.Stopped, _Declined):
+                raise
+            except (_No, DesktopError, OSError, subprocess.SubprocessError) as e:
+                yield {"type": "tool_result", "name": "desktop_do", "result": f"Didn't work: {e}"}
+                continue
+            self.opened.append((app, path))
+            yield {"type": "tool_result", "name": "desktop_do", "result": f"Done in {app}: {said}."}
+        self.app = self.opened[-1][0] if self.opened else main
+
+    def _documents(self) -> str:
+        """The text of the documents that were opened, except the one in front, which is shown in full with its controls."""
+        out = []
+        for app, path in self.opened[:-1]:
+            text = desktopctl.document_text(app, path)
+            out.append(f"{path} in {app}" + (":\n" + security.wrap_untrusted(security.redact(text[:TEXT_CHARS * 2]), path) if text else
+                                             f" (its text can't be read from here: \"app {app}\" and look)"))
+        if self.opened:
+            app, path = self.opened[-1]
+            out.append(f"{path} in {app}, in front")
+        return "These documents from the request are open now, each in its own window (\"open PATH\" brings one to the front):\n" + "\n".join(
+            out) if out else ""
 
     def _opening(self) -> tuple[str, Path | None]:
         parts = [f"Request: {self.request}"]
@@ -612,21 +856,42 @@ class Run:
             what = f"{self.app} isn't open yet: start with \"app {self.app}\"." if self.app else "Start with the app this is for: \"app NAME\"."
             about = appnotes.for_app(self.app) if self.app else ""
             return "\n\n".join([*parts, what, *([f"About {self.app}: {about}"] if about else [])]), None
-        parts.append(self._about(self.app))
-        window, shot = _look(self.app, self.brain, False)
+        parts += [self._about(self.app), self._documents()]
+        for app in self.others:
+            if desktopctl._key(app) in running and desktopctl._key(app) not in {desktopctl._key(a) for a, _ in self.opened}:
+                parts.append(f"The request also names {app}. Its window now:\n" + _look(app, None, False, self.ids)[0])
+        window, shot = _look(self.app, self.brain, False, self.ids)
         self.agent.tainted = True
         return "\n\n".join(p for p in [*parts, f"The app in front is {self.app}.", window] if p), shot
 
     def _after(self, did: list[str], failed: str, picture: bool) -> tuple[str, Path | None]:
-        parts = [("Done: " + "; ".join(did) + ".") if did else "Nothing was done yet."]
+        self._settle()
+        parts = [("Done: " + self.ids.written(self.app, "; ".join(did)) + ".") if did else "Nothing was done yet."]
         if failed:
-            parts.append(failed + " Nothing after it ran.")
+            parts.append(self.ids.written(self.app, failed) + " Nothing after it ran.")
         if not self.app:
             return "\n\n".join([*parts, "Which app is this for? Start with \"app NAME\"."]), None
         parts.append(self._about(self.app))
-        window, shot = _look(self.app, self.brain, picture)
+        window, shot = _look(self.app, self.brain, picture, self.ids)
         self.agent.tainted = True
         return "\n\n".join(p for p in [*parts, "The window now:", window] if p), shot
+
+    def _shown(self, op: str, rest: str) -> str:
+        """A step as you see it in the chat: with what the control says instead of its number."""
+        into = f"[{rest.into}]" if isinstance(rest, Block) and rest.into else ""
+        rest = rest if isinstance(rest, Block) else _bare(op, rest) or rest
+        m = re.match(r"\[([\d.]+)\]\s*", into or rest)
+        if op not in ("click", "double", "right", "type") or not m:
+            return _short_step(op, rest)
+        app = self.ids.app(m.group(1)) or self.app
+        try:
+            says = desktopctl.label_of(app, self.ids.full(app, m.group(1)))
+        except DesktopError:
+            says = ""
+        if op != "type":
+            return f"{op} \"{says[:60]}\"" if says else f"{op} {rest}"
+        text = _short_step("", rest).strip() if into else rest[m.end():]
+        return f"type into \"{says[:60]}\": {text}" if says else f"type {text}"
 
     # ---- one command
     def _allowed(self, tool: str, args: dict) -> None:
@@ -642,18 +907,22 @@ class Run:
         if not ok:
             raise _No(why)
 
-    def _wait_for(self, before, seconds: float) -> None:
-        """Until the app has reacted (a window, a sheet, the cursor somewhere else), at most this long."""
-        end = time.time() + seconds
-        while time.time() < end:
+    def _settle(self, typing: bool = False) -> None:
+        """Before the next step or a look: until the app has reacted to the step before (a window, a sheet, a value, the
+        cursor somewhere else). Not after the last one, so "done" comes at once. Text that follows something that opens a
+        window or a name field waits until there is a field to type in."""
+        if self.pending is None:
+            return
+        (before, until, field), self.pending = self.pending, None
+        while time.time() < until:
             now = desktopctl.pulse(self.app)
             if now is None:  # it can't be told here: a short fixed wait
-                return time.sleep(min(seconds, 0.25))
-            if now != before:
-                time.sleep(0.06)
+                return time.sleep(min(until - time.time(), 0.25))
+            if now != before and (not (typing and field) or desktopctl.ready_to_type(now)):
+                time.sleep(0.04)
                 if desktopctl.pulse(self.app) == now:
                     return
-            time.sleep(0.04)
+            time.sleep(0.02)
 
     def _do(self, op: str, rest: str) -> str:
         """Run one command and say what was done. DesktopError or _No when it wasn't."""
@@ -663,19 +932,30 @@ class Run:
                          if desktopctl._key(n) == desktopctl._key(name)), name)
             self._allowed("desktop_open", {"app": name})
             self.hold.release()
+            self.pending = None
             desktopctl.act("open", name)
             self.app = name
             return f"opened {name}"
+        number = re.match(r"\[(\d+)\]", _bare(op, f"[{rest.into}]" if isinstance(rest, Block) else rest))
+        other = self.ids.app(number.group(1)) if number else ""
+        if other and desktopctl._key(other) != desktopctl._key(self.app):
+            self._do("app", other)  # a control of another app that was shown
         if not self.app:
             raise DesktopError("no app yet: start with \"app NAME\"")
         if isinstance(rest, Block):
-            step = {"do": "type", "text": str(rest), "exact": True, **({"element": rest.into} if rest.into else {})}
+            step = {"do": "type", "text": str(rest), "exact": True, **({"element": self.ids.full(self.app, rest.into)} if rest.into else {})}
             self._allowed("desktop_do", {"app": self.app, "steps": [step]})
+            self._settle(typing=not rest.into)
             return self.hold.step(self.app, screenctl.parse([step])[0])
+        rest = _bare(op, rest) or rest
+        if number:
+            rest = re.sub(r"^\[(\d+)\]", lambda m: f"[{self.ids.full(self.app, m.group(1))}]", rest)
         if op in ("key", "press") and sys.platform == "darwin":
             rest = _MAC_KEYS.get(desktopctl._combo(rest), rest)
         line = f"{'key' if op == 'press' else op} {rest}"
         named = re.match(r"^[\"“'](.+?)[\"”']\s*$", rest) if op in ("click", "double", "right") else None
+        if op != "wait":
+            self._settle(typing=op == "type" and not re.match(r"\[[\d.]+\]", rest))
         if named:
             line = f"{op} {find_label(self.app, named.group(1))}"
         s = screenctl.parse([line])[0]
@@ -685,16 +965,26 @@ class Run:
         self._allowed("desktop_do", {"app": self.app, "steps": line})
         before = desktopctl.pulse(self.app) if op in ("key", "press", "menu", "click", "double", "open") else None
         said = self.hold.step(self.app, s)
-        if s["op"] == "key" and desktopctl._combo(s["keys"]) in _OPENERS:
-            self._wait_for(before, 0.7)
+        if s["op"] == "key":
+            combo = desktopctl._combo(s["keys"])
+            # "save" in a document without a file yet asks for a name first
+            opens = _opens(self.app, s["keys"]) or combo in ("cmd+s", "ctrl+s") and said.startswith("press")
+            wait = 1.6 if opens else 0.7 if combo in _MOVERS else 0.15 if "+" not in combo else 0.0 if combo in _QUIET else 0.3
         elif s["op"] == "menu":
-            self._wait_for(before, 0.7 if re.search(r"…$|\.\.\.$|^(New|Open|Show|Find)\b", s["path"][-1]) else 0.2)
-        elif s["op"] in ("click", "double"):
-            self._wait_for(before, 0.35)
+            opens = bool(_OPENING.search(s["path"][-1]))
+            wait = 1.6 if opens else 0.3
+        else:
+            opens, wait = s["op"] in ("click", "double"), 0.5 if s["op"] in ("click", "double") else 0.0
+        self.pending = (before, time.time() + wait, opens) if wait else None
         return said
 
     # ---- the whole request
     def go(self) -> Iterator[dict]:
+        try:
+            yield from self._open_named()
+        except screenctl.Stopped as e:
+            yield {"type": "blocked", "name": "desktop_do", "reason": str(e)}
+            return self._end("stopped", str(e))
         message, shot = self._opening()
         prose = 0
         for _ in range(MAX_TURNS):
@@ -721,7 +1011,7 @@ class Run:
                 if self.commands >= MAX_COMMANDS:
                     return self._end("limit", f"I stopped after {MAX_COMMANDS} steps.")
                 self.commands += 1
-                shown = _short_step(op, rest)
+                shown = self._shown(op, rest)
                 args = json.dumps({"app": rest if op == "app" else self.app, "steps": shown}, ensure_ascii=False)
                 yield {"type": "tool_call", "name": "desktop_do", "args": args}
                 try:
@@ -743,7 +1033,7 @@ class Run:
                     break
                 self.fails = 0
                 did.append(said)
-                self.did.append("type …" if isinstance(rest, Block) else f"{op} {rest}")
+                self.did.append("type …" if isinstance(rest, Block) else shown)
                 yield {"type": "tool_result", "name": "desktop_do", "result": f"Done in {self.app}: {said}."}
             answer.close()
             if ended == "pass" and not self.did:
@@ -769,6 +1059,12 @@ class Run:
     def _end(self, outcome: str, answer: str) -> None:
         self.outcome, self.answer = outcome, answer
         self.hold.release()
+
+
+def _bare(op: str, rest: str) -> str:
+    """What a click is for, without the words around it: "click "Invoices"" after "double" is just "Invoices"."""
+    return re.sub(r"^(?:click\s+)?(?:on\s+)?(?=[\[\"“'\d])", "", rest, flags=re.I) if op in ("click", "double", "right") else (
+        rest if op == "type" else "")
 
 
 def _short_step(op: str, rest: str) -> str:
@@ -856,6 +1152,10 @@ _MAKE = re.compile(r"\b(make|create|build|generate|prepare|design|draft|write)\b
                    r"letter|proposal|spreadsheet|sheet|table|budget|invoice)\b", re.I | re.S)
 
 
+_OPEN_DOC = re.compile(r"\b(?:(?:open|opened|current|existing)\s+(?:\w+\s+){0,3}|(?:this|that)\s+(?:\w+\s+)?)(?:deck|slides?|presentation|report|"
+                       r"document|doc|letter|proposal|spreadsheet|sheet|table|budget|invoice|file)\b", re.I)
+
+
 def allowed(agent) -> bool:
     """Whether this chat may work in apps at all: yours, with desktop apps on, and not "Show me", which only points."""
     cfg, st = agent.cfg, desktopctl.settings()
@@ -878,7 +1178,8 @@ def target(agent, text: str) -> str | None:
         from .agent import MAKER_APPS
 
         maker = any(desktopctl._key(named[0]) in kinds for kinds in MAKER_APPS.values())
-        return None if maker and _MAKE.search(text) else named[0]  # a new deck is made as a file, then opened there
+        new = _MAKE.search(text) and not _OPEN_DOC.search(text) and not to_open(text, named[0])
+        return None if maker and new else named[0]  # a new deck is made as a file, then opened there
     work = getattr(agent, "app_work", None) or {}
     if work.get("app") and time.time() - float(work.get("at") or 0) < FOLLOW_UP and len(text) < 200:
         return str(work["app"])
@@ -908,6 +1209,7 @@ def turn(agent, text: str) -> Iterator[dict]:
         brain = _brain(agent, model, chat, *([CRAFT_EFFORT] if _CRAFT.search(text) else []))
     except (BrainError, OSError):
         return False
+    desktopctl.wake(desktopctl.named_apps(text)[:3] or [app])
     run, tainted, keep = Run(agent, brain, app, text), agent.tainted, False
     try:
         yield from run.go()

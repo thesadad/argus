@@ -645,7 +645,8 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   takes seconds. It reads the app's own menus and shortcuts, so it can work in apps nobody taught it, and in apps that
   draw their own window (3D, photo, video, games) it reads the words in a picture of it, on your computer. "Scroll down",
   "next tab" or "open Safari" need no model at all. This works best with Claude; pick the model in Settings → Desktop
-  apps. Small local models such as qwen3:4b are too slow for it.
+  apps. Small local models such as qwen3:4b are too slow for it. To see it, run `argus bench apps`: eight everyday jobs
+  in Calculator, Finder, TextEdit, Numbers, Preview and a web page, timed and checked, on invented files (macOS).
 - **Screen and pointer.** For apps that draw their own interface (photo, video and sound editors, design tools,
   games), Argus can also look at the window and click, drag, scroll and type at positions in it, several steps per AI
   call. It reads controls first and looks only when that isn't enough. Move the mouse or press Esc twice and it stops
@@ -835,6 +836,8 @@ argus -t -f report.pdf "find the weak arguments in this"
 | `argus mcp check \| tools \| on \| off \| remove <name>`, `argus mcp mode <name> ask\|auto\|read` | Reconnect, list tools, switch on or off, remove, or choose what it may do without asking |
 | `argus mcp login <name>`, `argus mcp logout <name>` | Sign in to a remote app in your browser (OAuth), or forget that sign-in |
 | `argus sandbox start \| stop \| status` | Argus' own Docker VM (Colima) |
+| `argus bench apps [--only a,b] [--times N] [--list]` | Watch Argus do eight everyday jobs in your real apps, timed and checked (macOS) |
+| `argus bench desktop` | Longer desktop tasks: media, documents, project tests |
 | `argus doctor` | Security self-check |
 | `argus audit [--verify]` | Show the audit log, verify its hash chain |
 | `argus rotate-key` | Re-encrypt everything with a new key |

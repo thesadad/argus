@@ -236,6 +236,7 @@ class Platform:
 
     def may_be_quiet(self, keys: str) -> bool: return False  # might this key be done without the app in front?
     def quiet_key(self, app: str, keys: str) -> str: return ""  # do it so: what was done, or "" to press it
+    def saving(self, app: str, keys: str): return None  # before a save key: a function that says afterwards whether it saved
 
     def type_into(self, app: str, text: str):
         """Type where the app's cursor is. Keys go to whatever is in front, so never unless the app is."""
@@ -354,7 +355,7 @@ class MacPlatform(Platform):
         for down in (True, False):
             ev = Q.CGEventCreateKeyboardEvent(None, code, down)
             Q.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
-            Q.CGEventSetFlags(ev, shift)
+            Q.CGEventSetFlags(ev, shift if down else 0)  # let go of Shift too, or the Return after a ")" is a Shift+Return
             self._post(ev)
         time.sleep(0.004)
 
@@ -381,7 +382,9 @@ class MacPlatform(Platform):
         code = MAC_CODES.get(parts[-1])
         if code is None:
             raise DesktopError(f"unknown key {parts[-1]}")
-        if self._se_key(code, parts[:-1]):
+        if code == MAC_CODES["escape"]:
+            STATE["own_esc"] = time.time()  # not you pressing it (see _watch_esc)
+        if not self._keys_arrive() and self._se_key(code, parts[:-1]):
             return
         flags = 0
         for m in parts[:-1]:
@@ -389,8 +392,17 @@ class MacPlatform(Platform):
                       "alt": Q.kCGEventFlagMaskAlternate, "shift": Q.kCGEventFlagMaskShift}.get(m, 0)
         for down in (True, False):
             ev = Q.CGEventCreateKeyboardEvent(None, code, down)
-            Q.CGEventSetFlags(ev, flags)
+            Q.CGEventSetFlags(ev, flags if down else 0)
             self._post(ev)
+
+    @staticmethod
+    def _keys_arrive() -> bool:
+        """Whether keys Argus posts itself reach the app in front: macOS says the keyboard is with it. That takes a
+        fiftieth of the time System Events needs."""
+        from . import macax
+
+        pid = macax.keyboard_pid()
+        return pid is not None and pid == macax.front_pid()
 
     _se = True  # System Events answered (or not yet tried)
 
@@ -492,6 +504,21 @@ class MacPlatform(Platform):
         except macax.AXFail:
             return ""
 
+    def saving(self, app, keys):
+        from . import macax
+
+        try:
+            check = macax.saving(app) if macax._combo(keys) in macax.SAVE_KEYS else None
+        except macax.AXFail:
+            return None
+
+        def told() -> str:
+            try:
+                return check()
+            except macax.AXFail as e:
+                raise DesktopError(str(e)) from None
+        return told if check else None
+
     def type_into(self, app, text):
         """Into the app's own text control through Accessibility (can't land in another app, every character is
         exact, and the app can stay in the background); real keystrokes only as the fallback, checked afterwards."""
@@ -517,7 +544,7 @@ class MacPlatform(Platform):
             from . import macax
 
             ra = macax.running(app)
-            return False if ra is None else macax.is_front(ra)
+            return False if ra is None else macax.has_keys(ra)
         except Exception:  # noqa: BLE001
             return None
 
@@ -759,7 +786,7 @@ def _watch_esc() -> None:
     plat, prev, presses = platform(), False, []
     while time.time() - STATE["active"] < 60 and not STATE["stop"]:
         down = plat.esc_down()
-        if down and not prev and not STATE.get("own_keys"):
+        if down and not prev and not STATE.get("own_keys") and time.time() - STATE.get("own_esc", 0.0) > 0.3:
             presses = [t for t in presses if time.time() - t < 1.0] + [time.time()]
             if len(presses) >= 2:
                 stop("you pressed Esc twice")
@@ -826,7 +853,7 @@ def _glide(x: float, y: float) -> None:
 # --------------------------------------------------------------------------- steps
 
 POINTER_OPS = ("click", "double", "right", "move", "drag", "scroll")
-STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press|open|menu)\b\s*(.*)$", re.I | re.S)
+STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press|open|menu|select)\b\s*(.*)$", re.I | re.S)
 
 
 def parse(steps: str | list) -> list[dict]:
@@ -848,6 +875,8 @@ def parse(steps: str | list) -> list[dict]:
         if isinstance(raw, dict):
             if isinstance(raw.get("path"), list):  # a menu path as a list: ["File", "Save"]
                 raw = {**raw, "path": " > ".join(str(x) for x in raw["path"])}
+            if isinstance(raw.get("names"), list):
+                raw = {**raw, "text": ", ".join(json.dumps(str(x), ensure_ascii=False) for x in raw["names"])}
             raw = " ".join([str(raw.get("do") or raw.get("action") or "")] + [str(raw[k]) for k in ("element", "x", "y", "x2", "y2", "amount", "keys", "text", "seconds", "file", "path") if k in raw])
         m = STEP.match(str(raw))
         if not m:
@@ -881,6 +910,12 @@ def parse(steps: str | list) -> list[dict]:
             f = rest.strip()
             f = f[1:-1] if len(f) > 1 and f[0] == f[-1] and f[0] in "\"'" else f
             out.append({"op": "open", **({"file": f} if f else {})})
+        elif op == "select":
+            names = [next(x for x in m if x) for m in re.findall(r"\"([^\"]+)\"|“([^”]+)”|„([^“”]+)[“”]", rest)] or [
+                n.strip() for n in rest.split(",") if n.strip()]
+            if not names:
+                raise DesktopError(f"say what to select, like select \"notes.txt\", \"photo-*\": {raw!r}")
+            out.append({"op": "select", "names": names[:200]})
         elif op == "menu":
             parts = [p.strip() for p in rest.split(">") if p.strip()]
             if len(parts) < 2:
@@ -934,8 +969,7 @@ def preview(app: str, steps: list[dict]) -> list[str]:
                 label = "a spot"
             out.append(f"{s['op']} \"{label[:40]}\"")
         elif s["op"] in ("click", "double", "right"):
-            el = desktopctl._TREES.get(desktopctl._key(app), {}).get("items", {}).get(s["element"]) or {}
-            out.append(f"{s['op']} \"{(el.get('name') or el.get('description') or s['element'])[:40]}\"")
+            out.append(f"{s['op']} \"{(desktopctl.label_of(app, s['element']) or s['element'])[:40]}\"")
         elif s["op"] == "type":
             said, more = s["text"], s["text"].strip().count("\n")
             said = " ".join(said.split()) if more else said
@@ -948,6 +982,8 @@ def preview(app: str, steps: list[dict]) -> list[str]:
             out.append(f"open {Path(s['file']).name}" if s.get("file") else f"open {app}")
         elif s["op"] == "menu":
             out.append("choose " + " > ".join(s["path"]))
+        elif s["op"] == "select":
+            out.append("select " + ", ".join(f"\"{n[:40]}\"" for n in s["names"][:4]) + (f" and {len(s['names']) - 4} more" if len(s["names"]) > 4 else ""))
     return out
 
 
@@ -975,8 +1011,9 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
                 desktopctl.openable_file(s["file"])
             except DesktopError as e:
                 return "deny", str(e)
-        if s["op"] == "menu" and desktopctl.menu_risky(s["path"]):
+        if s["op"] == "menu" and desktopctl.menu_why(app, s["path"]) is not None:
             risky.append(" > ".join(s["path"])[:60])
+            why = why or desktopctl.menu_why(app, s["path"])
         if s["op"] in ("click", "double", "right") and "x" in s:
             try:
                 x, y, what = _target(app, s)
@@ -986,10 +1023,12 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
             if desktopctl.CONSEQUENTIAL.search(what.get("label") or ""):
                 risky.append(what["label"].strip()[:60])
         elif s["op"] in ("click", "double", "right"):
-            el = desktopctl._TREES.get(desktopctl._key(app), {}).get("items", {}).get(s["element"]) or {}
-            label = " ".join(str(el.get(k) or "") for k in ("name", "description"))
+            label = desktopctl.press_label(app, s["element"])
             if desktopctl.press_risk(app, label):
                 risky.append(label.strip()[:60])
+            if s["op"] == "double" and desktopctl.finder_opens(app, "double", s["element"]):
+                risky.append(f"open [{s['element']}]")
+                why = why or desktopctl.finder_opens(app, "double", s["element"])
         elif s["op"] == "key" and desktopctl.key_risk(app, s["keys"]):
             risky.append(f"press {s['keys']}")
             why = why or desktopctl.key_risk(app, s["keys"])
@@ -1059,7 +1098,9 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
         said = ""  # what the step did, when that says more than the step itself ("Saved note.txt")
         try:
             if op in ("click", "double", "right") and "element" in s:
-                desktopctl.act("click", app, element=s["element"])
+                if op == "double" and desktopctl.finder_opens(app, "double", s["element"]) and f"open [{s['element']}]" not in approved:
+                    raise DesktopError(f"stopped: {desktopctl.finder_opens(app, 'double', s['element'])}, so that one needs your OK")
+                desktopctl.act("click", app, element=s["element"], how=op)
             elif op in ("click", "double", "right", "move"):
                 x, y, what = _target(app, s)
                 _guard_spot(app, x, y, what)
@@ -1130,21 +1171,25 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                                        "Read the app with desktop_read in a moment")
             elif op == "menu":
                 label = " > ".join(s["path"])
-                if desktopctl.menu_risky(s["path"]) and label[:60] not in approved:
+                if desktopctl.menu_why(app, s["path"]) is not None and label[:60] not in approved:
                     raise DesktopError(f"stopped before choosing \"{label[:60]}\": that one needs your OK. Use "
                                        f"desktop_menu for it on its own")
                 overlay.action(None, None, f"Choosing {label[:40]}")
                 said = desktopctl.act("menu", app, path=s["path"]).get("how") or ""
                 desktopctl.remember_menu(app, s["path"])
+            elif op == "select":
+                overlay.action(None, None, f"Selecting {chr(8220)}{s['names'][0][:30]}{chr(8221)}" + (f" and {len(s['names']) - 1} more" if len(s["names"]) > 1 else ""))
+                said = desktopctl.act("select", app, names=s["names"]).get("how") or ""
             elif op == "key":
                 risk = desktopctl.key_risk(app, s["keys"])  # again now: a dialog may have opened since it was reviewed
                 if risk and f"press {s['keys']}" not in approved:
                     raise DesktopError(f"stopped before pressing {s['keys']}: {risk}, so that one needs your OK. Use "
                                        "desktop_key for it on its own")
+                saved = plat.saving(app, s["keys"])
                 said = plat.quiet_key(app, s["keys"])
                 if not said:  # not a cursor move or save that could be done with the app left where it is
                     # This key needs the front after all: borrow it for just this key, unless the batch already had it.
-                    with nullcontext() if borrowed or plat.front_is(app) is not False else plat.front(app, give_back=True):
+                    with nullcontext() if borrowed else plat.front(app, give_back=True):
                         if plat.front_is(app) is False:  # keys go to whatever is in front: never to the wrong app
                             raise _not_front(app)
                         STATE["own_keys"] = True
@@ -1152,6 +1197,10 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                             plat.key(s["keys"])
                         finally:
                             STATE["own_keys"] = False
+                        if saved:
+                            said, saved = saved(), None
+                if saved:
+                    said = saved()
             elif op == "wait":
                 end = time.time() + s["seconds"]
                 while time.time() < end:
@@ -1164,7 +1213,7 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                                f"{'; '.join(done) or 'nothing'}") from None
         done.append(said[:1].lower() + said[1:] if said else preview(app, [s])[0] if op not in ("move", "wait") else op)
         STATE["active"] = STATE["acted"] = time.time()
-        time.sleep(0.06)  # let the app draw before the next step
+        time.sleep(0.06 if op in POINTER_OPS else 0.02)  # let the app draw before the next step
 
 
 def _lines_in(app: str) -> list[str]:
@@ -1231,7 +1280,7 @@ class Hold:
             ctx = plat.front(app, give_back=True)
             ctx.__enter__()
             self.app, self._ctx = app, ctx
-            time.sleep(0.12)
+            time.sleep(0.03 if plat.front_is(app) else 0.12)
         el = desktopctl.seen_control(app, s["element"]) if "element" in s else None
         spot = (el or {}).get("frame") or ()
         if len(spot) == 4 and plat.front_is(app):  # show where, when you can see the window
@@ -1297,7 +1346,8 @@ def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
     Steps:
         open ~/Documents/note.txt (opens that document in the app) · menu File > Export To > PDF…
         key cmd+down · type Hello there (where the cursor is; \\n starts a new line) · type [0.2] Hello (into that
-        field) · click [0.3.1]
+        field)
+        select "photo-*", "notes.txt" (in a list, by what they say; or words in a text) · click [0.3.1]
         click 412 230 · double 412 230 · right 412 230 · drag 100 200 400 200 · scroll 400 300 5 (+ down, - up)
         wait 1
     [id] is a control from desktop_read or desktop_look. x y are pixels in the latest desktop_look picture of this

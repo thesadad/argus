@@ -20,7 +20,8 @@ NOTES = {
                 "sends (the user is asked). A line break without sending is key alt+return.",
     "finder": "key cmd+shift+g opens a path field: type the path, key return. key cmd+shift+n makes a folder with its name "
               "ready to type; key return on a selected file renames it. key space previews, key cmd+down opens, key cmd+up goes "
-              "up a folder. Typing a name's first letters selects it.",
+              "up a folder. To put files into a new folder: select them all at once by name, menu File > New Folder with Selection, "
+              "type the folder's name, key return.",
     "safari": "key cmd+l puts the cursor in the address field: type an address or a search, key return. key cmd+f finds on the "
               "page. key cmd+t is a new tab. After a page loads, look before you act on it.",
     "google chrome": "key cmd+l puts the cursor in the address field: type an address or a search, key return. key cmd+f finds on "
@@ -30,14 +31,16 @@ NOTES = {
     "keynote": "Double-click a text box to edit it (or click it once and type to replace all of it); key cmd+return ends editing. "
                "key cmd+shift+n adds a slide after the selected one. menu File > Export To > PDF… exports. key cmd+alt+p plays.",
     "pages": "Typing goes to the cursor. key cmd+down is the end of the document. menu File > Export To > PDF… exports.",
-    "numbers": "Click a cell and type; key tab goes right, key return goes down. A cell that starts with = is a formula. "
-               "key cmd+return ends editing.",
+    "numbers": "Click a cell and type: that replaces what it holds. key tab goes right, key return goes down. A cell that starts "
+               "with = is a formula. key cmd+return ends editing. A pivot table's fields are ticked in the sidebar; dates are grouped by "
+               "month by themselves.",
     "music": "key cmd+f puts the cursor in search. key space plays and pauses, key cmd+right is the next song.",
     "spotify": "key cmd+k puts the cursor in search: type, key return. key space plays and pauses, key cmd+right is the next song.",
     "slack": "key cmd+k jumps to a person or channel: type the name, key return. key return in a message sends it (the user is "
              "asked); key shift+return is a new line.",
     "microsoft word": "key cmd+down is the end of the document. menu File > Save As… or Export saves elsewhere.",
-    "microsoft excel": "Click a cell and type; key tab goes right, key return goes down. A cell that starts with = is a formula. "
+    "microsoft excel": "Click a cell and type: that replaces what it holds. key tab goes right, key return goes down. A cell that starts "
+                       "with = is a formula. "
                        "key ctrl+g goes to a cell by name.",
     "microsoft powerpoint": "key cmd+shift+n adds a slide. Click a text box, then type. key cmd+shift+return plays from the start.",
     "photos": "key return edits the selected photo, key escape ends. menu File > Export > Export Photos… saves copies.",

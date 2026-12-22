@@ -22,6 +22,7 @@ Same rules as before: desktopctl checks the switch, the blocked list and approva
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import subprocess
@@ -33,11 +34,13 @@ from pathlib import Path
 import ApplicationServices as AS  # pyobjc-framework-ApplicationServices (a dependency on macOS)
 
 ATTRS = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXEnabled", "AXFocused", "AXChildren",
-         "AXPosition", "AXSize", "AXHelp", "AXPlaceholderValue", "AXRoleDescription"]
+         "AXPosition", "AXSize", "AXHelp", "AXPlaceholderValue", "AXRoleDescription", "AXSelected"]
 _ERR_INVALID = -25202  # kAXErrorInvalidUIElement: the element is gone
 _NOISE_VALUES = {"AXScrollBar", "AXValueIndicator", "AXSplitter", "AXGrowArea"}
 _SKIP = {"AXRuler", "AXRulerMarker", "AXScrollBar", "AXValueIndicator", "AXGrowArea", "AXSplitter"}  # not worth a line
-_CACHE: dict[str, dict] = {}  # app key -> {"pid", "els": {id: AXUIElement}, "meta": {id: (role, name)}}
+_CACHE: dict[str, dict] = {}  # app key -> {"pid", "els": {id: AXUIElement}, "meta": {id: (role, name)},
+#   "rows": {id: the words in its row, for a control without a name}}
+_BARE = {"AXCheckBox", "AXRadioButton", "AXButton", "AXMenuButton", "AXPopUpButton", "AXDisclosureTriangle", "AXSlider"}
 
 
 class AXFail(RuntimeError):
@@ -84,6 +87,23 @@ def _norm(s: str) -> str:
 
 # --------------------------------------------------------------------------- apps and windows
 
+class _Restarted:
+    """An app that macOS quit by itself while it had no window, and that is running again. AppKit goes on saying that it has
+    no process, so this one knows its number; the rest is as AppKit says."""
+
+    def __init__(self, app, pid: int):
+        self._app, self._pid = app, pid
+
+    def processIdentifier(self) -> int:  # noqa: N802 - AppKit's name
+        return self._pid
+
+    def isActive(self) -> bool:  # noqa: N802
+        return _get(AS.AXUIElementCreateApplication(self._pid), "AXFrontmost") is True
+
+    def __getattr__(self, name):
+        return getattr(self._app, name)
+
+
 def _just_opened() -> list:
     """Apps with a window that AppKit's own list doesn't have yet: it's only brought up to date by an event loop, which
     Argus's server and tools don't have, so an app that was just opened looked as if it weren't running."""
@@ -94,8 +114,9 @@ def _just_opened() -> list:
         known = {int(a.processIdentifier()) for a in NSWorkspace.sharedWorkspace().runningApplications()}
         pids = {int(w["kCGWindowOwnerPID"]) for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID)
                 if w.get("kCGWindowLayer", 1) == 0}
-        found = [NSRunningApplication.runningApplicationWithProcessIdentifier_(p) for p in pids - known]
-        return [a for a in found if a is not None and not a.isTerminated() and a.activationPolicy() == 0]
+        found = [(p, NSRunningApplication.runningApplicationWithProcessIdentifier_(p)) for p in pids - known]
+        return [a if a.processIdentifier() > 0 else _Restarted(a, p) for p, a in found
+                if a is not None and not a.isTerminated() and a.activationPolicy() == 0]
     except Exception:  # noqa: BLE001 - then only AppKit's list counts
         return []
 
@@ -113,13 +134,14 @@ def _running(app: str):
     from . import desktopctl
 
     want = desktopctl._key(app)
-    for a in NSWorkspace.sharedWorkspace().runningApplications():
-        if a.activationPolicy() == 0 and desktopctl._key(str(a.localizedName() or "")) == want:
+    # The list can still hold an app that has quit: it has no process any more.
+    apps = [a for a in NSWorkspace.sharedWorkspace().runningApplications() if a.activationPolicy() == 0 and a.processIdentifier() > 0]
+    for a in apps:
+        if desktopctl._key(str(a.localizedName() or "")) == want:
             return a
-    for a in NSWorkspace.sharedWorkspace().runningApplications():  # bundle id or a prefix ("Microsoft Word")
-        name = desktopctl._key(str(a.localizedName() or ""))
-        if a.activationPolicy() == 0 and (desktopctl._key(str(a.bundleIdentifier() or "")) == want or
-                                          (len(want) >= 4 and name.startswith(want))):
+    for a in apps:  # bundle id or a prefix ("Microsoft Word")
+        if desktopctl._key(str(a.bundleIdentifier() or "")) == want or (
+                len(want) >= 4 and desktopctl._key(str(a.localizedName() or "")).startswith(want)):
             return a
     return None
 
@@ -170,6 +192,15 @@ def activate(app: str, wait: float = 1.5) -> bool:
 def _bring(ra, wait: float = 1.5) -> bool:
     from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps
 
+    # Accessibility may do it at any time (you allowed that in setup), it takes a twentieth of a second, and the keyboard
+    # comes along. The other ways are for apps that don't answer it.
+    try:
+        el = AS.AXUIElementCreateApplication(ra.processIdentifier())
+        AS.AXUIElementSetMessagingTimeout(el, 1.0)
+        if AS.AXUIElementSetAttributeValue(el, "AXFrontmost", True) == 0 and _wait_active(ra, 0.5, keys=True):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     ra.activateWithOptions_(NSApplicationActivateIgnoringOtherApps | NSApplicationActivateAllWindows)
     if _wait_active(ra, 0.4):
         return True
@@ -223,6 +254,22 @@ def front_pid() -> int | None:
     return None
 
 
+def keyboard_pid() -> int | None:
+    """The app that gets what is typed right now, by macOS' own account. None when it doesn't say."""
+    try:
+        app = _get(AS.AXUIElementCreateSystemWide(), "AXFocusedApplication")
+        return int(AS.AXUIElementGetPid(app, None)[1]) if app is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def has_keys(ra, sure: bool = False) -> bool:
+    """In front and with the keyboard. An app's window can be the frontmost one while key presses still go to another app
+    (it was opened from behind, or a panel of another app has the cursor): a shortcut would then go astray. When macOS
+    doesn't say who has the keyboard, that counts, unless you want to be `sure`."""
+    return is_front(ra) and keyboard_pid() in ((int(ra.processIdentifier()),) if sure else (None, int(ra.processIdentifier())))
+
+
 def is_front(ra) -> bool:
     pid = front_pid()
     if pid is not None:
@@ -231,14 +278,19 @@ def is_front(ra) -> bool:
     return bool(ra.isActive())
 
 
-def _wait_active(ra, wait: float) -> bool:
-    end = time.time() + wait
+def _wait_active(ra, wait: float, keys: bool = False) -> bool:
+    """Until the app is in front. With `keys`: and the keyboard is surely with it."""
+    pid, end = int(ra.processIdentifier()), time.time() + wait
     while time.time() < end:
         if is_front(ra):
-            time.sleep(0.08)
-            return True
-        time.sleep(0.04)
-    return is_front(ra)
+            if keyboard_pid() == pid:
+                time.sleep(0.02)
+                return True
+            if not keys:
+                time.sleep(0.08)
+                return True
+        time.sleep(0.01)
+    return is_front(ra) and not keys
 
 
 # --------------------------------------------------------------------------- sharing the Mac with you
@@ -300,7 +352,7 @@ def front(app: str, what: str, give_back: bool = True, required: bool = True):
     forward, and afterwards give the front back to the app you were working in (if you were). Yields True when the
     app is in front (False only when required=False and macOS kept another app there)."""
     ra = running(app)
-    if ra is not None and is_front(ra):
+    if ra is not None and has_keys(ra, sure=True):
         yield True
         return
     prev, was_busy = front_pid(), busy()
@@ -360,8 +412,13 @@ def windows(app: str, retry: bool = True) -> list:
     for w in wins:
         if _get(w, "AXMinimized"):
             AS.AXUIElementSetAttributeValue(w, "AXMinimized", False)
-    # Real document windows first; an open sheet or dialog stays with its window.
-    return wins
+    # Real windows and dialogs first; an open sheet stays with its window.
+    return sorted(wins, key=_beside) if len(wins) > 1 else wins
+
+
+def _beside(w) -> bool:
+    """A panel next to the window that is worked in (the editor of a formula, a palette) rather than a window or dialog."""
+    return _get(w, "AXSubrole") not in ("AXStandardWindow", "AXDialog", "AXSystemDialog", "AXUnknown", None) and _get(w, "AXMain") is not True
 
 
 def window(app: str, index: int = 0):
@@ -376,13 +433,122 @@ def window(app: str, index: int = 0):
 
 # --------------------------------------------------------------------------- reading
 
-def read(app: str, window_index: int = 0, depth: int = 8, max_items: int = 250) -> dict:
+# Apps that are described in full for now, as they are for VoiceOver: pid -> {"el", "on": the switches Argus turned, "timer"}.
+# None instead: asking changed nothing there.
+_SHOWN: dict[int, dict | None] = {}
+_THINGS = {"AXTable", "AXCell", "AXRow", "AXImage", "AXGroup", "AXLayoutItem", "AXUnknown"}  # what a click selects
+_PLAIN = {"AXWindow", "AXScrollArea", "AXGroup", "AXUnknown", "AXLayoutArea", "AXSplitGroup", "AXSheet"}  # boxes: they say nothing themselves
+_SHOW = ("AXEnhancedUserInterface", "AXManualAccessibility")  # the second is for apps built on Electron
+_SHOWN_FOR = 90.0  # seconds after the last look: then the app is left as it was
+
+
+def _hollow(items: list[dict]) -> bool:
+    """Whether a window tells nothing about most of what it shows: only boxes there. Numbers, browsers and many other apps
+    say what is in them only when a screen reader asks."""
+    f = items[0].get("frame") if items else None
+    if not f or len(f) != 4 or min(f[2:]) < 100:
+        return False
+    told = [i["frame"] for i in items if i["role"] not in _PLAIN and len(i.get("frame") or ()) == 4]
+    spots = [(f[0] + f[2] * (c + 0.5) / 12, f[1] + f[3] * (r + 0.5) / 12) for c in range(12) for r in range(12)]
+    empty = sum(1 for x, y in spots if not any(a <= x <= a + w and b <= y <= b + h for a, b, w, h in told))
+    return empty > 0.55 * len(spots)
+
+
+def _is_web_app(ra) -> bool:
+    """Whether an app is built like a browser (Chrome, Edge, Slack, VS Code): those need about two seconds to describe a page."""
+    try:
+        inside = os.listdir(os.path.join(str(ra.bundleURL().path()), "Contents", "Frameworks"))
+    except (OSError, AttributeError, TypeError):
+        return False
+    return any(n.endswith(" Framework.framework") for n in inside)
+
+
+def _show_all(ra, el) -> bool:
+    """Ask an app to describe everything in its windows, as it does for VoiceOver. False when it was asked before and is
+    done, or when asking changes nothing."""
+    pid = int(ra.processIdentifier())
+    if pid in _SHOWN:
+        return bool(_SHOWN[pid]) and time.time() < _SHOWN[pid]["ready"]
+    on = []
+    for a in _SHOW:
+        if not _get(el, a):
+            AS.AXUIElementSetAttributeValue(el, a, True)  # some apps answer "not implemented" and do it all the same
+            if _get(el, a):
+                on.append(a)
+    _SHOWN[pid] = {"el": el, "on": on, "timer": None, "ready": time.time() + (4.0 if _is_web_app(ra) else 0.8)} if on else None
+    return bool(on)
+
+
+def wake(app: str) -> None:
+    """Before the first look into a browser or an app built like one: ask now, so the page is described when it's needed."""
+    ra = running(app)
+    if ra is not None and _is_web_app(ra):
+        _show_all(ra, _app_el(app)[1])
+        _shown_until(int(ra.processIdentifier()))
+
+
+def _shown_until(pid: int) -> None:
+    """Keep an app described for a while longer. After that it's as it was: some apps are slower that way."""
+    import threading
+
+    s = _SHOWN.get(pid)
+    if not s:
+        return
+    if s["timer"]:
+        s["timer"].cancel()
+    s["timer"] = threading.Timer(_SHOWN_FOR, as_before, (pid,))
+    s["timer"].daemon = True
+    s["timer"].start()
+
+
+def as_before(pid: int | None = None) -> None:
+    """Switch the full description off again where Argus switched it on: in one app, or in all when Argus quits."""
+    for p in [pid] if pid is not None else list(_SHOWN):
+        s = _SHOWN.pop(p, None)
+        if s:
+            if s["timer"]:
+                s["timer"].cancel()
+            for a in s["on"]:
+                AS.AXUIElementSetAttributeValue(s["el"], a, False)
+
+
+atexit.register(as_before)
+
+
+def read(app: str, window_index: int = 0, depth: int = 24, max_items: int = 400) -> dict:
+    out = _read(app, window_index, depth, max_items)
+    ra, el = _app_el(app)
+    n = len(out["items"])
+    while _hollow(out["items"]) and _show_all(ra, el):  # until it has told everything
+        time.sleep(0.08)
+        out = _read(app, window_index, depth, max_items)
+    if len(out["items"]) != n:
+        time.sleep(0.1)  # a page comes in pieces
+        out = _read(app, window_index, depth, max_items)
+    _shown_until(int(ra.processIdentifier()))
+    return out
+
+
+def _rows_in_view(el, kids: list) -> tuple[list[tuple[int, object]], dict]:
+    """Of a long list only the rows that can be seen, with their places; and how many there are."""
+    seen = _get(el, "AXVisibleRows") or []
+    first = next((n for n, k in enumerate(kids) if seen and k == seen[0]), 0)
+    rows = sum(1 for k in kids[-8:] if _get(k, "AXRole") != "AXRow")  # what comes after the rows: columns, headers
+    total, last = len(kids) - rows, first + max(len(seen), 1) if seen else 40
+    keep = [(n, kids[n]) for n in range(first, min(last, total))]
+    if first and _get(el, "AXRole") == "AXTable":
+        keep.insert(0, (0, kids[0]))  # what the columns are called
+    return keep, {"from": first + 1, "to": min(last, total), "of": total}
+
+
+def _read(app: str, window_index: int, depth: int, max_items: int) -> dict:
     from . import desktopctl
 
     w = window(app, window_index)
-    items, els, meta = [], {}, {}
+    items, els, meta, rows = [], {}, {}, {}
+    cursor = _get(_app_el(app)[1], "AXFocusedUIElement")
 
-    def walk(e, id_, d):
+    def walk(e, id_, d, row=None):
         if len(items) >= max_items or d > depth:
             return
         try:
@@ -401,17 +567,32 @@ def read(app: str, window_index: int = 0, depth: int = 8, max_items: int = 250) 
         items.append({"id": id_, "role": role, "subrole": "AXSecureTextField" if secure else sub,
                       "name": name[:120], "description": str(a.get("AXDescription") or "")[:120],
                       "value": "" if secure else str(val)[:200], "enabled": a.get("AXEnabled") is not False,
-                      "focused": a.get("AXFocused") is True, "depth": d,
+                      # Finder says that every row has the cursor: only the control that really has it counts
+                      "focused": a.get("AXFocused") is True if cursor is None else e == cursor,
+                      "selected": a.get("AXSelected") is True, "depth": d,
                       "frame": (a.get("AXPosition") or ()) + (a.get("AXSize") or ())})
         els[id_] = e
         meta[id_] = (role, name[:120])
-        for i, c in enumerate(a.get("AXChildren") or []):
-            walk(c, f"{id_}.{i}", d + 1)
+        row = e if role == "AXRow" else row
+        if row is not None and role in _BARE and not name and len(rows) < 80:
+            rows[id_] = _says(row)
+        kids = a.get("AXChildren") or []
+        some, me = list(enumerate(kids)), items[-1]
+        if role in _LISTS and len(kids) > 60:
+            some, me["rows"] = _rows_in_view(e, kids)
+        room = len(items) + max_items // 2 if role in _LISTS else max_items  # a big table leaves room for the rest of the window
+        for n, (i, c) in enumerate(some):
+            if len(items) >= room:
+                if room < max_items:
+                    first = (me.get("rows") or {}).get("from", 1)
+                    me["rows"] = {"from": first, "to": first + n - 1, "of": (me.get("rows") or {}).get("of", len(kids)), "cut": True}
+                break
+            walk(c, f"{id_}.{i}", d + 1, row)
 
     walk(w, "0", 0)
     ra = running(app)
     _CACHE[desktopctl._key(app)] = {"pid": ra.processIdentifier() if ra else 0, "els": els, "meta": meta,
-                                    "window": window_index}
+                                    "rows": rows, "window": window_index}
     return {"title": str(_get(w, "AXTitle") or ""), "items": items}
 
 
@@ -427,19 +608,20 @@ def element(app: str, id_: str):
         if id_ not in c["els"]:
             raise AXFail(f"there's no control [{id_}] in {app}'s window. Read the window again.")
         return c["els"][id_]
-    el, (role, name) = c["els"][id_], c["meta"][id_]
+    el, (role, name), row = c["els"][id_], c["meta"][id_], c["rows"].get(id_)
     try:
         a = _attrs(el)
         now = (str(a.get("AXRole") or ""), (str(a.get("AXTitle") or "") or str(a.get("AXDescription") or "")
                                            or str(a.get("AXPlaceholderValue") or ""))[:120])
-        if now[0] == role and (now[1] == name or role in ("AXTextArea", "AXTextField", "AXComboBox", "AXStaticText")):
+        if now[0] == role and (now[1] == name or role in ("AXTextArea", "AXTextField", "AXComboBox", "AXStaticText")) \
+                and (not row or set(row) & set(_says(_around(el, ("AXRow",))))):  # lists use the same checkbox for another row
             return el
     except AXFail:
         pass
-    # The window changed since it was read: find the same control again by role and name.
+    # The window changed since it was read: find the same control again by role and name, or by the words in its row.
     read(app, c.get("window", 0))
     c = _CACHE[k]
-    same = [i for i, m in c["meta"].items() if m == (role, name)]
+    same = [i for i, m in c["meta"].items() if m == (role, name) and (not row or c["rows"].get(i) == row)]
     if len(same) == 1:
         return c["els"][same[0]]
     raise AXFail(f"{app}'s window changed since it was read, so [{id_}] may be a different control now. "
@@ -453,22 +635,125 @@ def frame(el) -> tuple[float, float, float, float] | None:
 
 # --------------------------------------------------------------------------- acting
 
-def click(app: str, id_: str) -> str:
+def _acts(el) -> list[str]:
+    return list(AS.AXUIElementCopyActionNames(el, None)[1] or [])
+
+
+def _in_list(el):
+    """The item of a list this control is part of (a file's name in its row), when that item can be selected. Else None."""
+    e = el
+    for _ in range(4):
+        if e is None or _get(e, "AXRole") in ("AXWindow", "AXApplication", *_LISTS):
+            return None
+        if _get(e, "AXRole") in ("AXRow", "AXCell", "AXGroup", "AXImage") and _settable(e, "AXSelected"):
+            return e
+        e = _get(e, "AXParent")
+    return None
+
+
+def _around(el, roles: tuple[str, ...], up: int = 6):
+    """The nearest thing with one of these roles that this is in, or this itself. None in a web page."""
+    for _ in range(up):
+        role = _get(el, "AXRole") if el is not None else None
+        if role is None or role in ("AXWebArea", "AXWindow", "AXApplication"):
+            return None
+        if role in roles:
+            return el
+        el = _get(el, "AXParent")
+    return None
+
+
+def _in_cells(el) -> bool:
+    """Whether what has the keyboard is a sheet or a cell in one: there a tab or a new line goes to another cell. The cells of
+    an ordinary list can't be pressed, a sheet's can."""
+    at = _around(el, ("AXCell", "AXTable"), 4)
+    return at is not None and "AXPress" in _acts(at)
+
+
+def _cell_of(el) -> tuple | None:
+    """Where a sheet's cell is: (table, row, column), counted from 0. Without a cell: the one that's selected in the table."""
+    table = _around(el, ("AXTable",))
+    cell = _around(el, ("AXCell",), 4) or next(iter(_get(table, "AXSelectedCells") or []), None) if table is not None else None
+    row = _around(cell, ("AXRow",), 3) if cell is not None else None
+    if row is None:
+        return None
+    rows = [k for k in _get(table, "AXChildren") or [] if _get(k, "AXRole") == "AXRow"]
+    at = [n for n, k in enumerate(rows) if k == row], [n for n, k in enumerate(_get(row, "AXChildren") or []) if k == cell]
+    return (table, at[0][0], at[1][0]) if all(at) else None
+
+
+def _cell_in(table, row: int, column: int):
+    rows = [k for k in _get(table, "AXChildren") or [] if _get(k, "AXRole") == "AXRow"]
+    cells = (_get(rows[row], "AXChildren") or []) if row < len(rows) else []
+    return cells[column] if column < len(cells) else None
+
+
+def _pick_cell(cell) -> bool:
+    """Select a sheet's cell, as a click does: what is typed next replaces what it holds. (Pressing it goes into its text.)"""
+    table = _around(cell, ("AXTable",))
+    if table is None or not _settable(table, "AXSelectedCells") or AS.AXUIElementSetAttributeValue(table, "AXSelectedCells", [cell]) != 0:
+        return False
+    end = time.time() + 0.3
+    while time.time() < end:
+        if any(c == cell for c in _get(table, "AXSelectedCells") or []):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _take_keyboard(app: str, el) -> None:
+    """Before something on a page or sheet is selected: let the page have the keyboard, as a real click does. Selecting alone
+    leaves it with the sidebar's field that was typed in before, and what is typed next goes there."""
+    _, appel = _app_el(app)
+    at = _get(appel, "AXFocusedUIElement")
+    if at is None or _get(at, "AXRole") not in _TEXT_ROLES or _in_cells(at):
+        return
+    e = el
+    for _ in range(6):
+        e = _get(e, "AXParent")
+        if e is None or _get(e, "AXRole") in ("AXWindow", "AXSheet", "AXApplication"):
+            return
+        if _settable(e, "AXFocused") and AS.AXUIElementSetAttributeValue(e, "AXFocused", True) == 0:
+            time.sleep(0.02)
+            now = _get(appel, "AXFocusedUIElement")
+            if now is not None and _get(now, "AXRole") not in (*_TEXT_ROLES, "AXWindow"):
+                return
+
+
+def click(app: str, id_: str, how: str = "click") -> str:
+    """Press a control, or select an item of a list. how="double" opens it, how="right" shows its menu. A plain click never
+    opens anything by itself: in Finder that could start a program."""
     el = element(app, id_)
-    err, actions = AS.AXUIElementCopyActionNames(el, None)
-    actions = list(actions or [])
-    for act in ("AXPress", "AXConfirm", "AXPick", "AXOpen"):
-        if act in actions:
-            e = AS.AXUIElementPerformAction(el, act)
-            if e == 0:
-                time.sleep(0.15)
+    actions, role = _acts(el), _get(el, "AXRole")
+    if how == "click":
+        if role in _THINGS and _around(el, ("AXLayoutArea", "AXTable")) is not None:
+            _take_keyboard(app, el)
+        if role == "AXCell" and "AXPress" in actions and _pick_cell(el):
+            return "selected"
+        for act in ("AXPress", "AXPick"):
+            if act in actions and AS.AXUIElementPerformAction(el, act) == 0:
+                time.sleep(0.05)
+                if role in _THINGS and _get(el, "AXSelected") is False and _settable(el, "AXSelected"):
+                    AS.AXUIElementSetAttributeValue(el, "AXSelected", True)  # a table on a page takes the press and ignores it
+                    return "selected"
                 return "pressed"
-    role = _get(el, "AXRole")
-    if role in ("AXRow", "AXCell", "AXOutlineRow") and AS.AXUIElementSetAttributeValue(el, "AXSelected", True) == 0:
-        return "selected"
-    if role in ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField") and \
-            AS.AXUIElementSetAttributeValue(el, "AXFocused", True) == 0:
-        return "focused"
+        item = _in_list(el)
+        if item is not None and AS.AXUIElementSetAttributeValue(item, "AXSelected", True) == 0:
+            return "selected"
+        if role in ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField") and \
+                AS.AXUIElementSetAttributeValue(el, "AXFocused", True) == 0:
+            return "focused"
+    elif how == "double":
+        if role == "AXCell" and "AXPress" in actions and AS.AXUIElementPerformAction(el, "AXPress") == 0:
+            return "opened"  # a sheet's cell: into its text
+        line = [(el, 0)]
+        while line:  # the row, or what in it can be opened
+            e, d = line.pop(0)
+            if "AXOpen" in _acts(e) and AS.AXUIElementPerformAction(e, "AXOpen") == 0:
+                return "opened"
+            line += [(c, d + 1) for c in (_get(e, "AXChildren") or [])[:8]] if d < 2 else []
+    elif "AXShowMenu" in actions and AS.AXUIElementPerformAction(el, "AXShowMenu") == 0:
+        return "menu shown"
     # No accessibility action: click the middle of it with the pointer.
     f = frame(el)
     if not f:
@@ -480,10 +765,19 @@ def click(app: str, id_: str) -> str:
         p = screenctl.platform()
         p.move(x, y)
         time.sleep(0.05)
-        p.button(x, y, True)
-        p.button(x, y, False)
+        for n in range(1, 3 if how == "double" else 2):
+            p.button(x, y, True, "right" if how == "right" else "left", n)
+            p.button(x, y, False, "right" if how == "right" else "left", n)
         time.sleep(0.15)
     return "clicked"
+
+
+def file_at(app: str, id_: str) -> str:
+    """The file an item in Finder's window stands for, by its [id]. "" when it's something else."""
+    try:
+        return _file_of(element(app, id_))
+    except AXFail:
+        return ""
 
 
 def focused_is_secure() -> bool:
@@ -585,8 +879,9 @@ def may_be_quiet(keys: str) -> bool:
 def quiet_key(app: str, keys: str) -> str:
     """Do a key's job with the app left where it is: what was done, or "" when the real key is needed."""
     c = _combo(keys)
-    if c in SAVE_KEYS:
-        return save_quietly(app)
+    if c in SAVE_KEYS:  # scripting is slower than the key: only while you're working in another app
+        ra = running(app)
+        return save_quietly(app) if ra is not None and busy() and not is_front(ra) else ""
     what = CURSOR_KEYS.get(c)
     el = _text_el(app) if what else None
     if el is None:
@@ -637,6 +932,114 @@ def doc_path(app: str) -> str:
         if url.startswith("file://"):
             return unquote(urlparse(url).path)
     return ""
+
+
+def window_of(app: str, path: str) -> int | None:
+    """Which of the app's windows shows this document (its number, 0 is the front one)."""
+    from urllib.parse import unquote, urlparse
+
+    for n, w in enumerate(windows(app, retry=False)):
+        url = str(_get(w, "AXDocument") or "")
+        if url.startswith("file://") and _same_file(unquote(urlparse(url).path), path):
+            return n
+    return None
+
+
+_TYPED: dict[str, float] = {}  # app -> when Argus last changed text in it
+
+
+def _typed(app: str, how: str) -> str:
+    from .desktopctl import _key
+
+    _TYPED[_key(app)] = time.time()
+    return how
+
+
+def _stamp(path: str) -> tuple:
+    try:
+        s = os.stat(path)
+        return s.st_mtime_ns, s.st_size, s.st_ino
+    except OSError:
+        return ()
+
+
+def asks(app: str) -> str:
+    """What a sheet on the app's window says ("" when there is none): it has to be answered before anything else happens."""
+    _, el = _app_el(app)
+    sheet = None
+    for w in (_get(el, "AXFocusedWindow"), _get(el, "AXMainWindow")):
+        if w is None:
+            continue
+        sheet = w if _get(w, "AXRole") == "AXSheet" else next((c for c in (_get(w, "AXChildren") or [])[:40] if _get(c, "AXRole") == "AXSheet"), None)
+        if sheet is not None:
+            break
+    if sheet is None:
+        return ""
+    if {_get(sheet, "AXIdentifier"), _norm(_get(sheet, "AXDescription") or "")} & {"save-panel", "save"}:
+        return WHERE
+    return _message(sheet) or "a question"
+
+
+WHERE = "under which name and where to save it"
+
+
+def _message(box) -> str:
+    said = [str(_get(c, "AXValue") or "") for c in (_get(box, "AXChildren") or [])[:30] if _get(c, "AXRole") == "AXStaticText"]
+    return " ".join(" ".join(said).split())[:240]
+
+
+def alert(app: str) -> str:
+    """What a message box of the app says ("" when there is none): a short text with a button or two and nothing to fill in.
+    While it's there the app does nothing else."""
+    for w in windows(app, retry=False)[:3]:
+        if _get(w, "AXSubrole") in ("AXDialog", "AXSystemDialog") and _get(w, "AXMinimizeButton") is None:
+            roles = [_get(c, "AXRole") for c in (_get(w, "AXChildren") or [])[:30]]
+            if "AXButton" in roles and not {"AXTextField", "AXProgressIndicator", "AXBusyIndicator", "AXTable", "AXOutline", "AXBrowser",
+                                            "AXScrollArea"} & set(roles):
+                return _message(w)
+    return ""
+
+
+def saving(app: str):
+    """Call before saving: a function for afterwards that says "Saved note.txt" once the file on disk has really changed. An
+    app can miss the key, ask something first or fail to write, and "saved" would then be a lie. None for a document that
+    has no file yet, or an app that doesn't say which file its window shows."""
+    from . import desktopctl
+
+    path = doc_path(app)
+    if not path:
+        return None
+    was, name = _stamp(path), os.path.basename(path)
+
+    def changed(seconds: float) -> bool:
+        end = time.time() + seconds
+        while _stamp(path) in (was, ()):
+            if time.time() > end or asks(app):
+                return False
+            time.sleep(0.02)
+        return True
+
+    def check() -> str:
+        if changed(1.0):
+            return f"Saved {name}"
+        if not asks(app):  # the key may have gone unheard: the app's own menu item does the same
+            item = next((i["path"] for i in desktopctl.menu_items(app) if i.get("keys") == "cmd+s"), None)
+            try:
+                if item:
+                    with front(app, "save"):
+                        _press_menu(app, item, True)
+            except AXFail:
+                item = None  # greyed out: nothing new to save
+            if item and changed(2.0):
+                return f"Saved {name}"
+        if asks(app):
+            raise AXFail(f"{name} has no file of its own yet, so {app} asks {WHERE}" if asks(app) == WHERE else
+                         f"{name} isn't saved yet, {app} asks first: “{asks(app)}”")
+        if _TYPED.get(desktopctl._key(app), 0) > (was[0] / 1e9 if was else 0) + 0.01:
+            raise AXFail(f"{name} isn't saved: its file on disk hasn't changed since the text was typed")
+        return f"{name} had nothing new to save"
+
+    return check
 
 
 _NO_ANSWER: dict[str, float] = {}  # apps macOS didn't answer for, and when
@@ -718,19 +1121,23 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
         el = _get(appel, "AXFocusedUIElement")
     if el is not None and _secure(el):
         raise AXFail("refused: that's a password field")
-    if el is not None:
+    cells = _in_cells(el)
+    if el is not None and not cells:
         if replace and AS.AXUIElementSetAttributeValue(el, "AXValue", text) == 0 and _get(el, "AXValue") == text:
-            return "replaced"
+            return _typed(app, "replaced")
         if not replace and _insert(el, text, at_end=bool(id_) and _get(el, "AXFocused") is not True):
-            return "inserted"
+            return _typed(app, "inserted")
     with front(app, "type"):
         if el is not None and id_:
-            if AS.AXUIElementSetAttributeValue(el, "AXFocused", True) != 0:
+            if cells and _get(el, "AXRole") not in _TEXT_ROLES or AS.AXUIElementSetAttributeValue(el, "AXFocused", True) != 0:
                 click(app, id_)
             time.sleep(0.1)
         p = screenctl.platform()
         if p.secure_input() or focused_is_secure():
             raise AXFail("refused: a password field has the keyboard")
+        if cells:
+            _type_cells(p, text, _cell_of(_get(_app_el(app)[1], "AXFocusedUIElement")))
+            return _typed(app, "typed")
         if replace:
             p.key("cmd+a")
             time.sleep(0.05)
@@ -741,21 +1148,52 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
                     screenctl.type_lines(p, text, app)
                 except screenctl.DesktopError as e:
                     raise AXFail(str(e)) from None
-                return "typed"
+                return _typed(app, "typed")
             how = paste(text)  # an editor that doesn't take text directly: whole, without its own indentation and suggestions
             if not isinstance(before, str) or _get(el, "AXValue") != before:
-                return how
+                return _typed(app, how)
         p.type_text(text)
-        time.sleep(0.15)
-        if isinstance(before, str) and _get(el, "AXValue") == before:
+
+        def arrived(seconds: float) -> bool:
+            end = time.time() + seconds
+            while _get(el, "AXValue") == before:
+                if time.time() > end:
+                    return False
+                time.sleep(0.01)
+            time.sleep(0.02)
+            return True
+
+        if not isinstance(before, str):
+            time.sleep(0.1)
+        elif not arrived(0.3):
             # The keys went nowhere (macOS can leave the keyboard with another window): try System Events, then say
             # so rather than report typing that didn't happen.
-            if _keystroke(text):
-                time.sleep(0.15)
-            if _get(el, "AXValue") == before:
+            if not _keystroke(text) or not arrived(0.4):
                 raise AXFail(f"the typing didn't reach {app} (macOS kept the keyboard elsewhere). Click {app}'s "
                              "window once, then ask again")
-    return "typed"
+    return _typed(app, "typed")
+
+
+def _type_cells(p, text: str, start: tuple | None = None) -> None:
+    """Into a sheet from the selected cell on: a tab goes to the next cell, a new line to the next row, below the first cell.
+    (Return alone would go to the sheet's first column in some apps.)"""
+    from . import screenctl
+
+    for n, line in enumerate(text.replace("\r\n", "\n").split("\n")):
+        if n:
+            p.key("return")
+            below = _cell_in(start[0], start[1] + n, start[2]) if start else None
+            if below is not None:
+                time.sleep(0.03)
+                _pick_cell(below)
+        for k, cell in enumerate(line.split("\t")):
+            screenctl.check()
+            if k:
+                p.key("tab")
+            for i in range(0, len(cell), 60):
+                p.type_text(cell[i:i + 60])
+    if re.search(r"[\t\n].*[^\n]$", text, re.S):  # the last one of several cells: done, as the others are
+        p.key("return")
 
 
 _TEXT_ROLES = ("AXTextArea", "AXTextField", "AXSearchField", "AXComboBox")
@@ -814,12 +1252,15 @@ def key(app: str, combo: str) -> str:
 
     if not running(app):
         raise AXFail(f"{app} isn't running. Open it with desktop_open first.")
+    check = saving(app) if _combo(combo) in SAVE_KEYS else None
     how = quiet_key(app, combo)
     if how:
-        return how
+        return check() if check else how
     try:
         with front(app, "press keys"):
             screenctl.platform().key(combo)
+            if check:
+                return check()
             time.sleep(0.1)
     except AXFail as e:
         if "kept another app in front" in str(e):
@@ -846,32 +1287,192 @@ def _pick(items: list, want: str, where: str):
     raise AXFail(f"there's no \"{want}\" in {where}. It has: " + ", ".join(n for _, n in names[:40]))
 
 
-def menu(app: str, path: list[str]) -> str:
-    """Press a menu item. File > Save is done through the app's scripting when it can be, with the app left where
-    it is: what was done then, or "" after pressing the item."""
-    ra, el = _app_el(app)
-    if [_norm(p) for p in path] == ["file", "save"]:
-        how = save_quietly(app)
-        if how:
-            return how
-    dialog = path[-1].rstrip().endswith(("…", "..."))  # it opens a dialog you'll answer: keep the app in front for it
-    with front(app, "use the menus", give_back=not dialog, required=False) as in_front:
-        bar = _get(el, "AXMenuBar")
-        if bar is None:
-            raise AXFail(f"{app} has no menu bar")
+def _press_menu(app: str, path: list[str], in_front: bool) -> None:
+    _, el = _app_el(app)
+    bar = _get(el, "AXMenuBar")
+    if bar is None:
+        raise AXFail(f"{app} has no menu bar")
+    end = time.time() + 0.7
+    while True:
         node, where = bar, "the menu bar"
         for part in path:
             node = _pick(_menu_children(node), part, where)
             where = f"the {part} menu"
-        if _get(node, "AXEnabled") is False:
-            if not in_front:
-                raise AXFail(f"{' > '.join(path)} isn't available while {app} is in the background, and macOS kept "
-                             f"another app in front. Click {app}'s window once, then ask again.")
-            raise AXFail(f"{' > '.join(path)} is greyed out in {app} right now (select something it applies to first)")
-        if AS.AXUIElementPerformAction(node, "AXPress") != 0:
-            raise AXFail(f"{app} didn't respond to {' > '.join(path)}")
-        time.sleep(0.2)
+        if _get(node, "AXEnabled") is not False or time.time() > end:
+            break
+        time.sleep(0.05)  # apps bring their menus up to date a moment after something was selected
+    if _get(node, "AXEnabled") is False:
+        if not in_front:
+            raise AXFail(f"{' > '.join(path)} isn't available while {app} is in the background, and macOS kept "
+                         f"another app in front. Click {app}'s window once, then ask again.")
+        raise AXFail(f"{' > '.join(path)} is greyed out in {app} right now (select something it applies to first)")
+    if AS.AXUIElementPerformAction(node, "AXPress") != 0:
+        raise AXFail(f"{app} didn't respond to {' > '.join(path)}")
+
+
+def _saves(app: str, path: list[str]) -> bool:
+    """Whether this menu item is Save, in whatever language: the one with cmd+S next to it."""
+    from . import desktopctl
+
+    want = [_norm(p) for p in path]
+    return want == ["file", "save"] or any(i.get("keys") == "cmd+s" and [_norm(p) for p in i["path"]] == want
+                                           for i in desktopctl.menu_items(app))
+
+
+def menu(app: str, path: list[str]) -> str:
+    """Press a menu item. What was done, when that says more than the item itself ("Saved note.txt"), or ""."""
+    _app_el(app)
+    check = saving(app) if _saves(app, path) else None
+    if check:
+        how = quiet_key(app, "cmd+s")
+        if how:
+            return check()
+    dialog = path[-1].rstrip().endswith(("…", "..."))  # it opens a dialog you'll answer: keep the app in front for it
+    with front(app, "use the menus", give_back=not dialog, required=False) as in_front:
+        _press_menu(app, path, in_front)
+        if check:
+            return check()
+        time.sleep(0.05)
     return ""
+
+
+# --------------------------------------------------------------------------- selecting things by what they say
+
+_LISTS = ("AXOutline", "AXTable", "AXList", "AXGrid", "AXBrowser")
+
+
+def _says(el, depth: int = 3, limit: int = 8) -> list[str]:
+    """The texts on an item of a list: its own name and what is written in it."""
+    out: list[str] = []
+    if el is None:
+        return out
+
+    def walk(e, d: int) -> None:
+        if len(out) >= limit:
+            return
+        for a in ("AXTitle", "AXValue", "AXDescription", "AXFilename"):
+            v = _get(e, a)
+            if isinstance(v, str) and v.strip():
+                out.append(" ".join(v.split()))
+        if d < depth:
+            for c in (_get(e, "AXChildren") or [])[:12]:
+                walk(c, d + 1)
+
+    walk(el, 0)
+    return out
+
+
+def _like(want: str):
+    """A test for a name as you'd write it: "*" stands for anything, big and small letters are the same."""
+    return re.compile(".*".join(re.escape(p) for p in " ".join(want.casefold().split()).split("*")) + r"\Z", re.S).match
+
+
+def _lists(app: str) -> list[tuple]:
+    """The lists in the app's window whose items can be selected, the biggest first: (list, attribute, its items)."""
+    found = []
+
+    def walk(e, d: int) -> None:
+        if d > 11:
+            return
+        if _get(e, "AXRole") in _LISTS:
+            how = next((a for a in ("AXSelectedRows", "AXSelectedChildren") if _settable(e, a)), None)
+            if how:
+                kids = list(_get(e, "AXRows") or [] if how == "AXSelectedRows" else _get(e, "AXChildren") or [])
+                if how == "AXSelectedChildren":  # a grid can keep its items in sections
+                    kids = [x for k in kids for x in ((_get(k, "AXChildren") or []) if _get(k, "AXRole") in ("AXList", "AXGroup")
+                                                      and _get(k, "AXSubrole") == "AXSectionList" else [k])]
+                f = frame(e) or (0, 0, 0, 0)
+                found.append((f[2] * f[3], e, how, kids[:3000]))
+                return
+        for c in (_get(e, "AXChildren") or [])[:200]:
+            walk(c, d + 1)
+
+    walk(window(app), 0)
+    return [(e, how, kids) for _, e, how, kids in sorted(found, key=lambda x: -x[0])]
+
+
+def _file_of(item) -> str:
+    """The path of the file an item in Finder stands for."""
+    from Foundation import NSURL
+
+    line = [(item, 0)]
+    while line:
+        e, d = line.pop(0)
+        u = _get(e, "AXURL")
+        if u is not None:
+            url = NSURL.URLWithString_(str(u.absoluteString() if hasattr(u, "absoluteString") else u))
+            real = url.filePathURL() if url is not None else None
+            return str(real.path()) if real is not None else ""
+        if d < 3:
+            line += [(c, d + 1) for c in (_get(e, "AXChildren") or [])[:6]]
+    return ""
+
+
+def selected_files(app: str = "Finder") -> list[str] | None:
+    """What is selected in Finder's window, as paths. None when that can't be told."""
+    try:
+        chosen = [k for box, how, _ in _lists(app) for k in (_get(box, how) or [])[:300]]
+    except AXFail:
+        return None
+    files = [f for f in map(_file_of, chosen) if f]
+    return files if files or not chosen else None
+
+
+def _select_in_text(app: str, words: str) -> bool:
+    """Select these words in the text the app's cursor is in, or in the window's largest text."""
+    el = _text_el(app)
+    if el is None:
+        texts = [(x["frame"][2] * x["frame"][3], x["id"]) for x in read(app)["items"] if x["role"] == "AXTextArea" and len(x["frame"]) == 4]
+        el = element(app, max(texts)[1]) if texts else None
+    text = _get(el, "AXValue") if el is not None else None
+    if not isinstance(text, str):
+        return False
+    n = text.count(words)
+    if n > 1:
+        raise AXFail(f"“{words[:60]}” is in the text {n} times: give more of the words around the one you mean")
+    if not n:
+        return False
+    at = len(text[:text.index(words)].encode("utf-16-le")) // 2
+    AS.AXUIElementSetAttributeValue(el, "AXFocused", True)
+    return _select(el, at, len(words.encode("utf-16-le")) // 2)
+
+
+def select(app: str, names: list[str]) -> str:
+    """Select items of a list by what they say (files, messages, layers, rows), or words in a text. In any app that says
+    what is in its lists and texts. "invoice-*" takes all that begin like that."""
+    names = [n.strip() for n in names if n.strip()]
+    if not names:
+        raise AXFail("say what to select")
+    shown: list[str] = []
+    with front(app, "select", give_back=False, required=False):
+        lists = _lists(app)
+        for exact in (True, False):
+            for box, how, kids in lists:
+                said = [[x.casefold() for x in _says(k)] for k in kids]
+                hits = []
+                for want in names:
+                    test, bare = _like(want), _like(want.rsplit(".", 1)[0] if "." in want else want)
+                    hit = [n for n, texts in enumerate(said) if any(test(t) or not exact and bare(t.rsplit(".", 1)[0]) for t in texts)]
+                    if len(hit) > 1 and "*" not in want:
+                        hit = [n for n in hit if any(test(t) for t in said[n][:2])][:1] or hit[:1]
+                    if not hit:
+                        break
+                    hits += hit
+                else:
+                    AS.AXUIElementSetAttributeValue(box, "AXFocused", True)
+                    chosen = [kids[n] for n in dict.fromkeys(hits)]
+                    if AS.AXUIElementSetAttributeValue(box, how, chosen) != 0:
+                        continue
+                    time.sleep(0.05)
+                    now = len(_get(box, how) or [])
+                    if now != len(chosen):
+                        raise AXFail(f"{app} selected {now} of {len(chosen)} items")
+                    return f"Selected {now} item{'s' if now > 1 else ''}"
+                shown += [t[0] for t in (_says(k) for k in kids[:40]) if t] if exact else []
+            if len(names) == 1 and _select_in_text(app, names[0]):
+                return f"Selected “{names[0][:40]}” in the text"
+    raise AXFail(f"not everything of {', '.join(names)[:120]} is in a list or text of {app}'s window" + (
+        ". It shows: " + ", ".join(dict.fromkeys(shown))[:600] if shown else ""))
 
 
 def window_titles(app: str) -> list[str]:
@@ -895,8 +1496,9 @@ def wait_for_window(app: str, timeout: float = 10.0, file: str = "", before: lis
     steps right after go into it rather than into one that was open before. Its title, or "" if none came up in time.
     `before`: the window titles from just before opening (window_titles)."""
     names = {Path(file).name.lower(), Path(file).stem.lower()} if file else set()
-    end = time.time() + timeout
+    end, look = time.time() + timeout, time.time() + 0.6
     while time.time() < end:
+        said = ""
         try:
             wins = windows(app, retry=False)
             if wins:
@@ -907,11 +1509,14 @@ def wait_for_window(app: str, timeout: float = 10.0, file: str = "", before: lis
                 if path:  # the app says which file its window shows
                     if _same_file(path, file):
                         return title or Path(file).name
-                elif title.lower() in names or title not in (before or []):  # imported (Keynote opening a .pptx)
+                elif title.lower() in names or title not in (before or []) and not alert(app):  # imported (Keynote opening a .pptx)
                     return title or "untitled"
+                said = alert(app) if time.time() > look else ""
         except AXFail:
             pass
-        time.sleep(0.25)
+        if said:
+            raise AXFail(f"{app} shows a message instead: “{said}”. Press its button first")
+        time.sleep(0.05)
     return ""
 
 
@@ -943,14 +1548,36 @@ def keyboard(app: str) -> dict:
 
 
 def pulse(app: str) -> list:
-    """A few quick facts that change when the app reacts: its windows, the one in front, a sheet on it, and what has the
-    keyboard."""
+    """A few quick facts that change when the app reacts: its windows, the one in front, a sheet on it, what has the
+    keyboard (its role comes fourth), and the first texts in the window."""
     _, el = _app_el(app)
     w, f = _get(el, "AXFocusedWindow"), _get(el, "AXFocusedUIElement")
-    sheet = [c for c in (_get(w, "AXChildren") or [])[:40] if _get(c, "AXRole") == "AXSheet"] if w is not None else []
-    spot = [str(_get(f, a) or "")[:80] for a in ("AXRole", "AXTitle", "AXDescription")] if f is not None else []
-    return [len(_get(el, "AXWindows") or []), str(_get(w, "AXTitle") or "") if w is not None else "", len(sheet), *spot,
-            str(frame(f) or "") if f is not None else ""]
+    kids = list(_get(w, "AXChildren") or []) if w is not None else []
+    spot = [str(_get(f, a) or "")[:80] for a in ("AXRole", "AXTitle", "AXDescription")] if f is not None else ["", "", ""]
+    return [len(_get(el, "AXWindows") or []), str(_get(w, "AXTitle") or "") if w is not None else "",
+            sum(_get(c, "AXRole") == "AXSheet" for c in kids[:40]), *spot, str(frame(f) or "") if f is not None else "",
+            _glimpse(f), _glimpse(*kids)]
+
+
+def _glimpse(*start) -> str:
+    """The first texts from here on down, cut short: enough to tell that something changed, in a few thousandths of a second."""
+    out, line, seen = [], [e for e in start if e is not None][:40], 0
+    while line and seen < 60 and len(out) < 25:
+        e = line.pop(0)
+        seen += 1
+        role = str(_get(e, "AXRole") or "")
+        if role in ("AXTextArea", "AXWebArea"):  # may be long: its length and where the cursor is
+            out.append(f"{_get(e, 'AXNumberOfCharacters')} {_get(e, 'AXSelectedTextRange')}")
+        elif role in ("AXStaticText", "AXTextField", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox", "AXCell"):
+            out.append(str(_get(e, "AXValue") or "")[:60])
+        elif role not in ("AXButton", "AXImage", "AXMenuButton", "AXScrollBar", "AXSheet"):
+            line += list(_get(e, "AXChildren") or [])[:30]
+    return "|".join(out)
+
+
+def ready_to_type(now: list) -> bool:
+    """Whether a pulse shows a text field or a text with the cursor in it."""
+    return len(now) > 3 and now[3] in _TEXT_ROLES
 
 
 _GLYPHS = {2: "tab", 4: "return", 9: "space", 10: "forwarddelete", 11: "return", 23: "delete", 27: "escape", 98: "pageup",
