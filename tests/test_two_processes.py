@@ -102,3 +102,19 @@ def test_in_one_process_a_button_nobody_read_is_looked_at_first_too(isolated, mo
     ok, why = agent.authorize("desktop_click", json.dumps({"app": "Notes", "element": "0.1"}))
     assert not ok and "look at" not in why  # now it's known to be Send: it asked, and you said no
     assert agent.authorize("desktop_click", json.dumps({"app": "Notes", "element": "0.2"}))[0]
+
+
+def test_what_claude_points_at_is_drawn_by_the_app(claude, monkeypatch):
+    from argus import overlay
+
+    monkeypatch.setitem(overlay.S, "marks", [])
+    monkeypatch.setitem(overlay.S, "seen", 0.0)
+    monkeypatch.setattr(overlay, "_watch_follow", lambda: None)
+    overlay.wait(-1, 0)  # the app's drawing window is there
+    claude.say(tool="desktop_look", args={"app": "Notes", "screen": True})
+    said = claude.say(tool="desktop_show", args={"app": "Notes", "marks": "point 320 160 Click New Note"})
+    marks = overlay.snapshot()["marks"]
+    assert [(m["kind"], round(m["x"]), round(m["y"])) for m in marks] == [("point", 300, 150)] and "No overlay window" not in said
+    claude.say(claude="desktop_do", args=NEW_NOTE)
+    assert "New Note" in overlay.S["action"]["caption"]  # and the ring where a click lands
+    assert overlay.receive("working", [True]) is True and not overlay.S["working"]  # only drawings, nothing else

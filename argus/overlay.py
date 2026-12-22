@@ -40,6 +40,30 @@ S: dict = {"v": 0, "marks": [], "action": None, "working": False, "app": "", "ac
            "note_at": 0.0, "followed": 0, "seen": 0.0, "watch": None}
 
 
+# With Claude Code as the brain the tools run in Argus' MCP server, a process with no screen window of its own. What they
+# draw is passed on to the app (mcp_server.py sets RELAY, the approval bridge hands it to receive()).
+RELAY = None
+DRAWS = ("set_marks", "clear", "acting", "action", "note")
+
+
+def _passed_on(what: str, *args) -> bool:
+    if RELAY is None:
+        return False
+    try:
+        if RELAY(what, list(args)):
+            S["seen"] = time.time()  # the app has a drawing window open
+    except Exception:  # noqa: BLE001 - a drawing that doesn't arrive must never stop the step it belongs to
+        pass
+    return True
+
+
+def receive(what: str, args: list) -> bool:
+    """In the app: draw what the MCP server asked for. Whether a window is there to draw it."""
+    if what in DRAWS:
+        globals()[what](*args)
+    return connected()
+
+
 def _bump() -> None:
     """Call with _cv held: wake the overlay page and the bar."""
     S["v"] += 1
@@ -72,6 +96,8 @@ def connected() -> bool:
 
 
 def set_marks(marks: list[dict], app: str = "") -> None:
+    if _passed_on("set_marks", marks, app):
+        return
     with _cv:
         until = time.time() + MARK_TTL
         S["marks"] = [{**m, "until": until} for m in marks[:MAX_MARKS]]
@@ -82,6 +108,8 @@ def set_marks(marks: list[dict], app: str = "") -> None:
 
 
 def clear() -> None:
+    if _passed_on("clear"):
+        return
     with _cv:
         if S["marks"] or S["action"]:
             S["marks"], S["action"] = [], None
@@ -99,6 +127,8 @@ def working(on: bool, app: str = "") -> None:
 
 def acting(app: str | None) -> None:
     """A desktop_do batch starts (app) or ends (None). The bar steps aside while the pointer moves."""
+    if _passed_on("acting", app):
+        return
     with _cv:
         S["acting"] = app or ""
         if app:
@@ -107,12 +137,16 @@ def acting(app: str | None) -> None:
 
 
 def action(x: float | None, y: float | None, caption: str) -> None:
+    if _passed_on("action", x, y, caption):
+        return
     with _cv:
         S["action"] = {"x": x, "y": y, "caption": caption[:90], "until": time.time() + ACTION_TTL}
         _bump()
 
 
 def note(text: str) -> None:
+    if _passed_on("note", text):
+        return
     with _cv:
         S["note"], S["note_at"] = text[:140], time.time()
         _bump()

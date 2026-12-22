@@ -44,6 +44,16 @@
       const buf = new Float32Array(an.fftSize);
       const t0 = performance.now();
       let spoke = false, quietSince = t0, raf = 0;
+      // After half a second of quiet the words so far are turned into text already, while Argus still listens. If you
+      // go on, that's thrown away; if you were done, the text is there at once.
+      let early = null, tries = 0;
+      const type = (mime || "audio/webm").split(";")[0];
+      const toText = (blob, signal) => fetch("/api/voice/transcribe", { method: "POST", signal, headers: { ...H, "content-type": blob.type }, body: blob });
+      const guess = () => {
+        const stop = new AbortController(), g = { stop, text: null };
+        g.p = toText(new Blob(chunks.slice(), { type }), stop.signal).then((r) => (r.ok ? r.json() : null)).then((j) => { g.text = j && j.text ? j : null; }).catch(() => {});
+        return g;
+      };
       const done = new Promise((res) => { rec.onstop = res; });
       this._stop = () => { if (rec.state !== "inactive") rec.stop(); };
       const tick = () => {
@@ -51,8 +61,10 @@
         let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
         const rms = Math.sqrt(sum / buf.length), now = performance.now();
         if (this.o.onLevel) this.o.onLevel(Math.min(1, rms * 12));
-        if (rms > 0.02) { spoke = true; quietSince = now; }
-        if ((spoke && now - quietSince > 1300) || (!spoke && now - t0 > 6000) || now - t0 > 60000) { this._stop(); return; }
+        if (rms > 0.02) { spoke = true; quietSince = now; if (early) { early.stop.abort(); early = null; } }
+        const quiet = now - quietSince;
+        if (spoke && quiet > 500 && !early && tries < 4 && chunks.length) { tries++; early = guess(); }
+        if ((spoke && quiet > (early && early.text ? 800 : 1300)) || (!spoke && now - t0 > 6000) || now - t0 > 60000) { this._stop(); return; }
         raf = requestAnimationFrame(tick);
       };
       rec.start(250);
@@ -66,8 +78,8 @@
       if (this.o.onLevel) this.o.onLevel(0);
       if (!spoke || !chunks.length) return { text: "", stop: false };
       if (this.o.onPhase) this.o.onPhase("thinking");
-      const blob = new Blob(chunks, { type: (mime || "audio/webm").split(";")[0] });
-      const r = await fetch("/api/voice/transcribe", { method: "POST", headers: { ...H, "content-type": blob.type }, body: blob });
+      if (early) { await early.p; if (early.text) return early.text; }
+      const r = await toText(new Blob(chunks, { type }));
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || "Couldn't turn that into text");
       return j; // {text, stop, engine, seconds}

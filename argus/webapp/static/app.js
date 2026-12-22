@@ -143,6 +143,9 @@ function splitThink(text) {  // some local models put reasoning in <think> tags
 
 // ---------------------------------------------------------------- tools vocabulary
 const TOOLS = {
+  desktop_do: ["monitor", "Worked in an app", "Working in an app"], desktop_look: ["monitor", "Looked at an app", "Looking at an app"],
+  desktop_open: ["monitor", "Opened an app", "Opening an app"], desktop_read: ["monitor", "Read an app's window", "Reading an app's window"],
+  use_claude_for_apps: ["monitor", "Use Claude for app work", "Use Claude for app work"],
   web_search: ["globe", "Searched the web", "Searching the web"], news_search: ["news", "Checked the news", "Checking the news"],
   x_search: ["x2", "Searched X", "Searching X"], image_search: ["image", "Found images", "Finding images"],
   fetch_url: ["book", "Read a page", "Reading a page"], read_file: ["book", "Read a file", "Reading a file"],
@@ -204,9 +207,10 @@ function niceTool(n) {  // "send_email" -> "Send email"; "mcp__notion__search_pa
 const toolInfo = (n) => TOOLS[n] || ["sparkles", niceTool(n), niceTool(n)];
 const VERB = { run_python: "run Python code", run_shell: "run a shell command", remember: "save this to your memory",
   forget: "delete a memory", update_profile: "update your profile", generate_image: "create an image (sends the prompt to your image provider)",
-  fetch_url: "open a web page", read_file: "read a file", describe_image: "look at an image" };
+  fetch_url: "open a web page", read_file: "read a file", describe_image: "look at an image",
+  desktop_do: "do this in an app", desktop_open: "open an app", use_claude_for_apps: "use Claude for work in your apps" };
 function argSummary(args) {
-  try { const o = JSON.parse(args); if (!o || typeof o !== "object") return ""; const v = o.query || o.url || o.path || o.question || o.prompt || o.fact || o.code || o.text || o.key || o.option
+  try { const o = JSON.parse(args); if (!o || typeof o !== "object") return ""; const v = (o.app && o.steps ? o.app + ": " + String(o.steps).split("\n").join(" · ") : null) || o.query || o.url || o.path || o.question || o.prompt || o.fact || o.code || o.text || o.key || o.option
           || (o.ref != null ? "element [" + o.ref + "]" : null) || Object.values(o)[0];
         return v == null ? "" : String(v).split("\n")[0].slice(0, 140); } catch (_) { return String(args || "").slice(0, 140); }
 }
@@ -447,16 +451,20 @@ function approvalCard(ev) {
   const [ic, done] = toolInfo(ev.tool); let pretty = ev.args;
   try { const o = JSON.parse(ev.args); pretty = o.code || o.command || o.script || JSON.stringify(o, null, 2); } catch (_) {}
   if (ev.tool === "propose_plan") return planCard(ev);
+  if (ev.tool === "use_claude_for_apps") pretty = "";
+  if (ev.tool === "desktop_do") try { const s = String(JSON.parse(ev.args).steps || ""); pretty = s.includes("\n") ? s : ""; } catch (_) {} // one step: the line above says it
   const card = h("div", { class: "approval", id: "ap-" + ev.id });
+  let yes = "Allow once", no = "Deny"; // a choice for good says so
+  if (ev.tool === "use_claude_for_apps") { yes = "Use Claude"; try { no = "Stay with " + (JSON.parse(ev.args).instead_of || "this model"); } catch (_) {} }
   const decide = async (allow) => {
     card.querySelectorAll("button").forEach(b => b.disabled = true);
     const r = await api("/api/approve", { method: "POST", body: { id: ev.id, allow } });
     if (r.error) toast(r.error, true);
   };
   card.append(h("div", { class: "approval-head" }, icon("alert"), h("span", { text: `Allow Argus to ${VERB[ev.tool] || "use " + ev.tool}?` })),
-    h("p", { text: ev.reason.replace(/ \(policy: \w+\)/, "").replace(/^(\w+) is an? (\w+) tool$/, "This step needs your OK before it runs.") }), h("pre", { text: pretty }),
-    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), "Allow once"),
-      h("button", { class: "btn", onclick: () => decide(false) }, "Deny"),
+    h("p", { text: ev.reason.replace(/ \(policy: \w+\)/, "").replace(/^(\w+) is an? (\w+) tool$/, "This step needs your OK before it runs.") }), ...(pretty ? [h("pre", { text: pretty })] : []),
+    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), yes),
+      h("button", { class: "btn", onclick: () => decide(false) }, no),
       h("span", { class: "sandbox-note" }, icon("shield", "sm"), ev.tool.startsWith("run_") ? "Runs in the sandbox" : "Logged to audit")));
   return card;
 }
@@ -524,6 +532,7 @@ function handle(ev, m) {
     case "conversation": if (!S.conv) { S.conv = ev.id; history.replaceState(null, "", "#c/" + ev.id); } break;
     case "text": m.addText(ev.text); break;
     case "reasoning": m.addReasoning(ev.text); break;
+    case "model": m.t.model = ev.model; break; // who really answered, when that isn't the brain you picked
     case "tool_call": m.t.steps.push({ name: ev.name, args: ev.args, status: "running" }); m.updateSteps(); scrollDown(); break;
     case "tool_result": { const s = m.t.steps.find(s => s.status === "running");
       if (s) Object.assign(s, { status: "done", preview: ev.preview, sources: ev.sources }); m.t.images.push(...(ev.images || [])); m.setImages(); m.updateSteps(); break; }
@@ -546,6 +555,7 @@ async function talk() {
   if (!window.ArgusVoice) return;
   if (micRec && micRec.active) { micRec.stop(); return; }
   window.ArgusVoice.hush();
+  api("/api/desktop/ready", { method: "POST", body: {} }).catch(() => {}); // by the time you've said it, the model is ready
   const b = $("micBtn"), inp = $("input"), ph = inp.placeholder;
   micRec = new window.ArgusVoice.Recorder({
     onPhase: (p) => { b.classList.toggle("on", p === "listening"); b.classList.toggle("wait", p === "thinking");

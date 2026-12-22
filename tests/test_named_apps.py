@@ -7,7 +7,7 @@ import pytest
 
 from argus import desktopctl, documents, skills
 
-APPS = ["Keynote", "Pages", "Numbers", "TextEdit", "Preview", "Blender", "Notes", "Finder"]
+APPS = ["Keynote", "Pages", "Numbers", "TextEdit", "Preview", "Blender", "Notes", "Finder", "Safari", "Mail", "Calendar", "Music"]
 
 
 @pytest.fixture
@@ -27,6 +27,12 @@ def apps_here(monkeypatch):
     ("summarize these pages", []),
     ("make a powerpoint about cats", []),
     ("a word count, please", []),
+    ("open Safari and go to apple.com", ["Safari"]),
+    ("reply to Sam in Mail", ["Mail"]),
+    ("check my mail", []),
+    ("what's on my calendar today", []),
+    ("play some music", []),
+    ("add lunch tomorrow in the Calendar app", ["Calendar"]),
 ])
 def test_names_the_app_only_when_the_user_means_it(isolated, apps_here, text, apps):
     assert desktopctl.named_apps(text) == apps

@@ -48,8 +48,9 @@ ALWAYS_BLOCKED = {
 }
 CONSEQUENTIAL = re.compile(
     r"\b(send|submit|buy|purchase|pay|order|checkout|confirm|delete|remove|erase|empty|trash|transfer|sign|publish|"
-    r"post|share|tweet|reply all|approve|accept|install|uninstall|format|overwrite|replace all|unsubscribe|"
-    r"log ?out|sign ?out|quit|shut ?down|restart)\b", re.I)
+    r"post|share|tweet|reply all|approve|accept|install|uninstall|format (?:disk|drive|volume)|overwrite|replace all|unsubscribe|"
+    r"log ?out|sign ?out|quit|shut ?down|restart|don[’']t save|discard|revert)\b", re.I)
+_OVERWRITES = re.compile(r"already exists|replace it|existing (?:file|item)|will be (?:replaced|overwritten)", re.I)
 KEYS = {"return": 36, "enter": 76, "tab": 48, "space": 49, "delete": 51, "escape": 53, "esc": 53, "left": 123,
         "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
         "forwarddelete": 117, "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96}
@@ -57,6 +58,21 @@ MODS = {"cmd": "command down", "command": "command down", "ctrl": "control down"
         "alt": "option down", "option": "option down", "shift": "shift down"}
 DANGEROUS_COMBOS = {"cmd+q", "cmd+w", "cmd+delete", "cmd+backspace", "ctrl+alt+delete", "alt+f4", "cmd+shift+delete",
                     "ctrl+w", "ctrl+q", "cmd+option+esc", "cmd+alt+esc"}
+# Apps where Return sends the message you wrote (so does a line break in typed text), mail apps with their send
+# shortcuts, and browsers, where Return may submit a form or a comment. Names as they start.
+CHAT_APPS = ("messages", "slack", "whatsapp", "telegram", "discord", "microsoft teams", "signal", "messenger", "wechat",
+             "line", "viber", "skype", "zoom", "google chat", "beeper", "element", "mattermost", "webex", "facetime", "chatgpt")
+MAIL_APPS = ("mail", "microsoft outlook", "spark", "mimestream", "airmail", "canary mail", "thunderbird", "superhuman",
+             "proton mail", "missive", "front", "gmail")
+BROWSERS = ("safari", "google chrome", "chrome", "chromium", "arc", "firefox", "microsoft edge", "brave browser", "opera",
+            "vivaldi", "orion", "duckduckgo", "zen", "comet", "dia", "tor browser", "chatgpt atlas")
+# Editors with a terminal inside, and launchers that run scripts: what is typed there can become a command.
+CODE_APPS = ("visual studio code", "code", "vscodium", "cursor", "windsurf", "zed", "xcode", "intellij idea", "pycharm",
+             "webstorm", "goland", "clion", "rider", "phpstorm", "rubymine", "android studio", "nova", "fleet", "rstudio",
+             "matlab", "jupyterlab", "spyder", "raycast", "alfred", "shortcuts", "automator")
+SEND_COMBOS = {"cmd+return", "cmd+enter", "ctrl+return", "ctrl+enter"}
+MAIL_SEND_COMBOS = SEND_COMBOS | {"cmd+shift+d", "alt+s"}
+_SEARCHY = re.compile(r"\b(search|find|filter|look up|address|url)\b", re.I)
 MAX_ELEMENTS = 250
 _TREES: dict[str, dict] = {}  # app (lowercase) -> {"at": t, "items": {id: element}}
 
@@ -70,8 +86,8 @@ class DesktopError(RuntimeError):
 def settings() -> dict:
     cfg = skills._cfg().get("desktop_apps") or {}
     saved = skills.store().get("desktop_settings", {}) or {}
-    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, "ask_each_step": True,
-         **{k: v for k, v in cfg.items() if k in ("enabled", "allowed", "blocked")}, **saved}
+    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, "ask_each_step": True, "fast_apps": True,
+         "app_model": "", **{k: v for k, v in cfg.items() if k in ("enabled", "allowed", "blocked", "fast_apps", "app_model")}, **saved}
     s["allowed"] = [str(a).strip() for a in s.get("allowed") or [] if str(a).strip()]
     s["blocked"] = [str(a).strip() for a in s.get("blocked") or [] if str(a).strip()]
     return s
@@ -81,9 +97,14 @@ def save_settings(patch: dict) -> dict:
     cur = skills.store().get("desktop_settings", {}) or {}
     if "enabled" in patch:
         cur["enabled"] = bool(patch["enabled"])
-    for k in ("fast_steps", "ask_each_step", "set_up"):
+    for k in ("fast_steps", "ask_each_step", "set_up", "fast_apps"):
         if k in patch:
             cur[k] = bool(patch[k])
+    if "app_model" in patch:  # "" automatic, "chat" the chat's own model, or a model's name (pilot.app_model)
+        name = str(patch["app_model"] or "").strip()
+        if len(name) > 120 or re.search(r"\s", name):
+            raise ValueError("not a model name")
+        cur["app_model"] = name
     for k in ("allowed", "blocked"):
         if k in patch:
             v = patch[k]
@@ -134,16 +155,27 @@ WORK_APPS = ("Keynote", "Pages", "Numbers", "TextEdit", "Notes", "Preview", "Pho
              "GarageBand", "Final Cut Pro", "Logic Pro", "QuickTime Player", "Xcode", "Microsoft PowerPoint",
              "Microsoft Word", "Microsoft Excel", "Adobe Photoshop", "Adobe Illustrator", "Adobe Premiere Pro",
              "Adobe Lightroom", "Figma", "Sketch", "Blender", "DaVinci Resolve", "Pixelmator Pro", "Affinity Photo",
-             "Affinity Designer", "Audacity", "Visual Studio Code", "Obsidian", "Notion")
+             "Affinity Designer", "Audacity", "Visual Studio Code", "Obsidian", "Notion", "Safari", "Google Chrome", "Arc",
+             "Firefox", "Microsoft Edge", "Brave Browser", "Mail", "Microsoft Outlook", "Spark", "Messages", "Slack", "WhatsApp",
+             "Telegram", "Discord", "Microsoft Teams", "Calendar", "Reminders", "Contacts", "Music", "Spotify", "Podcasts", "TV",
+             "Books", "Maps", "Calculator", "Dictionary", "Stickies", "Voice Memos", "Weather", "Stocks", "Clock", "zoom.us", "VLC",
+             "Canva", "Miro", "Trello", "Todoist", "Things", "Bear", "Evernote", "Microsoft OneNote", "Linear", "Craft", "HandBrake")
 _APP_ALIASES = {"microsoft powerpoint": ("powerpoint",), "microsoft word": ("word",), "microsoft excel": ("excel",),
                 "adobe photoshop": ("photoshop",), "adobe illustrator": ("illustrator",),
                 "adobe premiere pro": ("premiere pro", "premiere"), "adobe lightroom": ("lightroom",),
                 "visual studio code": ("vs code", "vscode"), "quicktime player": ("quicktime",),
-                "final cut pro": ("final cut",), "davinci resolve": ("davinci",)}
+                "final cut pro": ("final cut",), "davinci resolve": ("davinci",), "google chrome": ("chrome",),
+                "microsoft edge": ("edge",), "microsoft outlook": ("outlook",), "microsoft teams": ("teams",),
+                "microsoft onenote": ("onenote",), "zoom.us": ("zoom",), "brave browser": ("brave",)}
 # Names that are also everyday words ("my keynote talk", "take notes", "a word count") count only after "in", "open",
 # "using"... or before "app": "in Keynote", "open Pages", "the Numbers app".
 _EVERYDAY = {"keynote", "pages", "numbers", "notes", "preview", "photos", "freeform", "finder", "word", "excel",
              "powerpoint", "sketch", "notion", "premiere", "logic pro", "blender", "obsidian"}
+# Names for something you have rather than an app ("what's on my calendar", "check my mail"): only "in Calendar",
+# "open Mail" or "the Music app" mean the app. The rest stays with Argus' own calendar, inbox and web tools.
+_YOURS = {"safari", "arc", "edge", "brave", "mail", "outlook", "spark", "messages", "calendar", "reminders", "contacts", "music",
+          "podcasts", "tv", "books", "maps", "calculator", "dictionary", "stickies", "voice memos", "weather", "stocks", "clock",
+          "zoom", "teams", "things", "bear", "linear", "craft", "line", "canva", "slack", "discord", "trello"}
 _INSTALLED: dict = {"at": 0.0, "names": []}
 
 
@@ -183,7 +215,10 @@ def named_apps(text: str) -> list[str]:
         base = next((_key(a) for a in WORK_APPS if k.startswith(_key(a))), k)
         for alias in dict.fromkeys((k, base, *_APP_ALIASES.get(base, ()))):
             a = re.escape(alias)
-            if alias in _EVERYDAY or base in _EVERYDAY:
+            if alias in _YOURS or base in _YOURS:
+                pat = (rf"\b(?:in|into|inside|using|via|open|opens|opening|launch|start|from|switch to)\s+{a}\b(?!['’])|"
+                       rf"\b{a}\s+(?:app|application|window)\b")
+            elif alias in _EVERYDAY or base in _EVERYDAY:
                 pat = (rf"\b(?:in|into|inside|on|with|using|via|through|open|opens|opening|launch|start|from)\s+"
                        rf"(?:the\s+|my\s+|a\s+new\s+)?{a}\b|\b{a}\s+(?:app|application|window)\b")
                 if base in ("keynote", "pages", "numbers"):  # "the Keynote deck" (but "a Word document" is any .docx)
@@ -202,9 +237,128 @@ def menu_risky(parts: list[str]) -> bool:
     return bool(CONSEQUENTIAL.search(" > ".join(parts[1:] or parts)))
 
 
+def is_one_of(app: str, names: tuple) -> bool:
+    """Whether an app is one of these ("Google Chrome Canary" is Google Chrome)."""
+    k = _key(app)
+    return any(k == n or k.startswith((n + " ", n + ".")) for n in names)
+
+
+def keyboard(app: str) -> dict:
+    """Where the app's keyboard is, only by looking: {"role", "subrole", "name", "web": inside a web page, "return": the
+    label of the button Return presses}. {} when it can't be told (not a Mac, or the app doesn't say)."""
+    try:
+        out = backend().call("keyboard", app=app)
+    except Exception:  # noqa: BLE001 - not knowing is an answer: the caller then takes the careful way
+        return {}
+    return out if isinstance(out, dict) and "web" in out else {}
+
+
+def pulse(app: str) -> list | None:
+    """Quick facts that change when the app reacts to a step (macax.pulse), or None when they can't be had here."""
+    try:
+        return backend().call("pulse", app=app).get("pulse")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def window_count(app: str) -> int | None:
+    """How many windows the app has, without bringing it forward to find out. None when it can't be told."""
+    try:
+        return int(backend().call("windows", app=app)["windows"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def at_line_start(app: str) -> bool:
+    """Whether the cursor is at the start of a line, so text meant for a new line needs no line break of its own."""
+    try:
+        return backend().call("before", app=app).get("before") in ("", "\n", "\r")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def value(app: str, element) -> str:
+    """The whole text of a control (a reading keeps only its beginning). "" when it can't be had."""
+    try:
+        return str(backend().call("value", app=app, element=str(element)).get("value") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+_MENUS: dict[str, tuple[float, list[dict]]] = {}  # app -> (when read, its menu items)
+
+
+def menu_items(app: str) -> list[dict]:
+    """The app's menus with their shortcuts, read from the app: [{"path": ["File", "Save"], "keys": "cmd+s", "sub": False}].
+    [] when it has none that can be read (not a Mac)."""
+    k = _key(app)
+    at, items = _MENUS.get(k, (0.0, []))
+    if time.time() - at > 900:
+        try:
+            items = backend().call("menus", app=app).get("menus") or []
+        except Exception:  # noqa: BLE001 - it works without, just knowing less
+            items = []
+        _MENUS[k] = (time.time(), items)
+    return items
+
+
+def key_risk(app: str, keys: str) -> str:
+    """Why this key needs your OK ("" if it doesn't): it closes or deletes, sends what was written, or presses a button
+    like Delete. What a shortcut does is looked up in the app's own menus, so it holds for apps nobody listed."""
+    combo = _combo(keys)
+    mods, _, key = combo.rpartition("+")
+    if combo in DANGEROUS_COMBOS or (key in ("delete", "backspace", "w", "q") and "cmd" in mods.split("+")):
+        return "it can close or delete things"
+    if mods:
+        does = next((i["path"] for i in menu_items(app) if i.get("keys") and _combo(i["keys"]) == combo), None)
+        if does and menu_risky(does):
+            return f"it is {' > '.join(does)[:60]}"
+    if combo in MAIL_SEND_COMBOS and is_one_of(app, MAIL_APPS):
+        return "it sends the message"
+    if combo in SEND_COMBOS and is_one_of(app, CHAT_APPS + BROWSERS):
+        return "it sends what's written there"
+    if combo not in ("return", "enter", "space"):
+        return ""
+    kb = keyboard(app)
+    presses = kb.get("return") if combo != "space" else ""
+    if kb.get("role") in ("AXButton", "AXMenuItem", "AXLink"):
+        presses = kb.get("name") or presses
+    if presses and CONSEQUENTIAL.search(presses):
+        return f"it presses \"{presses[:60]}\""
+    if combo == "space":
+        return ""
+    if is_one_of(app, CHAT_APPS):
+        return "it sends the message"
+    if is_one_of(app, BROWSERS) and kb.get("web") is not False and kb.get("role") not in ("AXButton", "AXLink") \
+            and kb.get("subrole") != "AXSearchField" and not _SEARCHY.search(kb.get("name") or ""):
+        return "it may submit or send what's written there"
+    return ""
+
+
+def typing_risk(app: str, text: str, tainted: bool) -> str:
+    """Why typing this needs your OK: a line break sends the message, or, after reading outside content, the text goes
+    into a web page. Typing in other apps stays on this computer until something is sent, and sending asks."""
+    if "\n" in text and is_one_of(app, CHAT_APPS):
+        return "a line break sends the message"
+    if tainted and is_one_of(app, CODE_APPS):
+        return "it can run as a command there, after reading outside content"
+    if tainted and is_one_of(app, BROWSERS) and keyboard(app).get("web") is not False:
+        return "into a web page, after reading outside content"
+    return ""
+
+
 def seen_control(app: str, element) -> dict | None:
     """The control that had this [id] when the app's window was last read in this process, or None."""
     return _TREES.get(_key(app), {}).get("items", {}).get(str(element))
+
+
+def press_risk(app: str, label: str) -> bool:
+    """Whether pressing this needs your OK. "Replace" does when the window says a file is already there, not in Find."""
+    if CONSEQUENTIAL.search(label):
+        return True
+    return bool(re.match(r"\s*(replace|overwrite)\b", label, re.I)) and any(
+        _OVERWRITES.search(str(i.get("value") or "") + " " + str(i.get("name") or ""))
+        for i in _TREES.get(_key(app), {}).get("items", {}).values())
 
 
 def unread(app: str, element) -> str:
@@ -231,8 +385,9 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
         from . import screenctl
 
         return screenctl.review(tool, args, tainted)
-    if tool == "desktop_key" and _combo(str(args.get("keys") or "")) in DANGEROUS_COMBOS:
-        return "ask", f"press {args.get('keys')} in {app} (it can close or delete things)"
+    if tool == "desktop_key":
+        why = key_risk(app, str(args.get("keys") or ""))
+        return ("ask", f"press {args.get('keys')} in {app} ({why})") if why else None
     label = ""
     if tool in ("desktop_click", "desktop_type") and args.get("element"):
         el = seen_control(app, args["element"])
@@ -244,10 +399,11 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
         parts = [x.strip() for x in str(args.get("path") or "").split(">") if x.strip()]
         if menu_risky(parts):
             return "ask", f"choose \"{' > '.join(parts)[:60]}\" in {app}"
-    if label and CONSEQUENTIAL.search(label):
+    if label and press_risk(app, label):
         return "ask", f"press \"{label.strip()[:60]}\" in {app}"
-    if tool == "desktop_type" and tainted:
-        return "ask", f"type into {app} after reading outside content"
+    if tool == "desktop_type":
+        why = typing_risk(app, str(args.get("text") or ""), tainted)
+        return ("ask", f"type \"{str(args.get('text'))[:40]}\" in {app} ({why})") if why else None
     return None
 
 
@@ -451,7 +607,8 @@ class MacBackend(Backend):
             try:  # NSWorkspace needs no permission
                 from AppKit import NSWorkspace
 
-                apps = NSWorkspace.sharedWorkspace().runningApplications()
+                ax = _macax()
+                apps = [*NSWorkspace.sharedWorkspace().runningApplications(), *(ax._just_opened() if ax else [])]
                 return {"apps": [{"name": str(a.localizedName()), "front": bool(a.isActive())}
                                  for a in apps if a.activationPolicy() == 0 and a.localizedName()]}
             except Exception:
@@ -474,8 +631,20 @@ class MacBackend(Backend):
                         "background": quiet}
             return {"ok": True}
         ax = _macax()
-        if ax and op in ("read", "click", "type", "key", "menu", "focus"):
+        if ax and op in ("read", "click", "type", "key", "menu", "focus", "keyboard", "menus", "pulse", "value", "windows", "before"):
             try:
+                if op == "keyboard":
+                    return ax.keyboard(args["app"])
+                if op == "menus":
+                    return {"menus": ax.menus(args["app"])}
+                if op == "pulse":
+                    return {"pulse": ax.pulse(args["app"])}
+                if op == "windows":  # only counts them: never brings the app forward to find one
+                    return {"windows": len(ax.windows(args["app"], retry=False))}
+                if op == "before":
+                    return {"before": ax.before_cursor(args["app"])}
+                if op == "value":
+                    return {"value": ax.value_of(args["app"], str(args["element"]))}
                 if op == "read":
                     return ax.read(args["app"], args.get("window", 0), args.get("depth", 8), args.get("max", MAX_ELEMENTS))
                 if op == "click":

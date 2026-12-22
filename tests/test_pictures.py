@@ -74,6 +74,7 @@ def test_an_api_model_that_can_see_gets_the_window_too(isolated, monkeypatch, sc
     monkeypatch.setattr(litellm, "completion", completion)
     monkeypatch.setattr(litellm, "stream_chunk_builder", lambda chunks, messages=None: full["f"])
     monkeypatch.setattr(litellm, "supports_vision", lambda model: True)
+    desktopctl.save_settings({"fast_apps": False})  # the way with tools; pilot.py has its own tests
     cfg = {**isolated, "model": "anthropic/some-model", "understand": "off"}
     events = list(Agent(cfg, approver=lambda *a: True).chat("what is on Notes?"))
     assert [e["text"] for e in events if e["type"] == "text"] == ["A red window."]

@@ -23,6 +23,9 @@ def isolated(tmp_path, monkeypatch):
     from argus import team
 
     monkeypatch.setattr(team, "kick", lambda: None)  # never start a real `argus team drain` (it would run real brains)
+    from argus import overlay
+
+    monkeypatch.setattr(overlay, "RELAY", None)  # mcp_server.build_server() in a test must not redirect later drawings
     from argus import briefing
 
     monkeypatch.setattr(briefing, "DEFAULTS", {**briefing.DEFAULTS, "notify": False})  # no desktop notifications in tests

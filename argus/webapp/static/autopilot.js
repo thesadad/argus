@@ -614,6 +614,17 @@ const apSelect = (opts, cur, pick) => {
   return s;
 };
 
+// The models you've connected, for work in apps.
+function apModels(cur) {
+  const claude = { "claude-code/opus": "Claude Opus", "claude-code/sonnet": "Claude Sonnet", "claude-code/haiku": "Claude Haiku" };
+  const brains = ((S.state && S.state.brains) || []).map((b) => b.value);
+  const opts = [["", "Automatic"], ["chat", "The model I chat with"]];
+  if (brains.some((b) => b.startsWith("claude-code"))) opts.push(...Object.entries(claude));
+  for (const b of brains) if (!b.startsWith("claude-code")) opts.push([b, b.split("/").slice(1).join("/") || b]);
+  if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, claude[cur] || cur]);
+  return opts;
+}
+
 async function apApps(soft) {
   const d = await api("/api/desktop");
   if (unchanged("ap-apps", d, soft)) return null;
@@ -638,10 +649,12 @@ async function apApps(soft) {
         ? "Off: Argus works on its own. Anything that sends, buys, pays, deletes or publishes still asks."
         : "Each click, keystroke and menu choice waits for your OK, unless it's part of a plan you approved.",
       switchEl(d.ask_each_step !== false, (v) => save({ ask_each_step: v }, v ? "Argus asks before each step" : "Argus works without asking each step"))) : null,
-    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. Your chat's AI model gets pictures of the app's window. Move the mouse or press Esc twice to stop it.",
+    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. The AI model gets pictures of the app's window. Move the mouse or press Esc twice to stop it.",
       switchEl(d.screen, (v) => save({ screen: v }, v ? "Argus can see the screen and use the pointer" : "Screen and pointer are off"))) : null,
     on && d.screen ? apRow("Pointer speed", null, apSelect([["watch", "Easy to follow"], ["fast", "Fast"], ["instant", "Instant"]], d.pointer_speed,
       (v, l) => save({ pointer_speed: v }, "Pointer speed: " + l.toLowerCase()))) : null,
+    on ? apRow("Model for app work", "Argus sends it your request and what the app's window shows. Automatic is Claude when you chat with Claude, otherwise the model you chat with.",
+      apSelect(apModels(d.app_model), d.app_model || "", (v, l) => save({ app_model: v }, "App work: " + l))) : null,
     on ? apRow("Faster steps", "Your main model makes the plan; a faster one carries out its steps.",
       switchEl(d.fast_steps !== false, (v) => save({ fast_steps: v }, v ? "Plans run on a faster model" : "Plans run on your main model"))) : null,
     ...apBarSettings(d, save),

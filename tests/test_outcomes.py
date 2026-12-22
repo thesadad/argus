@@ -294,7 +294,7 @@ def test_desktop_review_asks_for_consequential_actions_even_when_allowed(desk):
     assert d == "ask" and "Send" in why
     assert security.decide("desktop_key", json.dumps({"app": "Notes", "keys": "cmd+q"}), cfg, False)[0] == "ask"
     assert security.decide("desktop_menu", json.dumps({"app": "Notes", "path": "File > Delete Note"}), cfg, False)[0] == "ask"
-    assert security.decide("desktop_type", json.dumps({"app": "Notes", "text": "hi"}), cfg, True)[0] == "ask"
+    assert security.decide("desktop_type", json.dumps({"app": "Safari", "text": "hi"}), cfg, True)[0] == "ask"  # into a web page
     assert security.decide("desktop_type", json.dumps({"app": "Notes", "text": "hi"}), skills._cfg(), False)[0] == "ask"  # default
     assert security.decide("desktop_open", json.dumps({"app": "Keychain Access"}), cfg, False)[0] == "deny"
     desktopctl.save_settings({"allowed": "Numbers\nMail"})

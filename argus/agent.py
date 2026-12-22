@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -55,6 +56,8 @@ class Agent:
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
         self.plan = None  # a plan you approved for this message (plans.py)
         self._acted = False  # acted (beyond reading) since that plan was approved: no hand-over then
+        self.app_work: dict = {}  # the app you last had Argus work in, and when (pilot.py): "now make it bold"
+        self.claude_seen = 0  # how many of the messages Claude Code's own session has been part of
         self._nudge = ""  # a one-off line to the model after it replied with nothing (never kept in the chat)
         self.audit = security.AuditLog(skills.store())
 
@@ -92,6 +95,7 @@ class Agent:
     def reset(self) -> None:
         self.messages.clear()
         self.claude_session = None
+        self.claude_seen, self.app_work = 0, {}
         self.tainted = False
         self.pending = None
 
@@ -187,6 +191,12 @@ class Agent:
 
         screenctl.reset()  # a message from you: after a stop (Esc twice, mouse moved) Argus may use the screen again
         self.plan = None  # a new message needs a new plan
+        if not attachments:
+            from . import pilot
+
+            handled = yield from pilot.turn(self, text)  # work in an app: a quick exchange of its own
+            if handled:
+                return
         mode = self.understand_mode()
         if not attachments and mode != "off":
             handled = yield from self._understood_turn(text, only=mode == "only")
@@ -629,7 +639,9 @@ class Agent:
                          "describe_image):\n") + "\n".join(ok)
         if self.cfg.get("think"):
             text = "Think hard about this.\n\n" + text
+        missed = self._missed()
         self.messages.append({"role": "user", "content": text})
+        text = missed + text
         answer: list[str] = []
         self._acted = False  # did the model act (beyond reading) after you approved a plan?
         fast = self.action_model()  # decided once, so the main model is never told to stop with nobody to go on
@@ -640,6 +652,18 @@ class Agent:
             self.audit.record("plan_handoff", model=fast, steps=len(self.plan.steps))
             yield from self._claude_run(exe, HANDOFF_PROMPT, fast, answer, handoff=True)
         self.messages.append({"role": "assistant", "content": "".join(answer).strip()})
+        self.claude_seen = len(self.messages)
+
+    def _missed(self) -> str:
+        """What was said in this chat without Claude Code's session: app work (pilot.py), or another model you had
+        picked. Without it Claude wouldn't know what "that" is."""
+        rows = [f"{'User' if m['role'] == 'user' else 'Argus'}: {' '.join(m['content'].split())[:1500]}"
+                for m in self.messages[self.claude_seen if self.claude_session else 0:]
+                if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip()
+                and not m["content"].startswith(INTERNAL_USER_NOTES)]
+        if not rows:
+            return ""
+        return "(Earlier in this chat, before you were asked:\n" + "\n".join(rows[-8:]) + "\n)\n\n"
 
     def _claude_run(self, exe: str, text: str, model: str, answer: list[str], handoff: bool = False,
                     fast_next: bool = False) -> Iterator[dict]:
@@ -692,8 +716,10 @@ class Agent:
             cmd += ["--resume", self.claude_session]
 
         self.audit.record("claude_code_turn", model=model, allowed=",".join(allowed))
+        from .pilot import QUIET_CLAUDE
+
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                cwd=Path(self.cfg["data_dir"]) / "workspace")
+                                cwd=Path(self.cfg["data_dir"]) / "workspace", env={**os.environ, **QUIET_CLAUDE})
         proc.stdin.write(text)
         proc.stdin.close()
         mine, streamed, hidden = [], False, set()  # this process's text (also added to `answer`)

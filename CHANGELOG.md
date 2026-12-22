@@ -7,6 +7,27 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **Work in your apps is now quick, and Argus does more of it by itself.** Ask in the chat, the bar or by voice: "In
+  TextEdit, add a line that says eggs and save", "turn off notifications in that window", "what does this say?".
+  Argus sends the window along with your request and runs each step the moment the model has written it, instead of
+  asking for one step at a time. On five small jobs in stand-in apps with Claude Opus, the first step came after 1 to
+  3 seconds instead of 10 to 25, and the whole job took 1 to 4 seconds instead of 16 to 37. Adding a line to a real
+  TextEdit file took about 5 seconds; the benchmark's best before was 33.
+  - It reads each app's own menus and shortcuts, so it knows apps nobody taught it, and comes with short notes on how
+    26 common apps behave (where Return sends, how a slide is added).
+  - It keeps the steps that worked, without what was typed, as a hint for the next request like it (encrypted, on this
+    computer).
+  - **Short commands need no model at all**: "scroll down", "next tab", "undo that", "open Safari", "press cmd shift n".
+  - With "Ask before each step" on, it's one question per request.
+  - What isn't work in an app goes on to the model you chat with, as before. You don't see the detour.
+- **Settings → Desktop apps → Model for app work.** Automatic is Claude Opus when you chat with Claude, otherwise the
+  model you chat with. If that one can't see (qwen3:4b, for example) and Claude is connected, Argus asks once whether
+  Claude may do the app work. Then your request and what the window shows go to Anthropic; the rest of the chat stays
+  where it is. A model on your computer that needs more than two minutes for a step says so instead of keeping you
+  waiting.
+- **Voice answers sooner.** Your words are turned into text while Argus still listens for whether you go on, and the
+  model gets ready when you press the mic or open the bar. In a test with a synthetic voice the text was there 1.0
+  second after the last word instead of 1.75.
 - **Argus saves the files it writes for you** (`save_file`). Ask for a small browser game, a page, notes or a CSV and
   it saves the file instead of telling you to copy the code: a game or page as one `.html` file you double-click to
   open in your browser. Files go to your Argus folder, or to Downloads, Desktop or Documents when you ask ("save it in
@@ -96,6 +117,12 @@ include breaking changes.
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
 
 ### Changed
+- **What asks first when Argus works on its own.** New: Return and line breaks in chat apps (they send), the send
+  shortcuts of mail apps, any shortcut that the app's own menus call Send, Delete or the like, Return when it would press
+  such a button in a dialog, "Replace" when a file would be overwritten, "Don't Save", and Return in a web page's text
+  field. No longer: typing into an ordinary app after Argus read a window, which asked for nearly every task. Typing
+  still asks in browsers and in editors with a terminal once Argus has read outside content. The Format button in Pages,
+  Numbers and Keynote no longer counts as formatting a disk.
 - **Downloads include on-device speech-to-text, so voice works with nothing to install**, and they are bigger: about
   23 MB on Apple Silicon, 37 MB on Intel Macs, 40 MB on Windows and 60 MB on Linux more than 0.5.0's 325, 327, 221 and
   299 MB (Apple Silicon measured on a local build; the others estimated from the package sizes and each installer's
@@ -110,6 +137,16 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **"Show me" and the rings that show where Argus clicks appear with Claude as the brain.** They were drawn in a process
+  that has no window on your screen, so nothing showed.
+- **An app Argus had just opened could count as not running**, so it waited 5 seconds and then couldn't read it.
+- **Typing in apps without a text field** (Calculator, drawing tools with single-letter shortcuts) sent only the first
+  character. Short text now goes key by key.
+- **Saving could hang forever** when macOS didn't answer whether Argus may script the app (an app with an alert open, for
+  example). Argus now waits a moment and uses the normal shortcut.
+- **Claude knows what was said while it wasn't part of the chat**: work in apps, or messages answered by another model
+  before you switched to Claude. Replies through Claude Code also end 1 to 2 seconds sooner, because it no longer sums up
+  every turn with an extra request.
 - **With Claude Code as the brain, buttons like Send and Delete in your apps were pressed without asking.** This
   happened once "Ask before each step" was off, as Set up leaves it. The process that runs Claude Code's tools had read
   the window; the part of Argus that approves steps had not, so a "Send" button looked like any other. The reading now

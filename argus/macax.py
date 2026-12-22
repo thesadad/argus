@@ -84,7 +84,30 @@ def _norm(s: str) -> str:
 
 # --------------------------------------------------------------------------- apps and windows
 
+def _just_opened() -> list:
+    """Apps with a window that AppKit's own list doesn't have yet: it's only brought up to date by an event loop, which
+    Argus's server and tools don't have, so an app that was just opened looked as if it weren't running."""
+    try:
+        import Quartz
+        from AppKit import NSRunningApplication, NSWorkspace
+
+        known = {int(a.processIdentifier()) for a in NSWorkspace.sharedWorkspace().runningApplications()}
+        pids = {int(w["kCGWindowOwnerPID"]) for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID)
+                if w.get("kCGWindowLayer", 1) == 0}
+        found = [NSRunningApplication.runningApplicationWithProcessIdentifier_(p) for p in pids - known]
+        return [a for a in found if a is not None and not a.isTerminated() and a.activationPolicy() == 0]
+    except Exception:  # noqa: BLE001 - then only AppKit's list counts
+        return []
+
+
 def running(app: str):
+    from . import desktopctl
+
+    return _running(app) or next((a for a in _just_opened() if desktopctl._key(app) in (
+        desktopctl._key(str(a.localizedName() or "")), desktopctl._key(str(a.bundleIdentifier() or "")))), None)
+
+
+def _running(app: str):
     from AppKit import NSWorkspace
 
     from . import desktopctl
@@ -616,9 +639,25 @@ def doc_path(app: str) -> str:
     return ""
 
 
-def automation_allowed(bundle_id: str) -> int:
+_NO_ANSWER: dict[str, float] = {}  # apps macOS didn't answer for, and when
+
+
+def automation_allowed(bundle_id: str, wait: float = 1.5) -> int:
     """macOS's answer, without asking you, to whether Argus may control this app with Apple Events: 0 yes,
-    -1743 you said no, -1744 macOS would ask you first; anything else, it couldn't tell."""
+    -1743 you said no, -1744 macOS would ask you first; anything else, it couldn't tell. macOS sometimes never answers
+    (an app that doesn't respond, or a question still open on your screen), so this waits only a moment."""
+    if time.time() - _NO_ANSWER.get(bundle_id, 0) < 120:
+        return -1
+    got: list[int] = []
+    t = threading.Thread(target=lambda: got.append(_automation_allowed(bundle_id)), daemon=True, name="argus-automation")
+    t.start()
+    t.join(wait)
+    if not got:
+        _NO_ANSWER[bundle_id] = time.time()
+    return got[0] if got else -1
+
+
+def _automation_allowed(bundle_id: str) -> int:
     import ctypes
 
     class AEDesc(ctypes.Structure):
@@ -828,3 +867,98 @@ def wait_for_window(app: str, timeout: float = 10.0, file: str = "", before: lis
             pass
         time.sleep(0.25)
     return ""
+
+
+# --------------------------------------------------------------------------- what an app offers and where it stands
+
+def keyboard(app: str) -> dict:
+    """Where the app's keyboard is and which button Return presses (desktopctl.keyboard). Only looks."""
+    _, el = _app_el(app)
+    f = _get(el, "AXFocusedUIElement")
+    web, up, holders = False, f, []
+    for _ in range(60):  # up to the window: is it inside a web page, or in a sheet with its own default button?
+        role = _get(up, "AXRole") if up is not None else None
+        if role in (None, "AXApplication"):
+            break
+        web = web or role == "AXWebArea"
+        if role in ("AXSheet", "AXWindow", "AXDialog"):
+            holders.append(up)
+        up = _get(up, "AXParent")
+    holders += [w for w in (_get(el, "AXFocusedWindow"),) if w is not None]
+    presses = ""
+    for h in holders:
+        b = _get(h, "AXDefaultButton")
+        if b is not None:
+            presses = str(_get(b, "AXTitle") or _get(b, "AXDescription") or "")
+            break
+    name = "" if f is None else str(_get(f, "AXTitle") or _get(f, "AXDescription") or _get(f, "AXPlaceholderValue") or "")
+    return {"role": str(_get(f, "AXRole") or "") if f is not None else "", "web": web, "return": presses[:120],
+            "subrole": str(_get(f, "AXSubrole") or "") if f is not None else "", "name": name[:120]}
+
+
+def pulse(app: str) -> list:
+    """A few quick facts that change when the app reacts: its windows, the one in front, a sheet on it, and what has the
+    keyboard."""
+    _, el = _app_el(app)
+    w, f = _get(el, "AXFocusedWindow"), _get(el, "AXFocusedUIElement")
+    sheet = [c for c in (_get(w, "AXChildren") or [])[:40] if _get(c, "AXRole") == "AXSheet"] if w is not None else []
+    spot = [str(_get(f, a) or "")[:80] for a in ("AXRole", "AXTitle", "AXDescription")] if f is not None else []
+    return [len(_get(el, "AXWindows") or []), str(_get(w, "AXTitle") or "") if w is not None else "", len(sheet), *spot,
+            str(frame(f) or "") if f is not None else ""]
+
+
+_GLYPHS = {2: "tab", 4: "return", 9: "space", 10: "forwarddelete", 11: "return", 23: "delete", 27: "escape", 98: "pageup",
+           100: "left", 101: "right", 102: "home", 104: "up", 105: "end", 106: "down", 107: "pagedown"}
+
+
+def shortcut(char: str, mods: int, glyph: int = 0) -> str:
+    """A menu item's shortcut the way steps write it: "cmd+shift+n". AX counts Command as there unless bit 8 is set."""
+    key = _GLYPHS.get(glyph) or {" ": "space", "\r": "return", "\t": "tab", "\x1b": "escape", "\x7f": "delete", "\x08": "delete"}.get(
+        char, char.lower())
+    if not key or (len(key) == 1 and not key.isprintable()):
+        return ""
+    names = (("ctrl", mods & 4), ("alt", mods & 2), ("shift", mods & 1), ("cmd", not mods & 8))
+    return "+".join([n for n, on in names if on] + [key])
+
+
+def menus(app: str, limit: int = 600) -> list[dict]:
+    """The app's own menus with their shortcuts, read from the app: [{"path": ["File", "Save"], "keys": "cmd+s"}]. The
+    menus aren't opened. Whatever its language or version, this is what the app can do."""
+    _, el = _app_el(app)
+    bar = _get(el, "AXMenuBar")
+    out: list[dict] = []
+
+    def walk(node, path, depth):
+        for it in _menu_children(node):
+            if len(out) >= limit:
+                return
+            name = str(_get(it, "AXTitle") or "").strip()
+            if not name:
+                continue
+            kids = _get(it, "AXChildren") or []
+            if kids and depth < 3:
+                out.append({"path": [*path, name], "keys": "", "sub": True})
+                walk(it, [*path, name], depth + 1)
+                continue
+            ch, mods, gl = (_get(it, a) for a in ("AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXMenuItemCmdGlyph"))
+            keys = shortcut(str(ch or ""), int(mods or 0), int(gl or 0)) if ch or gl else ""
+            out.append({"path": [*path, name], "keys": keys, "sub": False})
+
+    if bar is not None:
+        for top in _menu_children(bar)[1:]:  # not the Apple menu
+            name = str(_get(top, "AXTitle") or "").strip()
+            if name:
+                walk(top, [name], 1)
+    return out
+
+
+def before_cursor(app: str) -> str | None:
+    """The character before the cursor in the text that has the keyboard: "" at its very beginning, None when unknown."""
+    _, el = _app_el(app)
+    f = _get(el, "AXFocusedUIElement")
+    r = _get(f, "AXSelectedTextRange") if f is not None else None
+    text = _get(f, "AXValue") if f is not None else None
+    if not isinstance(text, str) or not r:
+        return None
+    at = int(r[0])  # counted in UTF-16 units, as AppKit does
+    return text.encode("utf-16-le")[2 * (at - 1):2 * at].decode("utf-16-le", "ignore") if at > 0 else ""

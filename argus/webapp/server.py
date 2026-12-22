@@ -902,9 +902,11 @@ async def chat(request: Request):
         purpose = next((m.get("prompt", "") for m in _menu() if m["kind"] == "chat" and m["id"] == conv.get("purpose")), "")
         cfg = {**CFG, "model": model, "persona": persona, "think": bool(body.get("think")), "effort": effort, "purpose": purpose}
         cfg.update(team.authority_cfg(business.authority(), cfg))  # the owner's "how much may Argus do alone" setting
+        cfg["chat_id"] = conv["id"]  # work in apps keeps its model ready for the next message of this chat (pilot.py)
         if bar:
             from argus import overlay
 
+            cfg["bar"] = {"mode": bar_mode, "app": front_app}
             cfg["purpose"] = (purpose + "\n\n" if purpose else "") + overlay.bar_prompt(bar_mode, front_app)
             if bar_mode == "show":  # "Show me": Argus may look and point, never click or type
                 cfg["only_tools"] = [t for t in (cfg.get("only_tools") or skills.enabled_skills(cfg))
@@ -920,6 +922,8 @@ async def chat(request: Request):
         agent.messages = conv.get("messages", [])
         agent.tainted = bool(conv.get("tainted"))
         agent.claude_session = conv.get("claude_session")
+        agent.claude_seen = conv.get("claude_seen", len(agent.messages) if agent.claude_session else 0)
+        agent.app_work = conv.get("app_work") or {}
         user_turn = {"role": "user", "content": str(body.get("message", "")), "files": [Path(a).name.split("-", 1)[-1] for a in attachments],
                      "deep": bool(body.get("deep"))}
         turn = {"role": "assistant", "content": "", "steps": [], "images": [], "model": model}
@@ -934,6 +938,9 @@ async def chat(request: Request):
                     turn["content"] += ev["text"]
                     q.put(ev)
                 elif t == "reasoning":
+                    q.put(ev)
+                elif t == "model":  # work in an app was done by another model than the one you chat with
+                    turn["model"] = ev["model"]
                     q.put(ev)
                 elif t == "tool_call":
                     step = {"name": ev["name"], "args": security.redact(ev["args"])[:600], "status": "running"}
@@ -974,6 +981,7 @@ async def chat(request: Request):
             conv["messages"] = agent.messages
             conv["tainted"] = agent.tainted
             conv["claude_session"] = agent.claude_session
+            conv["claude_seen"], conv["app_work"] = agent.claude_seen, agent.app_work
             conv["model"] = model
             conv["display"] = conv.get("display", []) + [user_turn, turn]
             _save_conv(conv)
@@ -2331,6 +2339,17 @@ async def desktop_setup(request: Request):
     return await desktop_get()
 
 
+@app.post("/api/desktop/ready")
+async def desktop_ready(request: Request):
+    """You opened the bar or pressed the mic: get the model for app work ready while you say what you want."""
+    from argus import pilot
+
+    if _mine(request) != "owner":
+        return {"ready": False}
+    model = _brain() or ""
+    return {"ready": await asyncio.to_thread(pilot.prewarm, {**CFG, "model": model}) if model else False}
+
+
 @app.get("/api/desktop/status")
 def desktop_status():
     """Settings only (no app list): what the bar needs to explain what it can do."""
@@ -2346,7 +2365,7 @@ async def desktop_set(request: Request):
     try:
         patch = await request.json()
         desktopctl.save_settings(patch)
-    except desktopctl.DesktopError as e:
+    except (desktopctl.DesktopError, ValueError) as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     # Turning a switch on asks macOS right away, so Argus shows up in Privacy & Security with a switch to flip,
     # instead of only after the first try fails.

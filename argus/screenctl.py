@@ -45,6 +45,7 @@ from .skills import skill
 MAX_SIDE = 1280          # the long side of a screenshot the model sees (sharper costs more and isn't more accurate)
 MAX_PATCHES = 1568       # Claude counts 28×28-pixel squares and shrinks a bigger picture, which shifts every position in it
 MAX_STEPS = 25
+LINE_BREAK = "a line break that sends"  # what you approve when typed text would send a message by itself
 KEEP_SHOTS = 6
 SPEEDS = {"instant": 0.0, "fast": 0.12, "watch": 0.45}  # seconds a pointer move takes
 TAKEOVER_PX = 6          # the mouse moved this far from where Argus left it: you took over
@@ -215,6 +216,9 @@ MAC_CODES = {**{c: i for c, i in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9
              "f11": 103, "f12": 111}
 
 
+_SHIFTED = dict(zip("~!@#$%^&*()_+{}|:\"<>?", "`1234567890-=[]\\;',./"))  # the key under each shifted character
+
+
 class MacPlatform(Platform):
     name = "macos"
 
@@ -287,11 +291,29 @@ class MacPlatform(Platform):
         self.move(x, y)
         self._post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, int(dy), int(dx)))
 
+    def _press_char(self, ch: str) -> None:
+        """One character as its own key press, with the key a US keyboard has it on: apps without a text field, like a
+        calculator or a drawing tool, look at every key and take only the first character of a longer piece."""
+        Q = self.Q
+        base = _SHIFTED.get(ch, ch.lower())
+        code = MAC_CODES.get("space" if ch == " " else "tab" if ch == "\t" else base, 0)
+        shift = Q.kCGEventFlagMaskShift if ch in _SHIFTED or (ch.isupper() and ch.lower() != ch) else 0
+        for down in (True, False):
+            ev = Q.CGEventCreateKeyboardEvent(None, code, down)
+            Q.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
+            Q.CGEventSetFlags(ev, shift)
+            self._post(ev)
+        time.sleep(0.004)
+
     def type_text(self, text):
         Q = self.Q
         for line_no, line in enumerate(text.split("\n")):
             if line_no:
                 self.key("return")
+            if len(text) <= 80:
+                for ch in line:
+                    self._press_char(ch)
+                continue
             for i in range(0, len(line), 16):
                 chunk = line[i:i + 16]
                 for down in (True, False):
@@ -857,7 +879,7 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
         return "deny", f"can't run those steps: {e}"
     if not settings()["screen"] and any("x" in s for s in steps):  # keys, typing, menus and [ids] work without it
         return "deny", "seeing the screen and using the pointer is off (turn it on in Settings → Desktop apps)"
-    risky = []
+    risky, why = [], ""
     for s in steps:
         if "element" in s and desktopctl.seen_control(app, s["element"]) is None:
             return "deny", desktopctl.unread(app, s["element"])
@@ -879,16 +901,19 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
         elif s["op"] in ("click", "double", "right"):
             el = desktopctl._TREES.get(desktopctl._key(app), {}).get("items", {}).get(s["element"]) or {}
             label = " ".join(str(el.get(k) or "") for k in ("name", "description"))
-            if desktopctl.CONSEQUENTIAL.search(label):
+            if desktopctl.press_risk(app, label):
                 risky.append(label.strip()[:60])
-        elif s["op"] == "key" and desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS:
+        elif s["op"] == "key" and desktopctl.key_risk(app, s["keys"]):
             risky.append(f"press {s['keys']}")
+            why = why or desktopctl.key_risk(app, s["keys"])
+        elif s["op"] == "type" and desktopctl.typing_risk(app, s["text"], tainted):
+            risky.append(LINE_BREAK if "\n" in s["text"] else "typing")
+            why = why or desktopctl.typing_risk(app, s["text"], tainted)
     words = "; ".join(preview(app, steps))[:300]
     if risky:
         _APPROVED[_call_id(app, steps)] = set(risky)  # only used if you say yes
-        return "ask", f"{words} in {app} (includes \"{risky[0]}\")"
-    if tainted and any(s["op"] == "type" for s in steps):
-        return "ask", f"{words} in {app}, after reading outside content"
+        extra = why or ("" if len(steps) == 1 else f"includes \"{risky[0]}\"")  # one step says it already
+        return "ask", f"{words} in {app}" + (f" ({extra})" if extra else "")
     return None
 
 
@@ -985,6 +1010,8 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 text = s["text"]
                 if security.find_secret(text):
                     raise DesktopError("refused: the text contains a secret")
+                if "\n" in text and desktopctl.is_one_of(app, desktopctl.CHAT_APPS) and LINE_BREAK not in approved:
+                    raise DesktopError("stopped before typing a line break: it sends the message, so that needs your OK")
                 if "element" in s:
                     desktopctl.act("type", app, text=text, element=s["element"])
                 else:
@@ -1010,8 +1037,10 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 said = desktopctl.act("menu", app, path=s["path"]).get("how") or ""
                 desktopctl.remember_menu(app, s["path"])
             elif op == "key":
-                if desktopctl._combo(s["keys"]) in desktopctl.DANGEROUS_COMBOS and f"press {s['keys']}" not in approved:
-                    raise DesktopError(f"stopped before pressing {s['keys']}: that one needs your OK")
+                risk = desktopctl.key_risk(app, s["keys"])  # again now: a dialog may have opened since it was reviewed
+                if risk and f"press {s['keys']}" not in approved:
+                    raise DesktopError(f"stopped before pressing {s['keys']}: {risk}, so that one needs your OK. Use "
+                                       "desktop_key for it on its own")
                 said = plat.quiet_key(app, s["keys"])
                 if not said:  # not a cursor move or save that could be done with the app left where it is
                     # This key needs the front after all: borrow it for just this key, unless the batch already had it.
@@ -1036,6 +1065,48 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
         done.append(said[:1].lower() + said[1:] if said else preview(app, [s])[0] if op not in ("move", "wait") else op)
         STATE["active"] = time.time()
         time.sleep(0.06)  # let the app draw before the next step
+
+
+class Hold:
+    """One step at a time, with the app kept in front between steps that need it there, instead of fetching it and
+    handing it back for every key. The same checks as run(), which does a whole list."""
+
+    def __init__(self) -> None:
+        self.app, self._ctx = "", None
+
+    def step(self, app: str, s: dict) -> str:
+        """Do one parsed step and say what was done."""
+        _need_screen(app) if "x" in s else desktopctl._need(app)
+        approved = _APPROVED.pop(_call_id(app, [s]), set())
+        plat, done = platform(), []
+        _awake()
+        check()
+        overlay.acting(app)
+        if self.app and self.app != app:
+            self.release()
+        if self._ctx is None and (
+                (s["op"] in POINTER_OPS and "element" not in s) or (s["op"] == "key" and not plat.may_be_quiet(s["keys"]))
+                or (s["op"] == "type" and "element" not in s and not plat.background_typing)):
+            ctx = plat.front(app, give_back=True)
+            ctx.__enter__()
+            self.app, self._ctx = app, ctx
+            time.sleep(0.12)
+        el = desktopctl.seen_control(app, s["element"]) if "element" in s else None
+        spot = (el or {}).get("frame") or ()
+        if len(spot) == 4 and plat.front_is(app):  # show where, when you can see the window
+            label = str(el.get("name") or el.get("description") or "")[:40]
+            overlay.action(spot[0] + spot[2] / 2, spot[1] + spot[3] / 2,
+                           ("Typing" if s["op"] == "type" else "Clicking") + (f" in “{label}”" if s["op"] == "type" and label
+                                                                              else f" “{label}”" if label else " here"))
+        _steps(app, [s], approved, plat, done, borrowed=self._ctx is not None)
+        return done[0] if done else s["op"]
+
+    def release(self) -> None:
+        """Give the front back to the app you were working in."""
+        ctx, self._ctx, self.app = self._ctx, None, ""
+        if ctx is not None:
+            ctx.__exit__(None, None, None)
+        overlay.acting(None)
 
 
 # --------------------------------------------------------------------------- tools

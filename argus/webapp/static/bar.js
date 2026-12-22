@@ -82,7 +82,7 @@
       const ol = el("ol", "plan-steps"); (o.steps || []).forEach((s) => ol.appendChild(el("li", "", String(s))));
       box.append(el("b", "", o.goal ? `Plan: ${o.goal}` : "Argus has a plan"), ol,
         el("div", "why", `Apps: ${(o.apps || []).join(", ")} · Sends, buys or deletes: ${o.will_send || "nothing"}. Approve once; sending, buying and deleting still ask.`));
-    } else box.append(el("b", "", `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""));
+    } else box.append(el("b", "", ev.tool === "use_claude_for_apps" ? "Use Claude for app work?" : `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""));
     const acts = el("div", "acts"), yes = el("button", "bar-btn primary", ev.tool === "propose_plan" ? "Approve plan" : "Allow"), no = el("button", "bar-btn", ev.tool === "propose_plan" ? "Not this plan" : "Don't allow");
     const answer = async (allow) => {
       acts.replaceChildren(el("span", "bar-hint", allow ? "Allowed." : "Not allowed."));
@@ -96,11 +96,17 @@
     yes.focus();
   }
 
+  // "TextEdit: type milk", so you can follow what happens step by step.
+  function stepText(ev) {
+    if (ev.name !== "desktop_do") return "";
+    try { const o = JSON.parse(ev.args); return o.app ? `${o.app}: ${String(o.steps).split("\n").join(" · ").slice(0, 90)}` : ""; } catch (e) { return ""; }
+  }
+
   function handle(ev) {
     switch (ev.type) {
       case "conversation": cid = ev.id; break;
       case "text": answerText += ev.text; renderAnswer(); break;
-      case "tool_call": setStatus(`${label(ev.name)}…`); break;
+      case "tool_call": setStatus(stepText(ev) || `${label(ev.name)}…`); break;
       case "tool_result": if (status) status.textContent = label(ev.name); break;
       case "blocked": setStatus(ev.reason || "Blocked", true); break;
       case "approval": approvalCard(ev); break;
@@ -171,6 +177,7 @@
     if (!window.ArgusVoice) return;
     if (rec && rec.active) { rec.stop(); return; }
     window.ArgusVoice.hush();
+    ready();
     rec = new window.ArgusVoice.Recorder({ onPhase: micState, onLevel: (l) => micB.style.setProperty("--lvl", l.toFixed(2)) });
     try {
       const r = await rec.start();
@@ -225,7 +232,11 @@
 
   function hide(giveBack) { const a = api(); if (a) a.hide(giveBack); }
 
+  // Get the model for app work ready while you type or talk.
+  function ready() { if (mode === "do" && !busy) post("/api/desktop/ready", {}).catch(() => {}); }
+
   window.barOpened = (i) => {
+    ready();
     info = Object.assign(info, i || {});
     setMode(mode);
     loadDesk();

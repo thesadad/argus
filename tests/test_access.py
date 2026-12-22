@@ -38,7 +38,9 @@ def test_after_set_up_ordinary_steps_run_and_consequential_ones_still_ask(desk):
     assert _say("desktop_click", {"app": "Notes", "element": "0.1"}) == "ask"  # Send
     assert _say("desktop_key", {"app": "Notes", "keys": "cmd+q"}) == "ask"
     assert _say("desktop_menu", {"app": "Notes", "path": "File > Delete Note"}) == "ask"
-    assert _say("desktop_type", {"app": "Notes", "text": "hi"}, tainted=True) == "ask"  # after outside content
+    assert _say("desktop_type", {"app": "Notes", "text": "hi"}, tainted=True) == "allow"  # it stays in Notes
+    assert _say("desktop_type", {"app": "Safari", "text": "hi"}, tainted=True) == "ask"  # into a web page, after outside content
+    assert _say("desktop_type", {"app": "Visual Studio Code", "text": "hi"}, tainted=True) == "ask"  # it can be a command
     assert _say("desktop_open", {"app": "Keychain Access"}) == "deny"  # always blocked
     desktopctl.save_settings({"blocked": ["Notes"]})
     assert _say("desktop_type", {"app": "Notes", "text": "hi"}) == "deny"

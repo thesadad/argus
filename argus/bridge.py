@@ -37,13 +37,20 @@ class ApprovalBridge:
                     return
                 try:
                     body = json.loads(raw or b"{}")
+                    if self.path.endswith("/overlay"):  # something to draw on the screen, not a question
+                        from . import overlay
+
+                        return self._reply({"drawn": overlay.receive(str(body.get("what")), list(body.get("args") or []))})
                     seen = body.get("seen")
                     answer = decide(str(body.get("tool_name", "")), body.get("input") or {},
                                     *([seen] if isinstance(seen, dict) else []))
                 except Exception:
                     answer = False
                 # True = allow; a string = refused with that explanation (e.g. "queued for the owner as #12")
-                data = json.dumps({"allow": answer is True, "message": answer if isinstance(answer, str) else ""}).encode()
+                self._reply({"allow": answer is True, "message": answer if isinstance(answer, str) else ""})
+
+            def _reply(self, out: dict) -> None:
+                data = json.dumps(out).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))

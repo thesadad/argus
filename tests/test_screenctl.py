@@ -181,9 +181,10 @@ def test_never_types_into_password_fields_or_secrets(screen):
     assert not any(e[0] == "type" for e in screen.events)
 
 
-def test_typing_after_outside_content_asks(screen):
+def test_typing_after_outside_content_asks_where_it_can_leave(screen):
     cfg = {**skills._cfg(), "policy": {"desktop": "allow"}}
-    assert security.decide("desktop_do", json.dumps({"app": "Notes", "steps": "type hi"}), cfg, True)[0] == "ask"
+    assert security.decide("desktop_do", json.dumps({"app": "Safari", "steps": "type hi"}), cfg, True)[0] == "ask"
+    assert security.decide("desktop_do", json.dumps({"app": "Notes", "steps": "type hi"}), cfg, True)[0] == "allow"
     assert security.decide("desktop_do", json.dumps({"app": "Notes", "steps": "key cmd+q"}), cfg, False)[0] == "ask"
 
 
