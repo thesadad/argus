@@ -456,8 +456,9 @@ function approvalCard(ev) {
   if (ev.tool === "desktop_do") try { // one step: the line above says it, unless it's text or code to look at first
     const o = JSON.parse(ev.args), s = Array.isArray(o.steps) ? o.steps.map((x) => x.text || "").join("\n") : String(o.steps || "");
     pretty = s.includes("\n") ? s : ""; if (/ code /.test(ev.reason)) runs = o.app; } catch (_) {}
+  const whole = /your yes covers this request/.test(ev.reason);
   const card = h("div", { class: "approval", id: "ap-" + ev.id });
-  let yes = "Allow once", no = "Deny"; // a choice for good says so
+  let yes = whole ? "Allow for this request" : "Allow once", no = "Deny"; // a choice for good says so
   if (ev.tool === "use_claude_for_apps") { yes = "Use Claude"; try { no = "Stay with " + (JSON.parse(ev.args).instead_of || "this model"); } catch (_) {} }
   const decide = async (allow) => {
     card.querySelectorAll("button").forEach(b => b.disabled = true);
