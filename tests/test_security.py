@@ -441,6 +441,100 @@ def test_bridge_decision_denies_builtins_and_secrets(isolated):
     assert a._bridge_decide("mcp__argus__run_python", {"code": "print(1)"}) is True and len(asked) == 1
 
 
+# When Argus runs Claude Code, its MCP server runs a step that needs your OK only with an approval Argus gave: through
+# Claude Code's permission prompt, or asked for by the server itself. Claude Code skips that prompt for tools it may
+# use without asking (or that your own Claude Code settings allow), so "Claude Code asked you" is never assumed.
+
+ENTER = {"ref": 3, "text": "Ada", "submit": True}  # Enter after typing in a form field: asks first
+
+
+@pytest.fixture
+def argus_bridge(monkeypatch):
+    """The approval bridge Argus opens for a Claude Code turn: it answers state["answer"] and notes each question."""
+    from argus.bridge import ApprovalBridge
+
+    state = {"answer": True, "asked": []}
+    b = ApprovalBridge(lambda tool, inp: state["asked"].append(tool.removeprefix("mcp__argus__")) or state["answer"])
+    monkeypatch.setenv("ARGUS_APPROVAL_URL", b.url)
+    monkeypatch.setenv("ARGUS_APPROVAL_TOKEN", b.token)
+    monkeypatch.delenv("ARGUS_NO_APPROVER", raising=False)
+    yield state
+    b.close()
+
+
+def _mcp(monkeypatch):
+    """Argus's MCP server as Claude Code calls it, and the skill calls it let through."""
+    import asyncio
+
+    from argus import mcp_server
+
+    ran = []
+    monkeypatch.setattr(skills, "call_skill", lambda name, args: ran.append(name) or "done")
+    server = mcp_server.build_server()
+
+    def call(tool, args):
+        out = asyncio.run(server.call_tool(tool, args))
+        return "".join(getattr(c, "text", "") for c in getattr(out, "content", out))
+
+    return call, ran
+
+
+def test_claude_code_checking_with_argus_first_means_one_question(monkeypatch, argus_bridge):
+    call, ran = _mcp(monkeypatch)
+    answer = json.loads(call("approve_tool_use", {"tool_name": "mcp__argus__browser_type", "input": ENTER}))
+    assert answer["behavior"] == "allow"
+    assert call("browser_type", ENTER) == "done" and argus_bridge["asked"] == ["browser_type"]  # not asked again
+
+
+def test_argus_mcp_server_asks_argus_when_claude_code_did_not(monkeypatch, argus_bridge):
+    call, ran = _mcp(monkeypatch)
+    assert call("browser_type", {"ref": 3, "text": "Ada"}) == "done" and argus_bridge["asked"] == []  # ordinary step
+    argus_bridge["answer"] = False
+    out = call("browser_type", ENTER)
+    assert out.startswith("Refused by Argus policy") and "pressing Enter" in out and ran == ["browser_type"]
+    argus_bridge["answer"] = True
+    assert call("browser_type", ENTER) == "done" and argus_bridge["asked"] == ["browser_type", "browser_type"]
+
+
+def test_an_argus_approval_covers_only_the_call_it_was_given_for(monkeypatch, argus_bridge):
+    call, ran = _mcp(monkeypatch)
+    call("approve_tool_use", {"tool_name": "mcp__argus__browser_type", "input": ENTER})  # yes to typing "Ada" + Enter
+    argus_bridge["answer"] = False
+    assert call("browser_type", {**ENTER, "text": "Eve"}).startswith("Refused by Argus policy")  # not to this
+    assert call("browser_type", ENTER) == "done"
+    assert call("browser_type", ENTER).startswith("Refused by Argus policy")  # and only once
+    assert argus_bridge["asked"] == ["browser_type"] * 3 and ran == ["browser_type"]
+
+
+def test_a_tool_claude_code_may_run_unasked_still_asks_you_after_outside_content(monkeypatch, argus_bridge, isolated):
+    from argus.agent import Agent
+
+    policy = {**isolated.get("policy", {}), "apps": "allow"}  # you let Argus script your apps without asking
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def popen(cmd, **kw):
+        seen["allowed"] = cmd[cmd.index("--allowedTools") + 1].split(",")
+        raise Stop
+
+    monkeypatch.setattr("subprocess.Popen", popen)
+    with pytest.raises(Stop):
+        list(Agent({**isolated, "model": "claude-code/opus", "policy": policy}, approver=lambda *a: True)
+             ._claude_run("/usr/bin/claude", "hi", "claude-code/opus", []))
+    assert "mcp__argus__app_script" in seen["allowed"]  # Claude Code runs it without its permission prompt
+    monkeypatch.setenv("ARGUS_AGENT_CFG", json.dumps({"policy": policy}))
+    monkeypatch.setenv("ARGUS_TAINTED", "1")  # but this turn has read outside content
+    call, ran = _mcp(monkeypatch)
+    script = {"app": "blender", "script": "print(1)", "output_dir": "/tmp/x"}
+    argus_bridge["answer"] = False
+    out = call("app_script", script)
+    assert out.startswith("Refused by Argus policy") and "after reading outside content" in out and ran == []
+    argus_bridge["answer"] = True
+    assert call("app_script", script) == "done" and argus_bridge["asked"] == ["app_script", "app_script"]
+
+
 def test_safe_get_decodes_compressed_pages_once():
     import gzip
 

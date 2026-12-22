@@ -116,6 +116,13 @@ include breaking changes.
   browser tools without checking, and Claude Code never asked you. Argus now checks each browser step itself. Ordinary
   steps still go ahead without a prompt, and the ones above ask you. Where nobody can be asked, such as `argus-api`
   without `api_allow_ask_tools`, a step that needs your OK is refused instead of run.
+- **With Claude Code as the brain, a step that needs your OK could run without asking when Claude Code skipped its
+  own prompt.** Claude Code doesn't ask before a tool it may use without asking: one Argus pre-approves, such as
+  `app_script` once your policy has `apps: allow`, or one your own Claude Code settings allow. Argus's MCP server
+  assumed you had been asked, so a Blender or Photoshop script that Argus wants you to check after it has read a web
+  page ran straight away. The server now runs a step that needs your OK only when Argus said yes to that very call.
+  If Claude Code didn't ask, the server asks you through Argus. A step Claude Code did ask about still asks you only
+  once.
 - **Argus said it couldn't create files.** Asked to save a game it had written in Downloads, qwen3:4b answered that
   security rules stopped it and told you to copy the code by hand. It had no tool for a plain file, and nothing told
   it otherwise. Every model now has `save_file`, small local models always get it, and Argus tells the model it can
