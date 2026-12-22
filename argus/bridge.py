@@ -4,6 +4,7 @@ When Argus drives Claude Code (`claude -p`), Claude Code calls Argus' MCP tool `
 --permission-prompt-tool) before any tool that isn't pre-approved. That MCP tool runs in a child process, so it
 forwards the question here: a tiny HTTP listener on 127.0.0.1, random port, random bearer token, alive for one
 turn only. The answer comes from the same approver as everywhere else (terminal prompt or web approval card).
+The question carries what that child process has seen (`seen`: see Agent._bridge_decide), since it ran the tools.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Callable
 
 
 class ApprovalBridge:
-    def __init__(self, decide: Callable[[str, dict], "bool | str"]):
+    def __init__(self, decide: Callable[..., "bool | str"]):
         self.token = secrets.token_urlsafe(32)
         bridge = self
 
@@ -36,7 +37,9 @@ class ApprovalBridge:
                     return
                 try:
                     body = json.loads(raw or b"{}")
-                    answer = decide(str(body.get("tool_name", "")), body.get("input") or {})
+                    seen = body.get("seen")
+                    answer = decide(str(body.get("tool_name", "")), body.get("input") or {},
+                                    *([seen] if isinstance(seen, dict) else []))
                 except Exception:
                     answer = False
                 # True = allow; a string = refused with that explanation (e.g. "queued for the owner as #12")

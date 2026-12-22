@@ -454,7 +454,7 @@ def argus_bridge(monkeypatch):
     from argus.bridge import ApprovalBridge
 
     state = {"answer": True, "asked": []}
-    b = ApprovalBridge(lambda tool, inp: state["asked"].append(tool.removeprefix("mcp__argus__")) or state["answer"])
+    b = ApprovalBridge(lambda tool, inp, seen: state["asked"].append(tool.removeprefix("mcp__argus__")) or state["answer"])
     monkeypatch.setenv("ARGUS_APPROVAL_URL", b.url)
     monkeypatch.setenv("ARGUS_APPROVAL_TOKEN", b.token)
     monkeypatch.delenv("ARGUS_NO_APPROVER", raising=False)

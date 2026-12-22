@@ -202,6 +202,17 @@ def menu_risky(parts: list[str]) -> bool:
     return bool(CONSEQUENTIAL.search(" > ".join(parts[1:] or parts)))
 
 
+def seen_control(app: str, element) -> dict | None:
+    """The control that had this [id] when the app's window was last read in this process, or None."""
+    return _TREES.get(_key(app), {}).get("items", {}).get(str(element))
+
+
+def unread(app: str, element) -> str:
+    """Why a step on an unknown [id] doesn't run: nobody can tell whether it says "Send"."""
+    return (f"look at {app} first (desktop_look), then use an [id] from there: [{str(element)[:20]}] isn't a control "
+            "in the last reading of its window")
+
+
 def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     """Extra rules for desktop actions: ("deny"|"ask", why) or None. Called by security.decide; never touches an app."""
     try:
@@ -223,9 +234,12 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     if tool == "desktop_key" and _combo(str(args.get("keys") or "")) in DANGEROUS_COMBOS:
         return "ask", f"press {args.get('keys')} in {app} (it can close or delete things)"
     label = ""
-    if tool == "desktop_click":
-        el = _TREES.get(_key(app), {}).get("items", {}).get(str(args.get("element") or ""))
-        label = " ".join(str(el.get(k) or "") for k in ("name", "description")) if el else str(args.get("element") or "")
+    if tool in ("desktop_click", "desktop_type") and args.get("element"):
+        el = seen_control(app, args["element"])
+        if el is None:
+            return "deny", unread(app, args["element"])
+        if tool == "desktop_click":
+            label = " ".join(str(el.get(k) or "") for k in ("name", "description"))
     elif tool == "desktop_menu":
         parts = [x.strip() for x in str(args.get("path") or "").split(">") if x.strip()]
         if menu_risky(parts):

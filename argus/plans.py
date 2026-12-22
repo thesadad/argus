@@ -78,8 +78,8 @@ def describe(args_json: str) -> str:
     return "\n".join(lines)
 
 
-def covers(plan: Plan | None, tool: str, args_json: str, tainted: bool) -> str:
-    """Why an approved plan covers this action ("" if it doesn't). Never acts."""
+def covers(plan: Plan | None, tool: str, args_json: str, tainted: bool, seen: dict | None = None) -> str:
+    """Why an approved plan covers this action ("" if it doesn't). Never acts. `seen`: as in security.decide."""
     if not plan or not plan.active():
         return ""
     try:
@@ -94,7 +94,8 @@ def covers(plan: Plan | None, tool: str, args_json: str, tainted: bool) -> str:
             return ""
         from . import desktopctl
 
-        if desktopctl.review(tool, args_json, tainted) is not None:  # a send/delete button, a risky key, typing after outside content
+        r = seen["review"] if seen and "review" in seen else desktopctl.review(tool, args_json, tainted)
+        if r is not None:  # a send/delete button, a risky key, typing after outside content
             return ""
         return f"part of the plan you approved ({app})"
     if tool == "media_run":

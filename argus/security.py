@@ -307,8 +307,11 @@ def _works_alone(tool: str, cfg: dict) -> bool:
     return desktopctl.works_alone()
 
 
-def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, str]:
-    """Return (decision, reason): decision in {"allow", "ask", "deny"}."""
+def decide(tool: str, args_json: str, cfg: dict, tainted: bool, seen: dict | None = None) -> tuple[str, str]:
+    """Return (decision, reason): decision in {"allow", "ask", "deny"}.
+
+    `seen`: with Claude Code as the brain, tools run in Argus' MCP server and are approved in Argus itself. Only the
+    server has read the window a desktop step is for, so its review of the step (seen["review"]) counts here."""
     risk = TOOL_RISK.get(tool, "exec")
     if risk == "sandbox":
         from .sandbox import pick_backend
@@ -336,7 +339,7 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool) -> tuple[str, st
     if risk == "desktop":
         from . import desktopctl
 
-        extra = desktopctl.review(tool, args_json, tainted)
+        extra = seen["review"] if seen and "review" in seen else desktopctl.review(tool, args_json, tainted)
         if extra:
             return extra[0], f"Argus wants to {extra[1]}" if extra[0] == "ask" else extra[1]
         if decision == "ask" and _works_alone(tool, cfg):

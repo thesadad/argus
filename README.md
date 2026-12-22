@@ -645,7 +645,8 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   games), Argus can also look at the window and click, drag, scroll and type at positions in it, several steps per AI
   call. It reads controls first and looks only when that isn't enough. Move the mouse or press Esc twice and it stops
   at once; buttons that send, buy, delete or publish always ask, even inside a batch; before each click it checks
-  that the spot belongs to the app you approved. Off by default, separately from app control (Settings → Desktop apps).
+  that the spot belongs to the app you approved. The model you chat with gets the pictures, so it has to be one that
+  can see: Claude, or an API model with vision. Off by default, separately from app control (Settings → Desktop apps).
 - **Ask from any app.** In the desktop app, press ⌘⇧Space (Ctrl+Alt+Space on Windows) over any app and a small Argus
   bar opens on top of it. **Show me** points at what to click, one step at a time, with a pointer, rings, arrows and
   a caption drawn over the app; click where it points and the next step appears. It never touches anything. **Do it**

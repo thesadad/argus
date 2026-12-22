@@ -638,7 +638,7 @@ async function apApps(soft) {
         ? "Off: Argus works on its own. Anything that sends, buys, pays, deletes or publishes still asks."
         : "Each click, keystroke and menu choice waits for your OK, unless it's part of a plan you approved.",
       switchEl(d.ask_each_step !== false, (v) => save({ ask_each_step: v }, v ? "Argus asks before each step" : "Argus works without asking each step"))) : null,
-    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. Move the mouse or press Esc twice to stop it.",
+    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. Your chat's AI model gets pictures of the app's window. Move the mouse or press Esc twice to stop it.",
       switchEl(d.screen, (v) => save({ screen: v }, v ? "Argus can see the screen and use the pointer" : "Screen and pointer are off"))) : null,
     on && d.screen ? apRow("Pointer speed", null, apSelect([["watch", "Easy to follow"], ["fast", "Fast"], ["instant", "Instant"]], d.pointer_speed,
       (v, l) => save({ pointer_speed: v }, "Pointer speed: " + l.toLowerCase()))) : null,

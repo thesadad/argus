@@ -110,6 +110,19 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **With Claude Code as the brain, buttons like Send and Delete in your apps were pressed without asking.** This
+  happened once "Ask before each step" was off, as Set up leaves it. The process that runs Claude Code's tools had read
+  the window; the part of Argus that approves steps had not, so a "Send" button looked like any other. The reading now
+  comes along with the question. Your yes counts only for what the button said then: if it says "Delete" when it's
+  pressed, you're asked again. API and local models did ask, except when a chat went on after a restart and reused a
+  button's old number. A button nobody has read is no longer pressed at all.
+- **No model could see your apps.** With "See the screen and use the pointer" on, Claude got only the name of the
+  screenshot's file. With an API model the reply ended in an error, because Argus' own file rules refused its own
+  screenshot. Both now get the picture itself. Claude also looks at photos you attach by itself, instead of getting a
+  description from your helper model, often a small local one that can't see. A `vision_model` you set is still asked.
+- **Clicks by position were always refused with Claude Code as the brain**, as if you had declined them. They work now,
+  and Claude is told when it has to look at the window first. Pictures of tall and square windows are also sized so
+  that Claude doesn't shrink them again, which would shift the positions it gives.
 - **With Claude Code as the brain, browser steps that should ask you first ran without asking.** Pressing Enter in a
   form, clicking a button like "Place order" or "Delete account", typing into a form after reading a page, and any
   click or typing on a site on your `browser.ask_domains` list went ahead straight away: Argus let Claude Code use its

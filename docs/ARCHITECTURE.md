@@ -61,7 +61,9 @@ web app, the terminal, Claude Code or the API.
      streams the answer, and runs each tool call itself.
    - **Claude Code** (`_chat_claude_code`): runs `claude -p` with the Argus MCP server attached. Claude Code's own
      file, shell and web tools are disabled, so every tool goes through Argus. Approvals reach you through the
-     approval bridge (`bridge.py`).
+     approval bridge (`bridge.py`). The tools run in the MCP server's process, so anything an approval depends on that
+     only that process knows (what a window says, whether outside content was read) has to travel with the question
+     (`seen`).
 4. **Policy check.** Before any tool runs, `security.decide(tool, args, cfg, tainted)` returns `allow`, `ask` or
    `deny` based on the tool's risk class, your policy and whether untrusted content is in the conversation. `ask`
    goes to the approver (an inline card in the web app, a prompt in the terminal).

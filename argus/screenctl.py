@@ -18,7 +18,7 @@ Safety, on top of desktopctl's rules (off by default, desktopctl.blocked apps, a
 * It never types while macOS reports a password field (secure input), never types secrets, and treats everything it
   sees on screen as untrusted, like a web page.
 * Screenshots stay in a private folder in Argus' data and only the last few are kept. A cloud AI model receives the
-  ones it looks at; with a local model nothing leaves the computer.
+  ones it looks at; with a local model nothing leaves the computer. Claude Code also keeps them with its chat history.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from .desktopctl import DesktopError  # desktopctl imports this module at its ve
 from .skills import skill
 
 MAX_SIDE = 1280          # the long side of a screenshot the model sees (sharper costs more and isn't more accurate)
+MAX_PATCHES = 1568       # Claude counts 28×28-pixel squares and shrinks a bigger picture, which shifts every position in it
 MAX_STEPS = 25
 KEEP_SHOTS = 6
 SPEEDS = {"instant": 0.0, "fast": 0.12, "watch": 0.45}  # seconds a pointer move takes
@@ -121,6 +122,17 @@ def _prune(folder: Path) -> None:
         p.unlink(missing_ok=True)
 
 
+def _fit(w: int, h: int) -> tuple[int, int]:
+    """The size of the picture the model gets: small enough that no model shrinks it again, so the positions it gives
+    are positions in this very picture."""
+    scale = min(1.0, MAX_SIDE / max(w, h))
+    while True:
+        iw, ih = max(1, round(w * scale)), max(1, round(h * scale))
+        if -(-iw // 28) * -(-ih // 28) <= MAX_PATCHES:
+            return iw, ih
+        scale *= 0.99
+
+
 def capture(app: str) -> Shot:
     """A picture of the app's front window (the whole screen if it has none), scaled for the model."""
     _need_screen(app)
@@ -131,9 +143,8 @@ def capture(app: str) -> Shot:
     box = plat.window_bounds(app) or (0.0, 0.0, *plat.screen_size())
     x, y, w, h = box
     img = plat.grab(x, y, w, h)
-    scale = min(1.0, MAX_SIDE / max(img.width, img.height))
-    iw, ih = max(1, round(img.width * scale)), max(1, round(img.height * scale))
-    if scale < 1:
+    iw, ih = _fit(img.width, img.height)
+    if (iw, ih) != (img.width, img.height):
         from PIL import Image
 
         img = img.resize((iw, ih), Image.LANCZOS)
@@ -848,6 +859,8 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
         return "deny", "seeing the screen and using the pointer is off (turn it on in Settings → Desktop apps)"
     risky = []
     for s in steps:
+        if "element" in s and desktopctl.seen_control(app, s["element"]) is None:
+            return "deny", desktopctl.unread(app, s["element"])
         if s["op"] == "open" and s.get("file"):
             try:
                 desktopctl.openable_file(s["file"])
@@ -1045,8 +1058,9 @@ def look(app: str, screen: bool = False) -> str:
     if screen or named < 8:
         if settings()["screen"]:
             parts.append(_image_note(capture(app)))
-        elif named < 8:
-            parts.append("Few controls can be read here. Seeing the screen is off (Settings → Desktop apps), so I can't look.")
+        else:
+            parts.append(("Few controls can be read here. " if named < 8 else "")
+                         + "Seeing the screen is off (Settings → Desktop apps), so I can't look.")
     return security.wrap_untrusted("\n\n".join(parts), f"the {app} window")
 
 
