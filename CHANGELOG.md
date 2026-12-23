@@ -182,7 +182,8 @@ include breaking changes.
   go nowhere.
 - **Update offers and tips in the way get "Later" or "Close"**, not "Install", "Skip this version" or "No thanks": those are
   for you to decide.
-- **`argus bench` closes only its own test documents**, one by one, also when macOS reopens yours along with the app.
+- **`argus bench` closes only its own test documents**, one by one, also when macOS reopens yours along with the app. It no
+  longer opens your Argus data either, so macOS doesn't ask for the key to it.
 - **A click on a file's name in Finder opened it** instead of selecting it.
 - **Text went to the wrong place**: into a sidebar's search field instead of the sheet, after a cell's old content instead
   of over it, or into the window you were in when an app was slow to come forward.

@@ -409,6 +409,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     from . import skills
     from .config import load_config
 
+    before = skills.CONFIG, skills._STORE, skills._PERSONAL
     skills._STORE = None
     skills.configure(load_config())
     results: list[Result] = []
@@ -435,8 +436,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        skills._STORE = None
-        skills.configure(load_config())
+        skills.CONFIG, skills._STORE, skills._PERSONAL = before
         shutil.rmtree(data, ignore_errors=True)
         if awake is not None:
             awake.terminate()

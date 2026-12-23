@@ -153,3 +153,22 @@ def test_after_a_job_only_its_own_windows_are_closed_and_a_copy_saved_elsewhere_
     benchapps._finish(job, set())
     assert closed == [away / "tea-orders.numbers", job / "notes.numbers"]  # not yours, even with the same name
     assert [c[-1] for c in trashed] == [str(away / "tea-orders.numbers")] and "moved to the Trash" in capsys.readouterr().out
+
+
+def test_the_benchmark_leaves_your_own_data_closed(tmp_path, monkeypatch, capsys):
+    """Opening it makes macOS ask for the key in your keychain, for jobs on invented files."""
+    from argus import cli, skills
+
+    opened, real = [], skills.Store
+    monkeypatch.setenv("ARGUS_DATA_DIR", str(tmp_path / "yours"))
+    monkeypatch.setenv("ARGUS_BENCH_OUT", str(tmp_path / "reports"))
+    monkeypatch.setattr(bench.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(skills, "Store", lambda folder: opened.append(folder) or real(folder))
+    monkeypatch.setattr(bench, "run_task", lambda task, model, base, timeout: bench.Result(task.id, True, "", 1.0))
+    for name in ("CONFIG", "_STORE", "_PERSONAL"):
+        monkeypatch.setattr(skills, name, None)
+    cli.main(["bench", "apps", "--list"])
+    assert "calculator" in capsys.readouterr().out and opened == []
+    cli.main(["bench", "apps", "--only", "calculator", "--model", "claude-code/opus"])
+    assert len(opened) == 1 and "argus-bench-data-" in opened[0] and skills._STORE is None
+    assert "1/1 passed" in capsys.readouterr().out and not list(tmp_path.glob("argus-bench-*"))

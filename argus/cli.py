@@ -698,7 +698,8 @@ def main(argv: list[str] | None = None) -> None:
     runtime.stay_behind()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in SUBCOMMANDS:
-        skills.configure(load_config())
+        if argv[0] != "bench":  # that works in a data folder of its own: yours stays closed, so macOS doesn't ask about its key
+            skills.configure(load_config())
         cmd, rest = argv[0], argv[1:]
         if cmd == "team":
             cmd_team(rest)
