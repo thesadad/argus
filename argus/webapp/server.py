@@ -3468,6 +3468,7 @@ def main() -> None:
     import sys
 
     runtime.utf8_console()
+    runtime.stay_behind()
     ap = argparse.ArgumentParser(prog="argus-web")
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--show-password", action="store_true", help="print the web password and exit")

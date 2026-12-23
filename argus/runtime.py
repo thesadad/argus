@@ -23,6 +23,20 @@ def utf8_console() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError, OSError):
             pass
+def stay_behind() -> None:
+    """For Argus' programs without a window (the command line, the MCP server, the web server). A Mac counts every program that looks at
+    apps as an app of its own and hands a new one the keyboard: the app being worked in loses it, and its menus go grey. Call it
+    before anything else of the system's is used."""
+    if sys.platform != "darwin":
+        return
+    try:
+        from Foundation import NSBundle
+
+        NSBundle.mainBundle().infoDictionary()["LSBackgroundOnly"] = "1"  # only for this process: nothing is written
+    except Exception:  # noqa: BLE001 - it only decides who has the keyboard
+        pass
+
+
 PY_FLAG = "--argus-python"
 MCP_FLAG = "--argus-mcp"
 

@@ -453,9 +453,45 @@ def runs_there(app: str, text: str) -> str:
     return f"this code reaches outside {app}: {', '.join(far[:4])}" if far else CODE_WHY
 
 
+_FULL_PATH = re.compile(r"(?:~?/|[A-Za-z]:\\)[^\n\t]{1,900}")
+_OPEN_PLACES = ("/Volumes/", "/tmp/", "/private/tmp/", "/private/var/folders/", "/Users/Shared/", "/mnt/", "/media/", "/home/", "/run/media/")
+_CLOUD = ("Mobile Documents", "CloudStorage")  # iCloud Drive and the others keep your files in ~/Library
+
+
+def place_risk(app: str, text: str) -> str:
+    """Why this path in a Save or Open dialog needs your OK: "" for an ordinary folder. Programs read their settings, keys and
+    start-up files from hidden folders and the system's own."""
+    said = text.strip()
+    path, hidden = _FULL_PATH.fullmatch(said), re.fullmatch(r"\.[^\s/]{1,80}", said)
+    if not path and not hidden:
+        return ""
+    ax, dialog = _macax(), None  # None: it can't be told
+    try:
+        dialog = ax.file_dialog(app) is not None if ax else None
+    except ax.AXFail:
+        pass
+    if dialog is False or hidden and not dialog:
+        return ""  # only words in a document
+    if hidden:
+        return f"{said} would be a hidden file: programs keep their settings and start-up files in those"
+    home, place = os.path.realpath(Path.home()), os.path.realpath(os.path.expanduser(said))
+    inside = Path(os.path.relpath(place, home)).parts if place.startswith(home + os.sep) else ()
+    if inside:
+        odd = inside[0] == "AppData" or inside[0] == "Library" and inside[1:2] not in [(c,) for c in _CLOUD]
+    elif sys.platform == "win32":
+        odd = re.match(r"(?i)c:\\(windows|program files|programdata)", place) is not None
+    else:
+        odd = not place.startswith(_OPEN_PLACES)
+    if odd or any(p.startswith(".") for p in inside or Path(place).parts):
+        return f"{said[:80]} is where programs keep their settings, keys and start-up files"
+    return ""
+
+
 def typing_risk(app: str, text: str, tainted: bool) -> str:
     """Why typing this needs your OK: a line break sends the message, or, after reading outside content, the text goes
     into a web page. Typing in other apps stays on this computer until something is sent, and sending asks."""
+    if place_risk(app, text):
+        return place_risk(app, text)
     if "\n" in text and is_one_of(app, CHAT_APPS):
         return SENDS_WHY
     if runs_there(app, text):
@@ -570,7 +606,7 @@ _KEY_ALIASES = {"⌘": "cmd", "cmnd": "cmd", "meta": "cmd", "opt": "alt", "⌥":
                 "⇧": "shift", "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
                 "leftarrow": "left", "rightarrow": "right", "uparrow": "up", "downarrow": "down", "pgup": "pageup",
                 "pgdn": "pagedown", "page_up": "pageup", "page_down": "pagedown", "bksp": "backspace", "del": "delete",
-                "ret": "return", "spacebar": "space", "escape": "esc", "fwddelete": "forwarddelete"}
+                "ret": "return", "spacebar": "space", "escape": "esc", "fwddelete": "forwarddelete", "plus": "=", "minus": "-"}
 
 
 _PAD = {".": "period", "+": "plus", "-": "minus", "/": "slash", "*": "star"}
@@ -578,6 +614,7 @@ _PAD = {".": "period", "+": "plus", "-": "minus", "/": "slash", "*": "star"}
 
 def _combo(keys: str) -> str:
     keys = re.sub(r"(?i)\b(?:numpad|keypad|num|kp)[ _-]?([0-9.+*/-])(?=$|[+\s])", lambda m: "numpad" + _PAD.get(m.group(1), m.group(1)), keys.strip())
+    keys = re.sub(r"\+\s*\+$", "+plus", keys)  # cmd++
     parts = [_KEY_ALIASES.get(p.strip().lower(), p.strip().lower()) for p in re.split(r"[+\s]+", keys) if p.strip()]
     mods = sorted(p for p in parts if p in MODS or p in ("win", "super"))
     rest = [p for p in parts if p not in mods]

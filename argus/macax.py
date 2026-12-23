@@ -190,6 +190,8 @@ def activate(app: str, wait: float = 1.5) -> bool:
 
 
 def _bring(ra, wait: float = 1.5) -> bool:
+    if not has_keys(ra, sure=True):
+        _BROUGHT["at"] = time.time() + 0.3  # about when it's there
     from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps
 
     # Accessibility may do it at any time (you allowed that in setup), it takes a twentieth of a second, and the keyboard
@@ -547,6 +549,7 @@ def _read(app: str, window_index: int, depth: int, max_items: int) -> dict:
     w = window(app, window_index)
     items, els, meta, rows = [], {}, {}, {}
     cursor = _get(_app_el(app)[1], "AXFocusedUIElement")
+    dialogs: list[str] = []  # the ids of Save and Open dialogs
 
     def walk(e, id_, d, row=None):
         if len(items) >= max_items or d > depth:
@@ -573,11 +576,18 @@ def _read(app: str, window_index: int, depth: int, max_items: int) -> dict:
                       "frame": (a.get("AXPosition") or ()) + (a.get("AXSize") or ())})
         els[id_] = e
         meta[id_] = (role, name[:120])
+        if role in ("AXWindow", "AXSheet") and _get(e, "AXIdentifier") in FILE_DIALOGS:
+            items[-1]["dialog"] = _get(e, "AXIdentifier")
+            dialogs.append(id_)
+        if role == "AXOutline" and str(_get(e, "AXIdentifier") or "").startswith("_NS:") and any(id_.startswith(x + ".") for x in dialogs):
+            return  # the places in its sidebar, forty of them: a path gets there quicker
         row = e if role == "AXRow" else row
         if row is not None and role in _BARE and not name and len(rows) < 80:
             rows[id_] = _says(row)
         kids = a.get("AXChildren") or []
         some, me = list(enumerate(kids)), items[-1]
+        if role in ("AXWindow", "AXSheet"):  # a sheet has to be answered before anything else, so it comes first
+            some.sort(key=lambda x: _get(x[1], "AXRole") != "AXSheet")
         if role in _LISTS and len(kids) > 60:
             some, me["rows"] = _rows_in_view(e, kids)
         room = len(items) + max_items // 2 if role in _LISTS else max_items  # a big table leaves room for the rest of the window
@@ -720,6 +730,22 @@ def _take_keyboard(app: str, el) -> None:
                 return
 
 
+def _act(app: str, el, act: str) -> bool:
+    """Do this to a control: whether the app took it. macOS also reports an error for some that did work, like a Save where the
+    app then asks about replacing a file. Believing it meant one more click with the pointer: on Send, that sends twice."""
+    before, began = pulse(app), time.time()
+    code = AS.AXUIElementPerformAction(el, act)
+    if code in (0, -25206):  # -25206: it can't do that
+        return code == 0
+    if time.time() - began > 1.0:
+        return True  # the app got it, and is still at it
+    while time.time() - began < 0.6:
+        if _get(el, "AXRole") is None or pulse(app) != before:
+            return True
+        time.sleep(0.03)
+    return False
+
+
 def click(app: str, id_: str, how: str = "click") -> str:
     """Press a control, or select an item of a list. how="double" opens it, how="right" shows its menu. A plain click never
     opens anything by itself: in Finder that could start a program."""
@@ -730,9 +756,12 @@ def click(app: str, id_: str, how: str = "click") -> str:
             _take_keyboard(app, el)
         if role == "AXCell" and "AXPress" in actions and _pick_cell(el):
             return "selected"
+        saved = confirming(app, el) if role == "AXButton" else None
         for act in ("AXPress", "AXPick"):
-            if act in actions and AS.AXUIElementPerformAction(el, act) == 0:
+            if act in actions and _act(app, el, act):
                 time.sleep(0.05)
+                if saved:
+                    return saved() or "pressed"
                 if role in _THINGS and _get(el, "AXSelected") is False and _settable(el, "AXSelected"):
                     AS.AXUIElementSetAttributeValue(el, "AXSelected", True)  # a table on a page takes the press and ignores it
                     return "selected"
@@ -744,15 +773,15 @@ def click(app: str, id_: str, how: str = "click") -> str:
                 AS.AXUIElementSetAttributeValue(el, "AXFocused", True) == 0:
             return "focused"
     elif how == "double":
-        if role == "AXCell" and "AXPress" in actions and AS.AXUIElementPerformAction(el, "AXPress") == 0:
+        if role == "AXCell" and "AXPress" in actions and _act(app, el, "AXPress"):
             return "opened"  # a sheet's cell: into its text
         line = [(el, 0)]
         while line:  # the row, or what in it can be opened
             e, d = line.pop(0)
-            if "AXOpen" in _acts(e) and AS.AXUIElementPerformAction(e, "AXOpen") == 0:
+            if "AXOpen" in _acts(e) and _act(app, e, "AXOpen"):
                 return "opened"
             line += [(c, d + 1) for c in (_get(e, "AXChildren") or [])[:8]] if d < 2 else []
-    elif "AXShowMenu" in actions and AS.AXUIElementPerformAction(el, "AXShowMenu") == 0:
+    elif "AXShowMenu" in actions and _act(app, el, "AXShowMenu"):
         return "menu shown"
     # No accessibility action: click the middle of it with the pointer.
     f = frame(el)
@@ -870,6 +899,11 @@ def _combo(keys: str) -> str:
     return norm(keys)
 
 
+def cursor(app: str):
+    """The control that has the app's cursor."""
+    return _get(_app_el(app)[1], "AXFocusedUIElement")
+
+
 def may_be_quiet(keys: str) -> bool:
     """Whether this key might be done without the app in front (decided for real when it's pressed)."""
     c = _combo(keys)
@@ -984,7 +1018,17 @@ WHERE = "under which name and where to save it"
 
 
 def _message(box) -> str:
-    said = [str(_get(c, "AXValue") or "") for c in (_get(box, "AXChildren") or [])[:30] if _get(c, "AXRole") == "AXStaticText"]
+    said: list[str] = []
+
+    def walk(e, d: int) -> None:
+        for c in (_get(e, "AXChildren") or [])[:30]:
+            role = _get(c, "AXRole")
+            if role == "AXStaticText":
+                said.append(str(_get(c, "AXValue") or ""))
+            elif role in ("AXGroup", "AXSplitGroup") and d < 3:
+                walk(c, d + 1)
+
+    walk(box, 0)
     return " ".join(" ".join(said).split())[:240]
 
 
@@ -1040,6 +1084,55 @@ def saving(app: str):
         return f"{name} had nothing new to save"
 
     return check
+
+
+def confirming(app: str, el):
+    """Call before a Save dialog's own button is pressed (`el`, or whatever has the cursor for return): a function for afterwards
+    that says "Saved plan.pdf" once the file is there. An app can take seconds to write it, or ask something first. None when this
+    doesn't save anything."""
+    from .desktopctl import _key
+
+    box, button = _panel_around(el), _get(el, "AXRole") == "AXButton"
+    if box is None or _get(box, "AXIdentifier") != "save-panel":
+        return None
+    question = _sheet_of(box)  # "already exists. Do you want to replace it?", or the field for a folder
+    if question is None and button and _get(el, "AXIdentifier") != "OKButton" or question is not None and not button:
+        return None
+    name = str(_get(_part(box, "saveAsNameTextField"), "AXValue") or "").replace("/", ":")
+    folder, sent, where = _SENT_TO.get(_key(app), ("", None, None))
+    known = bool(name) and sent == box and where == _get(_part(box, "where popup"), "AXValue")  # else only its display name is
+    path = os.path.join(folder, name) if known else ""
+    was, asked = _stamp(path), _message(question) if question is not None else ""
+
+    def check() -> str:
+        began = time.time()
+        while time.time() - began < 6.0:
+            if path and _stamp(path) not in (was, ()):
+                size = ()
+                while size != _stamp(path) and time.time() - began < 6.0:  # a long one appears before it's complete
+                    size = _stamp(path)
+                    time.sleep(0.1)
+                return f"Saved {name}" if size == _stamp(path) else f"{app} is still writing {name}"
+            now = file_dialog(app)
+            sheet = _sheet_of(now) if now is not None else _sheet_of(_get(_app_el(app)[1], "AXFocusedWindow"))
+            if sheet is not None and not _working(sheet) and (_message(sheet) or asked) != asked:
+                raise AXFail(f"{name or 'the file'} isn't saved yet, {app} asks first: “{_message(sheet)}”")
+            if now is None and sheet is None and (not path or not os.path.splitext(name)[1] and time.time() - began > 1.0):
+                return ""  # done with, as far as can be told: the app adds an ending, or chose the folder itself
+            if now is not None and question is not None and sheet is None and time.time() - began > 1.0:
+                return ""  # that question was answered with no
+            time.sleep(0.03)
+        if file_dialog(app) is not None:
+            raise AXFail("the dialog is still open: nothing is saved yet")
+        raise AXFail(f"{name or 'the file'} isn't there yet. A large one takes a while: wait, then look again")
+
+    return check
+
+
+def _working(sheet, depth: int = 4) -> bool:
+    """Whether it only shows how far the app is, and asks nothing."""
+    return any(_get(c, "AXRole") in ("AXProgressIndicator", "AXBusyIndicator") or depth > 0 and _working(c, depth - 1)
+               for c in (_get(sheet, "AXChildren") or [])[:30])
 
 
 _NO_ANSWER: dict[str, float] = {}  # apps macOS didn't answer for, and when
@@ -1109,6 +1202,114 @@ def save_quietly(app: str) -> str:
     return f"Saved {os.path.basename(path)}" if r.returncode == 0 and r.stdout.strip() == "saved" else ""
 
 
+# Every Mac app shows the same dialog to save, export, open or import something. Getting to a folder in it takes a shortcut, a second
+# sheet that comes and goes, and then the name: for a full path all of that is one step here.
+FILE_DIALOGS = {"save-panel", "open-panel"}
+_PLACE = re.compile(r"(?:/|~/)[^\n\t]{0,900}\n?")
+
+
+def _sheet_of(el):
+    return next((c for c in (_get(el, "AXChildren") or [])[:60] if _get(c, "AXRole") == "AXSheet"), None)
+
+
+def file_dialog(app: str):
+    """The Save or Open dialog in front in this app, or None."""
+    _, el = _app_el(app)
+    box = _panel_around(_get(el, "AXFocusedUIElement"))
+    if box is not None:
+        return box
+    for w in (_get(el, "AXFocusedWindow"), _get(el, "AXMainWindow")):
+        while w is not None:
+            if _get(w, "AXIdentifier") in FILE_DIALOGS:
+                return w
+            w = _sheet_of(w)
+    return None
+
+
+def _panel_around(el):
+    """The Save or Open dialog this control is in, or None."""
+    for _ in range(14):
+        if el is None or _get(el, "AXRole") == "AXApplication":
+            return None
+        if _get(el, "AXIdentifier") in FILE_DIALOGS:
+            return el
+        el = _get(el, "AXParent")
+    return None
+
+
+_SENT_TO: dict[str, tuple] = {}  # the folder an app's Save dialog was sent to, that dialog, and what it calls the folder
+
+
+def _part(el, ident: str, depth: int = 7):
+    """The control with this identifier in a dialog, or None. Its lists of files aren't searched."""
+    if _get(el, "AXIdentifier") == ident:
+        return el
+    if depth == 0 or _get(el, "AXRole") in ("AXOutline", "AXBrowser", "AXList", "AXTable", "AXScrollArea"):
+        return None
+    return next((f for f in (_part(c, ident, depth - 1) for c in (_get(el, "AXChildren") or [])[:60]) if f is not None), None)
+
+
+def _until(look, seconds: float):
+    """What `look` finds, as soon as it finds something (None when it doesn't in time)."""
+    end = time.time() + seconds
+    while True:
+        found = look()
+        if found is not None and found is not False:
+            return found
+        if time.time() > end:
+            return None
+        time.sleep(0.02)
+
+
+def _exists(path: str, folder: bool = False) -> bool:
+    """Whether it's there, as far as can be told: a folder that macOS keeps from Argus counts."""
+    try:
+        os.stat(path)
+        return not folder or os.path.isdir(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def to_place(app: str, text: str) -> str:
+    """A full path for the Save or Open dialog in front: goes to its folder and fills in its name. What was done."""
+    from . import screenctl
+    from .desktopctl import _key
+
+    box = file_dialog(app)
+    saving, path = _get(box, "AXIdentifier") == "save-panel", os.path.expanduser(text.strip())
+    whole = path.endswith("/") or os.path.isdir(path) and not os.path.splitext(path)[1]  # a folder and no name
+    folder, name = (path.rstrip("/") or "/", "") if whole else os.path.split(path)
+    if not _exists(folder, folder=True):
+        raise AXFail(f"there's no folder {folder}")
+    if name and not saving and not _exists(path):
+        raise AXFail(f"there's no file {path}")
+    place = path if name and not saving else folder.rstrip("/") + "/"
+    with front(app, "type", give_back=False):
+        plat, own = screenctl.platform(), _sheet_of(box)
+        if own is None:
+            plat.key("cmd+shift+g")
+        goto = own if own is not None else _until(lambda: _sheet_of(box), 2.5)
+        field = _until(lambda: _part(goto, "PathTextField"), 1.0) if goto is not None else None
+        if field is None or AS.AXUIElementSetAttributeValue(field, "AXValue", place) != 0:
+            raise AXFail(f"the dialog's own field for a folder didn't open. Choose {folder} in it by clicking")
+        if own is not None and whole and not text.endswith("\n"):
+            return _typed(app, "typed")  # that field was opened by hand: return comes by hand, too
+        plat.key("return")
+        if _until(lambda: _sheet_of(box) is None, 2.5) is None:
+            raise AXFail(f"the dialog can't go to {place}")
+        if not saving:
+            return _typed(app, f"Chose {path}")
+        _SENT_TO[_key(app)] = (folder, box, _get(_part(box, "where popup"), "AXValue"))
+        if not name:
+            return _typed(app, f"Went to {folder}")
+        field = _until(lambda: _part(box, "saveAsNameTextField"), 1.0)
+        if field is None or AS.AXUIElementSetAttributeValue(field, "AXValue", name) != 0 or _get(field, "AXValue") != name:
+            raise AXFail(f"the dialog is at {folder} now, but its field for the name doesn't take \"{name}\"")
+    return _typed(app, f"Went to {folder} and filled in the name \"{name}\"")
+
+
 def type_text(app: str, text: str, id_: str | None = None, replace: bool = False) -> str:
     """Type into a control by id, or wherever the app's cursor is. Prefers Accessibility (works while the app is in
     the background and keeps every character exact); falls back to real keystrokes with the app in front."""
@@ -1119,6 +1320,8 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
     else:
         _, appel = _app_el(app)
         el = _get(appel, "AXFocusedUIElement")
+    if _PLACE.fullmatch(text) and (not id_ or _get(el, "AXIdentifier") in ("saveAsNameTextField", "PathTextField")) and file_dialog(app) is not None:
+        return to_place(app, text)
     if el is not None and _secure(el):
         raise AXFail("refused: that's a password field")
     cells = _in_cells(el)
@@ -1165,6 +1368,8 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
 
         if not isinstance(before, str):
             time.sleep(0.1)
+            if len(text.strip()) > 3:  # a formula, a canvas: an app may make something else of the keys
+                return _typed(app, f"Typed \"{' '.join(text.split())[:40]}\" ({app} doesn't say what it made of it: see shows it)")
         elif not arrived(0.3):
             # The keys went nowhere (macOS can leave the keyboard with another window): try System Events, then say
             # so rather than report typing that didn't happen.
@@ -1287,12 +1492,15 @@ def _pick(items: list, want: str, where: str):
     raise AXFail(f"there's no \"{want}\" in {where}. It has: " + ", ".join(n for _, n in names[:40]))
 
 
+_BROUGHT = {"at": 0.0}  # an app that just got the keyboard brings its menus up to date half a second to a second later
+
+
 def _press_menu(app: str, path: list[str], in_front: bool) -> None:
     _, el = _app_el(app)
     bar = _get(el, "AXMenuBar")
     if bar is None:
         raise AXFail(f"{app} has no menu bar")
-    end = time.time() + 0.7
+    end = max(time.time() + 0.7, min(_BROUGHT["at"], time.time()) + 1.6)
     while True:
         node, where = bar, "the menu bar"
         for part in path:
@@ -1305,8 +1513,10 @@ def _press_menu(app: str, path: list[str], in_front: bool) -> None:
         if not in_front:
             raise AXFail(f"{' > '.join(path)} isn't available while {app} is in the background, and macOS kept "
                          f"another app in front. Click {app}'s window once, then ask again.")
-        raise AXFail(f"{' > '.join(path)} is greyed out in {app} right now (select something it applies to first)")
-    if AS.AXUIElementPerformAction(node, "AXPress") != 0:
+        first = asks(app)
+        raise AXFail(f"{' > '.join(path)} is greyed out in {app} right now "
+                     + (f"(a dialog is open and has to be answered first: {first})" if first else "(select something it applies to first)"))
+    if not _act(app, node, "AXPress"):
         raise AXFail(f"{app} didn't respond to {' > '.join(path)}")
 
 

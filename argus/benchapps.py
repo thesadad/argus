@@ -366,43 +366,82 @@ def _charts(name: str) -> int:
     return found
 
 
-def _press_in(w, names: tuple[str, ...]) -> bool:
-    """Press the button with one of these names in a window or its sheet."""
+# Closing and throwing away what a job made happens in the app where your own documents may be open, too: macOS opens them again
+# whenever the app starts, sometimes as tabs of the same window. So one document at a time, by its own button, and only a question
+# that names this document gets an answer.
+def _name(title: str) -> str:
+    """What a document is called in a question about it: without its ending and what the window adds."""
+    return re.sub(r"\.\w{1,8}$", "", re.split(r" [—–] ", title)[0].strip())
+
+
+def _tabs(w) -> list[tuple[str, bool, object, object]]:
+    """The documents that share this window as tabs: each one's name, whether it's the one shown, its tab and the button that closes it."""
     from . import macax
 
-    def walk(e, depth: int) -> bool:
-        if depth > 6:
-            return False
-        if macax._get(e, "AXRole") == "AXButton" and macax._norm(macax._get(e, "AXTitle")) in names:
-            return macax.AS.AXUIElementPerformAction(e, "AXPress") == 0
-        return any(walk(c, depth + 1) for c in (macax._get(e, "AXChildren") or [])[:60])
+    found: list[tuple[str, bool, object, object]] = []
 
-    return any(walk(c, 0) for c in (macax._get(w, "AXChildren") or []) if macax._get(c, "AXRole") == "AXSheet")
+    def walk(e, d: int) -> None:
+        for c in (macax._get(e, "AXChildren") or [])[:40]:
+            role = macax._get(c, "AXRole")
+            if role == "AXTabGroup":
+                for t in macax._get(c, "AXChildren") or []:
+                    if macax._get(t, "AXSubrole") == "AXTabButton":
+                        close = next((x for x in macax._get(t, "AXChildren") or [] if macax._get(x, "AXRole") == "AXButton"), None)
+                        found.append((str(macax._get(t, "AXTitle") or ""), macax._get(t, "AXValue") in (1, True), t, close))
+            elif role in ("AXGroup", "AXToolbar", "AXSplitGroup") and d < 2:
+                walk(c, d + 1)
+
+    walk(w, 0)
+    return found
+
+
+def _press(el) -> bool:
+    from . import macax
+
+    return el is not None and macax.AS.AXUIElementPerformAction(el, "AXPress") == 0
+
+
+def _throw_away(w, title: str) -> bool:
+    """Answer "Do you want to keep this document?" with no, if that's what the window asks and the question names this document."""
+    from . import macax
+
+    box, name = macax._sheet_of(w), macax._norm(_name(title))
+    if box is None or not name or name not in macax._norm(macax._message(box)):
+        return False
+
+    def button(e, depth: int):
+        if macax._get(e, "AXRole") == "AXButton" and macax._norm(macax._get(e, "AXTitle")) in ("delete", "don't save", "don’t save", "revert changes"):
+            return e
+        return next((b for b in (button(c, depth + 1) for c in (macax._get(e, "AXChildren") or [])[:60]) if b is not None), None) if depth < 6 else None
+
+    return _press(button(box, 0))
 
 
 def close_windows(app: str, ours) -> int:
-    """Close this app's windows for which ours(title, path) is true, without saving. How many are still open after."""
+    """Close this app's documents for which ours(title, path) is true, without saving. How many are still open after."""
     from urllib.parse import unquote, urlparse
 
     from . import macax
 
-    def mine() -> list:
+    def mine() -> list[tuple]:
         try:
             wins = macax.windows(app, retry=False)
         except macax.AXFail:
             return []
-        return [w for w in wins if ours(str(macax._get(w, "AXTitle") or ""), unquote(urlparse(str(macax._get(w, "AXDocument") or "")).path))]
+        named = [(w, str(macax._get(w, "AXTitle") or ""), unquote(urlparse(str(macax._get(w, "AXDocument") or "")).path)) for w in wins]
+        return [(w, title) for w, title, path in named if ours(title, path)]
 
     for _ in range(6):
         left = mine()
         if not left:
             return 0
-        for w in left:
-            b = macax._get(w, "AXCloseButton")
-            if b is not None:
-                macax.AS.AXUIElementPerformAction(b, "AXPress")
-            time.sleep(0.5)
-            _press_in(w, ("delete", "don't save", "don’t save", "revert changes"))
+        for w, title in left:
+            tabs = _tabs(w)
+            shown = [close for _, on, _, close in tabs if on]
+            if macax._sheet_of(w) is None:
+                _press(macax._get(w, "AXCloseButton") if len(tabs) < 2 else shown[0] if len(shown) == 1 else None)
+                time.sleep(0.5)
+            _throw_away(w, title)
         time.sleep(0.4)
     return len(mine())
 

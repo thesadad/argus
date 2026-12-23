@@ -263,6 +263,56 @@ MAC_CODES = {**{c: i for c, i in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 
 
 _SHIFTED = dict(zip("~!@#$%^&*()_+{}|:\"<>?", "`1234567890-=[]\\;',./"))  # the key under each shifted character
+_WITH_SHIFT = {key: ch for ch, key in _SHIFTED.items()}
+
+_LAYOUT: dict = {"id": "", "keys": {}, "at": 0.0}
+_LAYOUT_JXA = """ObjC.import("AppKit"); ObjC.import("CoreGraphics")
+var out = []
+for (var c = 0; c < 51; c++) {
+  var e = $.NSEvent.eventWithCGEvent($.CGEventCreateKeyboardEvent($(), c, true)), dead = !ObjC.unwrap(e.characters)
+  out.push([0, 1 << 17].map(function (m) { return !dead && ObjC.unwrap(e.charactersByApplyingModifiers(m)) || "" }))
+}
+JSON.stringify(out)"""
+
+
+def _layout() -> dict[str, tuple[int, bool]]:
+    """The key for each character on the user's own Mac keyboard, and whether Shift goes with it: a German one has y and z the
+    other way round and = above the 0. macOS tells that only to a program's first thread, so a short script asks. Empty for a
+    US keyboard and when it can't be told: MAC_CODES are a US keyboard's keys."""
+    if time.time() - _LAYOUT["at"] > 2:
+        from Foundation import CFPreferencesAppSynchronize, CFPreferencesCopyAppValue
+
+        CFPreferencesAppSynchronize("com.apple.HIToolbox")
+        now = str(CFPreferencesCopyAppValue("AppleCurrentKeyboardLayoutInputSourceID", "com.apple.HIToolbox") or "")
+        if now != _LAYOUT["id"]:
+            _LAYOUT.update(id=now, keys={} if now in ("com.apple.keylayout.US", "com.apple.keylayout.ABC") else _ask_layout())
+        _LAYOUT["at"] = time.time()
+    return _LAYOUT["keys"]
+
+
+def _ask_layout() -> dict[str, tuple[int, bool]]:
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", _LAYOUT_JXA], capture_output=True, text=True, timeout=5)
+        rows = json.loads(r.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return {}
+    keys: dict[str, tuple[int, bool]] = {}
+    for shift in (False, True):
+        for code, row in enumerate(rows):
+            if len(row[shift]) == 1 and row[shift].isprintable():
+                keys.setdefault(row[shift], (code, shift))
+    return keys
+
+
+def _your_key(last: str, mods: list[str]) -> tuple[int, list[str]]:
+    """The key and modifiers on the user's own keyboard for a shortcut as it is on a US one, the way models write them."""
+    here, others = _layout(), [m for m in mods if m != "shift"]
+    if last in _WITH_SHIFT and not last.isdigit():  # these sit elsewhere, often with Shift: cmd+/ is cmd+shift+7 on a German one
+        zoom = last == "=" and others and here.get("=", (0, False))[1]  # cmd+= is there for its +
+        want = _WITH_SHIFT[last] if "shift" in mods or zoom else last
+        if want in here:
+            return here[want][0], others + ["shift"] * here[want][1]
+    return here[last][0] if last in here else MAC_CODES[last], mods
 
 
 class MacPlatform(Platform):
@@ -346,12 +396,12 @@ class MacPlatform(Platform):
         self._post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, int(dy), int(dx)))
 
     def _press_char(self, ch: str) -> None:
-        """One character as its own key press, with the key a US keyboard has it on: apps without a text field, like a
+        """One character as its own key press, with the key it has on this keyboard: apps without a text field, like a
         calculator or a drawing tool, look at every key and take only the first character of a longer piece."""
         Q = self.Q
-        base = _SHIFTED.get(ch, ch.lower())
-        code = MAC_CODES.get("space" if ch == " " else "tab" if ch == "\t" else base, 0)
-        shift = Q.kCGEventFlagMaskShift if ch in _SHIFTED or (ch.isupper() and ch.lower() != ch) else 0
+        us = MAC_CODES.get("space" if ch == " " else "tab" if ch == "\t" else _SHIFTED.get(ch, ch.lower()), 0)
+        code, shifted = _layout().get(ch) or (us, ch in _SHIFTED or (ch.isupper() and ch.lower() != ch))
+        shift = Q.kCGEventFlagMaskShift if shifted else 0
         for down in (True, False):
             ev = Q.CGEventCreateKeyboardEvent(None, code, down)
             Q.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
@@ -378,20 +428,23 @@ class MacPlatform(Platform):
 
     def key(self, combo):
         Q = self.Q
-        parts = desktopctl._combo(combo).split("+")
-        code = MAC_CODES.get(parts[-1])
-        if code is None:
-            raise DesktopError(f"unknown key {parts[-1]}")
+        *mods, last = desktopctl._combo(combo).split("+")
+        if last not in MAC_CODES:
+            raise DesktopError(f"unknown key {last}")
+        char = "" if len(last) > 1 or set(mods) - {"shift"} else _WITH_SHIFT.get(last, last.upper()) if mods else last
+        code, mods = _your_key(last, mods)
         if code == MAC_CODES["escape"]:
             STATE["own_esc"] = time.time()  # not you pressing it (see _watch_esc)
-        if not self._keys_arrive() and self._se_key(code, parts[:-1]):
+        if not self._keys_arrive() and self._se_key(code, mods):
             return
         flags = 0
-        for m in parts[:-1]:
+        for m in mods:
             flags |= {"cmd": Q.kCGEventFlagMaskCommand, "ctrl": Q.kCGEventFlagMaskControl,
                       "alt": Q.kCGEventFlagMaskAlternate, "shift": Q.kCGEventFlagMaskShift}.get(m, 0)
         for down in (True, False):
             ev = Q.CGEventCreateKeyboardEvent(None, code, down)
+            if char:  # shift+6 is meant as a US keyboard's ^
+                Q.CGEventKeyboardSetUnicodeString(ev, 1, char)
             Q.CGEventSetFlags(ev, flags if down else 0)
             self._post(ev)
 
@@ -507,8 +560,9 @@ class MacPlatform(Platform):
     def saving(self, app, keys):
         from . import macax
 
+        combo = macax._combo(keys)
         try:
-            check = macax.saving(app) if macax._combo(keys) in macax.SAVE_KEYS else None
+            check = macax.saving(app) if combo in macax.SAVE_KEYS else macax.confirming(app, macax.cursor(app)) if combo in ("return", "enter") else None
         except macax.AXFail:
             return None
 
@@ -525,7 +579,7 @@ class MacPlatform(Platform):
         from . import macax
 
         try:
-            macax.type_text(app, text)
+            return macax.type_text(app, text)
         except macax.AXFail as e:
             raise DesktopError(str(e)) from None
 
@@ -1088,6 +1142,11 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
     return done
 
 
+def _told(how) -> str:
+    """What typing did, when it was more than typing ("Went to ~/Documents and filled in the name"), or ""."""
+    return how if isinstance(how, str) and how[:1].isupper() else ""
+
+
 def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str], borrowed: bool = False,
            start: int = 1) -> None:
     """borrowed: the app was brought in front for the whole batch, so if it isn't any more, you switched away (stop).
@@ -1100,7 +1159,7 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
             if op in ("click", "double", "right") and "element" in s:
                 if op == "double" and desktopctl.finder_opens(app, "double", s["element"]) and f"open [{s['element']}]" not in approved:
                     raise DesktopError(f"stopped: {desktopctl.finder_opens(app, 'double', s['element'])}, so that one needs your OK")
-                desktopctl.act("click", app, element=s["element"], how=op)
+                said = _told(desktopctl.act("click", app, element=s["element"], how=op).get("how"))
             elif op in ("click", "double", "right", "move"):
                 x, y, what = _target(app, s)
                 _guard_spot(app, x, y, what)
@@ -1151,8 +1210,11 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 if desktopctl.runs_there(app, text) and not {CODE, "typing"} & approved:
                     raise DesktopError(f"stopped before typing code in {app}: {desktopctl.runs_there(app, text)}, so that needs your OK. "
                                        "Do it in a desktop_do of its own")
+                if desktopctl.place_risk(app, text) and "typing" not in approved:
+                    raise DesktopError(f"stopped before typing that path: {desktopctl.place_risk(app, text)}, so that needs your OK. "
+                                       "Do it in a desktop_do of its own")
                 if "element" in s:
-                    desktopctl.act("type", app, text=text, element=s["element"])
+                    said = _told(desktopctl.act("type", app, text=text, element=s["element"]).get("how"))
                 else:
                     if plat.secure_input():
                         raise DesktopError("refused: a password field has the keyboard (Argus never types there)")
@@ -1161,7 +1223,7 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                     said = ""
                     STATE["own_keys"] = True
                     try:
-                        plat.type_into(app, text)
+                        said = _told(plat.type_into(app, text))
                     finally:
                         STATE["own_keys"] = False
             elif op == "open":

@@ -214,6 +214,9 @@ def build_server() -> FastMCP:
 
 
 def main() -> None:
+    from . import runtime
+
+    runtime.stay_behind()
     build_server().run()
 
 

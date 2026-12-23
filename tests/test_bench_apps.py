@@ -109,17 +109,25 @@ def test_jobs_stay_out_of_apps_with_something_personal_in_them():
 
 
 @mac
-def test_a_window_of_yours_in_front_stops_a_job(monkeypatch):
+def test_a_window_of_yours_in_front_stops_a_job(tmp_path, monkeypatch):
     from argus import macax
 
-    before = {"titles": {"Numbers": {"Rent 2026"}}, "started": set()}
-    front = {"Numbers": ["tea-orders", "Rent 2026"]}
+    before = {"titles": {"Numbers": {"Rent 2026"}}, "started": set(), "folder": str(tmp_path / "job"), "at": time.time()}
+    front, paths = {"Numbers": ["tea-orders", "Rent 2026"]}, {}
     monkeypatch.setattr(macax, "window_titles", lambda app: front.get(app, []))
+    monkeypatch.setattr(macax, "doc_path", lambda app: str(paths.get(app, "")))
     step = lambda steps, app="Numbers": {"args": json.dumps({"app": app, "steps": steps})}
     assert not bench._your_window(step("click [3]"), before)
     front["Numbers"] = ["Rent 2026", "tea-orders"]
     assert bench._your_window(step("type 5"), before)
     assert not bench._your_window(step("open ~/x/tea-orders.xlsx"), before)  # that step only brings the job's own window forward
+    assert not bench._your_window(step("type 5", "TextEdit"), before)
+    # an app that wasn't running opens again what you had open in it last time
+    letter = tmp_path / "letter.txt"
+    letter.write_text("yours")
+    front["TextEdit"], paths["TextEdit"], before["at"] = ["letter.txt"], letter, time.time() + 1
+    assert bench._your_window(step("type 5", "TextEdit"), before)
+    paths["TextEdit"] = tmp_path / "job" / "draft.rtf"
     assert not bench._your_window(step("type 5", "TextEdit"), before)
 
 

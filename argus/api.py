@@ -127,6 +127,9 @@ async def chat(req: Request):
 def main() -> None:
     import argparse
 
+    from . import runtime
+
+    runtime.stay_behind()
     ap = argparse.ArgumentParser(prog="argus-api")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)

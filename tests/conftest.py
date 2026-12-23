@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 
@@ -30,6 +31,19 @@ def isolated(tmp_path, monkeypatch):
 
     monkeypatch.setattr(desktopctl, "locked", lambda: False)  # tests also run while nobody is at the computer
     monkeypatch.setattr(eyes, "read", lambda picture, size: [])  # tests that need words in a picture say which
+    if sys.platform == "darwin":  # a test that goes wrong must not press keys, click or change the clipboard on the Mac it runs on
+        try:
+            import Quartz
+
+            from argus import macax, screenctl
+        except ImportError:
+            pass
+        else:
+            monkeypatch.setattr(Quartz, "CGEventPost", lambda where, event: None)
+            monkeypatch.setattr(macax, "_keystroke", lambda text: False)
+            monkeypatch.setattr(screenctl, "_layout", lambda: {})  # not this Mac's own keyboard
+            paste = macax.paste
+            monkeypatch.setattr(macax, "paste", lambda text, board=None: paste(text, board) if board is not None else "pasted")
     from argus import briefing
 
     monkeypatch.setattr(briefing, "DEFAULTS", {**briefing.DEFAULTS, "notify": False})  # no desktop notifications in tests

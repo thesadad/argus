@@ -166,7 +166,7 @@ TASKS: list[Task] = [
 
 
 def _installed(need: str) -> bool:
-    from . import bridges
+    from . import bridges, desktopctl
 
     if need in ("ffmpeg", "magick", "sox", "blender", "photoshop", "resolve"):
         return bool(bridges.find(need))
@@ -177,7 +177,7 @@ def _installed(need: str) -> bool:
 
         if need == benchapps.BROWSER:
             return benchapps._browser() is not None
-        return Path(f"/Applications/{need}.app").exists() or Path(f"/System/Applications/{need}.app").exists()
+        return need in desktopctl.installed_apps()
     return bool(shutil.which(need.lower()))
 
 
@@ -365,17 +365,18 @@ def _begin(task: Task, folder: Path, cfg: dict) -> dict:
     from . import macax, pilot
 
     running = {a for a in task.apps if macax.running(a) is not None}
-    yours = {a: set(macax.window_titles(a)) for a in running}
+    yours, began = {a: set(macax.window_titles(a)) for a in running}, time.time()
     if task.start:
         task.start(folder)
     cfg["chat_id"] = f"bench-{task.id}"
     if pilot.prewarm(cfg):
         time.sleep(3)
-    return {"titles": yours, "started": set(task.apps) - running}
+    return {"titles": yours, "started": set(task.apps) - running, "folder": os.path.realpath(folder), "at": began}
 
 
 def _your_window(ev: dict, before: dict) -> bool:
-    """Whether the window in front in the app a step is for was there before the job: then it's yours."""
+    """Whether the window in front in the app a step is for is yours: it was there before the job, or macOS opened your document
+    again when the app started."""
     from . import macax
 
     try:
@@ -386,7 +387,13 @@ def _your_window(ev: dict, before: dict) -> bool:
         return False
     app = str(args.get("app") or "")
     now = macax.window_titles(app) if app else []
-    return bool(now) and now[0] in before["titles"].get(app, set())
+    if now and now[0] in before["titles"].get(app, set()):
+        return True
+    try:
+        path = os.path.realpath(macax.doc_path(app)) if now and macax.doc_path(app) else ""
+        return bool(path) and not path.startswith(before["folder"]) and os.stat(path).st_birthtime < before["at"]
+    except (macax.AXFail, OSError):
+        return False
 
 
 def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: int = 300, tasks: list[Task] | None = None,
@@ -394,7 +401,7 @@ def run(model: str, only: list[str] | None = None, keep: bool = False, timeout: 
     """Run the benchmark in a throwaway data folder. Returns the report."""
     tasks = TASKS if tasks is None else tasks
     data = Path(tempfile.mkdtemp(prefix="argus-bench-data-"))
-    base = Path.home() / f".argus-bench-{int(time.time())}"  # under home, so the normal file rules apply
+    base = Path.home() / f"argus-bench-{int(time.time())}"  # under home and not hidden, so the normal rules for files apply
     base.mkdir()
     old = {k: os.environ.get(k) for k in ("ARGUS_DATA_DIR", "ARGUS_KEY_BACKEND", "PATH")}
     os.environ["ARGUS_DATA_DIR"], os.environ["ARGUS_KEY_BACKEND"] = str(data), "file"

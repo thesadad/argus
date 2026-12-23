@@ -695,6 +695,7 @@ def main(argv: list[str] | None = None) -> None:
     from . import runtime
 
     runtime.utf8_console()
+    runtime.stay_behind()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in SUBCOMMANDS:
         skills.configure(load_config())

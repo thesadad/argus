@@ -57,7 +57,7 @@ app NAME - open or switch to an app; the lines after it are for that app
 open ~/folder/file - open a document in this app, or bring its window to the front. To write into a file that exists, open it; never make a new document for it
 menu File > Export To > PDF… - choose an item from the app's menus as you are shown them. A menu drawn inside the window isn't one of these: click it like a button
 key {save} - press a shortcut or a key: return, tab, escape, space, delete, up, down, left, right, pageup, pagedown. {moves}
-type TEXT - type where the cursor is; \\n starts a new line
+type TEXT - type where the cursor is; \\n starts a new line. In a dialog that saves, exports or opens a file: type its full path (~/Documents/plan.pdf), that goes to the folder and fills in the name; then click the dialog's button
 type [12] TEXT - type into the control with this number
 type <<<
 several lines of text or code, exactly as they should be
@@ -68,7 +68,7 @@ click "Save" - press the control with this label, also one that is about to appe
 click 412 230 (or double, right) - at that spot in the picture
 drag 100 200 400 200 - from one spot to another
 scroll 400 300 5 - at that spot; + is down, - is up
-wait 3 - seconds. Only for something slow, like a page that loads: after every step Argus already waits until the app has reacted
+wait 3 - seconds. Only for something slow, like a page that loads: after every step Argus already waits until the app has reacted, and after saving or exporting until the file is there
 look - get the window as it is now, then go on
 see - the same with a picture
 say TEXT - tell the user something while you work (rarely needed)
@@ -85,6 +85,7 @@ How to work
 - Many apps can be scripted from the inside: a script or macro editor, a console, a command line, formulas. For work that would take dozens of clicks (building a scene or a drawing, changing many cells, layers or files) that is how an expert does it: open the app's own editor, type the script as a block, run it with the app's shortcut or button, then look at the result and at any error. The user is asked once before code runs. Keep to the app itself: no files, programs or network from a script.
 - If the user wants to watch, first arrange the window so the result is large and easy to see while you work, then go in stages of 10 to 50 lines that each show something new, with "see" after each and a short "say" now and then.
 - Something made for the eye (a drawing, a scene, a character, a page) deserves care. Decide first what makes it appealing: a clear idea with personality, proportions, colors that go together, light, a pose or composition with life. A handful of basic shapes is a sketch, not a result: join and round the forms, and add the details that make it believable. Judge each picture like a strict art director: what is missing, floating, sunk in, stiff, out of proportion or dull? Put that right, at least twice, and end with the best view of it on screen.
+- Something in the way that isn't about the request (an update, an offer, a tip, a review): take the answer that settles nothing, like Later, Not now or Close. Whether to install, skip a version or never be asked again is for the user.
 - If a step didn't work you get the reason and the window. Try another way. After two tries, say what didn't work with "done".
 - Do what was asked and leave the rest as it is. A new document that has no file yet can stay open unsaved: only save it, export it or close windows when the user asked for that.
 - "done" says only what happened or what you saw, in the user's language. Never claim more.
@@ -575,6 +576,15 @@ def _says_little(items: list[dict]) -> bool:
                and i.get("role") not in ("AXGroup", "AXWindow")) < 6
 
 
+def _in_front(items: list[dict]) -> list[dict]:
+    """What can be used now: the dialog on the window, when there is one. All the rest waits until that has been answered."""
+    sheets = [i for i in items if i.get("role") == "AXSheet"]
+    if not sheets:
+        return items
+    top = max(sheets, key=lambda i: str(i["id"]).count("."))
+    return [i for i in items if i is top or str(i["id"]).startswith(f"{top['id']}.")]
+
+
 def _words_in(shot) -> str:
     """The words in a picture with the middle of each, for a window that can only be seen."""
     said, size = [], 0
@@ -597,13 +607,16 @@ def _look(app: str, brain, picture: bool, ids: Ids | None = None) -> tuple[str, 
         return f"{app} is open but has no window: open a document, or make a new one.", None
     try:
         t = desktopctl.read(app)
-        values = {}
-        for i in t["items"]:  # a document's text in full, not its first line
+        shown, values = _in_front(t["items"]), {}
+        for i in shown:  # a document's text in full, not its first line
             if i.get("role") in ("AXTextArea", "AXTextField") and len(str(i.get("value") or "")) >= 200 and len(values) < 4:
                 full = desktopctl.value(app, i["id"])
                 if full:
                     values[str(i["id"])] = full
-        text = f"{app}, window \"{t['title']}\":\n" + window_text(t, values, ids)
+        text = f"{app}, window \"{t['title']}\"" + (", waits for an answer to this dialog" if shown is not t["items"] else "") + ":\n"
+        if any(i.get("dialog") for i in t["items"]):
+            text += "(type the file's full path here, then click the dialog's button)\n"
+        text += window_text({**t, "items": shown}, values, ids)
         few = _says_little(t["items"])
     except DesktopError as e:
         text, few = f"{app}: {e}", False
@@ -714,7 +727,7 @@ def find_label(app: str, label: str, wait: float = 2.0) -> str:
     want, end = _norm(label), time.time() + wait
     while True:
         everything = desktopctl.read(app)["items"]
-        items = [i for i in everything if i.get("role") in _PRESSABLE]
+        items = [i for i in _in_front(everything) if i.get("role") in _PRESSABLE]
         named = [(i, [_norm(i.get(k)) for k in ("name", "description")] + [_norm(i.get("value")) if i.get("role") in
                                                                           ("AXStaticText", "AXCell", "AXRow") else ""]) for i in items]
         for test in (lambda n: n == want, lambda n: n.startswith(want), lambda n: bool(want) and want in n):
@@ -788,6 +801,7 @@ class Run:
         self.agent, self.brain, self.app, self.request = agent, brain, app, request
         self.hold, self.did, self.commands, self.fails = screenctl.Hold(), [], 0, 0
         self.outcome, self.answer, self.noted, self.t0, self.planned = "", "", set(), time.time(), False
+        self.said = ""  # what the last step came to
         self.pending: tuple | None = None  # what the last step may still set in motion: (the app before it, until when, a field to type in?)
         self.opened: list[tuple[str, str]] = []  # (app, file) of the documents in the request that are open now
         self.ids = Ids()
@@ -926,6 +940,13 @@ class Run:
 
     def _do(self, op: str, rest: str) -> str:
         """Run one command and say what was done. DesktopError or _No when it wasn't."""
+        if op == "wait" and self.said.startswith("saved "):
+            return "no need to wait, the file is there"
+        self.said = ""
+        self.said = self._run(op, rest)
+        return self.said
+
+    def _run(self, op: str, rest: str) -> str:
         if op == "app":
             name = rest.strip().strip("\"'")
             name = next((n for n in (*[a["name"] for a in desktopctl.list_apps()], *desktopctl.installed_apps())

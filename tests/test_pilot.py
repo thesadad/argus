@@ -434,6 +434,66 @@ def test_typing_stays_in_the_app_except_where_it_can_leave_or_run(desk):
     assert "Not done" in screenctl.desktop_do("Slack", "type hi\\n") or "needs your OK" in screenctl.desktop_do("Slack", "type hi\\n")
 
 
+def test_only_what_is_in_the_dialog_in_front_can_be_used(desk, isolated, monkeypatch):
+    items = [_i("0", "AXWindow", "Letter"), _i("0.4", "AXSheet", dialog="save-panel"), _i("0.4.1", "AXTextField", "Save As", "Untitled"),
+             _i("0.4.2", "AXButton", "Export"), _i("0.1", "AXButton", "Bold"), _i("0.2", "AXTextArea", "", "Dear all")]
+    assert [i["id"] for i in pilot._in_front(items)] == ["0.4", "0.4.1", "0.4.2"] and pilot._in_front(items[4:]) == items[4:]
+    assert [i["id"] for i in pilot._in_front([*items, _i("0.4.3", "AXSheet"), _i("0.4.3.1", "AXButton", "Replace")])] == ["0.4.3", "0.4.3.1"]
+    monkeypatch.setattr(desktopctl, "read", lambda app: {"title": "Letter", "items": items})
+    said, _ = pilot._look("Memo", None, False)
+    assert "waits for an answer to this dialog" in said and "full path here" in said and "Export" in said and "Bold" not in said
+    monkeypatch.setattr(pilot.find_label, "__defaults__", (0.0,))
+    assert pilot.find_label("Memo", "Export") == "[0.4.2]"
+    with pytest.raises(desktopctl.DesktopError, match="no \"Bold\""):
+        pilot.find_label("Memo", "Bold")
+    monkeypatch.setattr(desktopctl, "read", lambda app: {"title": "Letter", "items": items[4:]})
+    assert "waits for" not in pilot._look("Memo", None, False)[0]
+
+
+def test_nothing_is_waited_for_once_the_file_is_there(desk, isolated, monkeypatch):
+    """An export was done after 6 seconds, and then the model's own "wait 5" ran."""
+    real, waited = screenctl.Hold.step, []
+    monkeypatch.setattr(screenctl.Hold, "step", lambda self, app, s: (
+        waited.append(s["seconds"]) or "wait" if s["op"] == "wait" else "saved plan.pdf" if s.get("keys") == "cmd+s" else real(self, app, s)))
+    _, _, brain, _ = ask(desk, isolated, monkeypatch, "In Memo, save this", "key cmd+s\nwait 5\nlook\n", "type a\nwait 2\ndone Saved it.\n")
+    assert waited == [2.0] and "no need to wait, the file is there" in brain.got[1]
+
+
+def test_what_typing_did_is_told_when_it_was_more_than_typing(desk, monkeypatch):
+    monkeypatch.setattr(screenctl._PLATFORM, "type_into", lambda app, text: "Went to ~/Documents and filled in the name \"plan.pdf\"")
+    assert "went to ~/Documents and filled in" in screenctl.desktop_do("Memo", "type ~/Documents/plan.pdf")
+    assert "typed" not in screenctl._told("typed") and screenctl._told(None) == ""
+
+
+class Panel:
+    """Says whether a Save or Open dialog is in front."""
+
+    def __init__(self, there):
+        self.there = there
+
+    def file_dialog(self, app):
+        return self.there or None
+
+    def take_notes(self):
+        return []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="paths with a slash")
+def test_hidden_and_system_folders_in_a_file_dialog_need_your_ok(desk, monkeypatch):
+    monkeypatch.setattr(desktopctl, "_macax", lambda: Panel("a dialog"))
+    risk = lambda text: bool(desktopctl.typing_risk("Memo", text, True))
+    for fine in ("plan.pdf", "~/Documents/plan.pdf", "~/plan.pdf", "/tmp/plan.pdf", "/Volumes/Stick/plan.pdf", "~/Library/Mobile Documents/plan.pdf",
+                 "~/Documents/v1.2/notes", "either/or", "~ 5 cups"):
+        assert not risk(fine), fine
+    for odd in ("~/.zshrc", "~/.ssh/config\n", "~/Library/LaunchAgents/x.plist", "~/Documents/../.zshrc", "/etc/hosts", "/Library/Fonts/x.ttf",
+                "~/code/app/.git/hooks/pre-commit", ".zshrc"):
+        assert risk(odd), odd
+    said = screenctl.desktop_do("Memo", "type ~/.zshrc")
+    assert ("Not done" in said or "needs your OK" in said) and ".zshrc" not in desk.text
+    monkeypatch.setattr(desktopctl, "_macax", lambda: Panel(None))
+    assert not risk("~/.zshrc") and not risk(".5")  # in a text it is only words
+
+
 def test_replacing_a_file_asks_but_find_and_replace_does_not(desk):
     items = {"1": {"id": "1", "role": "AXButton", "name": "Replace"}}
     desktopctl._TREES["memo"] = {"at": 0, "items": items}

@@ -139,6 +139,7 @@ def test_a_menu_item_that_opens_a_dialog_keeps_the_app_in_front(monkeypatch):
     monkeypatch.setattr(macax, "_get", lambda el, attr: "bar" if attr == "AXMenuBar" else True)
     monkeypatch.setattr(macax, "_menu_children", lambda el: [])
     monkeypatch.setattr(macax, "_pick", lambda items, want, where: want)
+    monkeypatch.setattr(macax, "pulse", lambda app: [])
     monkeypatch.setattr(macax.AS, "AXUIElementPerformAction", lambda el, act: 0)
     macax.menu("TextEdit", ["File", "Export as PDF…"])
     macax.menu("TextEdit", ["File", "New"])

@@ -137,6 +137,9 @@ include breaking changes.
   so Argus is already in the list (macOS only lists an app after it asked).
 - `desktop_open` can open a document in an app (`file`), e.g. a deck Argus made in Keynote, instead of typing a path
   into the app's Open dialog. Files that run code (scripts, apps, installers) are refused.
+- **Save, Export and Open dialogs work the same in every Mac app.** Argus types the full path of the file, which goes to
+  the folder and fills in the name, and reads only the dialog in front instead of the window behind it. A folder that
+  doesn't exist is said before anything is pressed. Hidden and system folders need your OK.
 
 ### Changed
 - **Spreadsheet formulas that reach the internet or another file ask first**, and so does a single line of code typed into
@@ -169,7 +172,17 @@ include breaking changes.
 ### Fixed
 - **Shift or Command could stay "held down"** after Argus used a shortcut, so your next click or key did something else.
 - **"Saved" now means saved.** Argus looks at the file itself, and says so when an app asks a question first or didn't
-  save. Before, it could report a save that hadn't happened.
+  save. Before, it could report a save that hadn't happened. That goes for new files too: after Save in a dialog, it
+  waits until the file is there and complete, and passes on "already exists, replace it?".
+- **Shortcuts follow your own keyboard.** Argus pressed keys where a US keyboard has them. On a German one, cmd+z came out
+  as cmd+y (redo instead of undo), cmd+- as something else, and shift+6 put an & where a ^ was meant.
+- **A button could be pressed twice.** macOS sometimes reports an error for a press that worked, such as Save when the
+  app then asks about replacing a file. Argus clicked again with the pointer. It now looks at whether the app reacted.
+- **Argus' own helper processes no longer take the keyboard** from the app being worked in, which made shortcuts and typing
+  go nowhere.
+- **Update offers and tips in the way get "Later" or "Close"**, not "Install", "Skip this version" or "No thanks": those are
+  for you to decide.
+- **`argus bench` closes only its own test documents**, one by one, also when macOS reopens yours along with the app.
 - **A click on a file's name in Finder opened it** instead of selecting it.
 - **Text went to the wrong place**: into a sidebar's search field instead of the sheet, after a cell's old content instead
   of over it, or into the window you were in when an app was slow to come forward.

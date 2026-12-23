@@ -1,8 +1,11 @@
 """Working in Mac windows through Accessibility (macax.py): selecting, sheets, saving, long lists, apps that say little.
 A stand-in app answers instead of a real one: no windows, no keys."""
+import contextlib
 import os
 import sys
 import time
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,7 +20,7 @@ class El:
     def __init__(self, role, *kids, acts=(), can=(), does=None, sets=None, **attrs):
         self.a = {"AXRole": role, "AXEnabled": True, **{f"AX{k}": v for k, v in attrs.items()}}
         self.acts, self.can, self.does, self.sets, self.log = list(acts), {f"AX{c}" for c in can}, does, sets, []
-        self.gone = False
+        self.gone, self.code = False, 0  # code: what macOS answers after doing something to it
         self.put(*kids)
 
     def put(self, *kids):
@@ -67,7 +70,7 @@ class Access:
         el.log.append(act)
         if el.does:
             el.does(act)
-        return 0
+        return el.code
 
     def AXUIElementCopyActionNames(self, el, _):
         return 0, el.acts
@@ -465,6 +468,75 @@ def test_shift_and_command_are_let_go_after_a_key(monkeypatch):
     assert sent and not [f for down, f in sent if not down and f & held]  # or the return after it would be a shift+return
 
 
+GERMAN = {**{c: (k, False) for c, k in {"z": 16, "y": 6, "-": 44, "+": 30, "#": 42, "6": 22, "7": 26, "4": 21, "0": 29, "s": 1}.items()},
+          **{c: (k, True) for c, k in {"Z": 16, "/": 26, "?": 27, "=": 29, "&": 22, "*": 30, "$": 21, "_": 44}.items()}}
+
+
+@pytest.fixture
+def pressed(monkeypatch):
+    """Every key that goes down: its number, the character it stands for and the modifiers held."""
+    import Quartz as Q
+
+    monkeypatch.setattr(screenctl.MacPlatform, "_keys_arrive", staticmethod(lambda: True))
+    held = {"cmd": Q.kCGEventFlagMaskCommand, "shift": Q.kCGEventFlagMaskShift, "alt": Q.kCGEventFlagMaskAlternate, "ctrl": Q.kCGEventFlagMaskControl}
+
+    def press(what, layout=None):
+        sent, plat = [], screenctl.MacPlatform()
+        monkeypatch.setattr(screenctl, "_layout", lambda: layout or {})
+        monkeypatch.setattr(plat, "_post", lambda ev: sent.append((
+            Q.CGEventGetIntegerValueField(ev, Q.kCGKeyboardEventKeycode), Q.CGEventKeyboardGetUnicodeString(ev, 4, None, None)[1],
+            "+".join(m for m, f in held.items() if Q.CGEventGetFlags(ev) & f))))
+        plat.key(what[4:]) if what.startswith("key ") else plat.type_text(what)
+        return sent[::2]
+
+    return press
+
+
+@pytest.mark.parametrize("keys, code, mods, on_us", [
+    ("cmd+z", 16, "cmd", (6, "cmd")),  # pressed as on a US keyboard, this was cmd+y: redo
+    ("cmd+shift+z", 16, "cmd+shift", (6, "cmd+shift")), ("cmd+-", 44, "cmd", (27, "cmd")), ("cmd+/", 26, "cmd+shift", (44, "cmd")),
+    ("cmd+shift+/", 27, "cmd+shift", (44, "cmd+shift")), ("cmd+=", 30, "cmd", (24, "cmd")), ("cmd++", 30, "cmd", (24, "cmd")),
+    ("cmd+plus", 30, "cmd", (24, "cmd")), ("cmd+shift+4", 21, "cmd+shift", (21, "cmd+shift")), ("cmd+s", 1, "cmd", (1, "cmd")),
+    ("return", 36, "", (36, "")), ("cmd+[", 33, "cmd", (33, "cmd"))])
+def test_shortcuts_are_pressed_on_the_users_own_keyboard(pressed, keys, code, mods, on_us):
+    assert [(c, m) for c, _, m in pressed("key " + keys, GERMAN)] == [(code, mods)]
+    assert [(c, m) for c, _, m in pressed("key " + keys)] == [on_us]
+
+
+def test_a_shifted_key_types_what_it_does_on_a_us_keyboard(pressed):
+    """key shift+6 is meant as ^: on a German keyboard it put an & into a formula."""
+    assert pressed("key shift+6", GERMAN) == [(22, "^", "shift")] == pressed("key shift+6")
+    assert pressed("key shift+/", GERMAN) == [(27, "?", "shift")] and pressed("key shift+z", GERMAN) == [(16, "Z", "shift")]
+    assert pressed("key =", GERMAN) == [(29, "=", "shift")] and pressed("key z", GERMAN) == [(16, "z", "")]
+    assert pressed("z=6*[^Z", GERMAN) == [(16, "z", ""), (29, "=", "shift"), (22, "6", ""), (30, "*", "shift"), (33, "[", ""), (22, "^", "shift"), (16, "Z", "shift")]
+
+
+ASK = screenctl._layout  # before conftest puts a US keyboard in its place
+
+
+def test_the_layout_is_asked_once_and_again_after_a_change(monkeypatch):
+    import Foundation
+
+    now, asked = {"id": "com.apple.keylayout.ABC-QWERTZ"}, []
+    monkeypatch.setattr(Foundation, "CFPreferencesAppSynchronize", lambda app: True)
+    monkeypatch.setattr(Foundation, "CFPreferencesCopyAppValue", lambda key, app: now["id"])
+    monkeypatch.setattr(screenctl, "_ask_layout", lambda: asked.append(now["id"]) or GERMAN)
+    monkeypatch.setattr(screenctl, "_LAYOUT", {"id": "", "keys": {}, "at": 0.0})
+    assert ASK() is GERMAN and ASK() is GERMAN and len(asked) == 1
+    now["id"] = "com.apple.keylayout.US"
+    screenctl._LAYOUT["at"] = 0.0
+    assert ASK() == {} and len(asked) == 1
+
+
+def test_a_layout_that_cannot_be_told_leaves_a_us_keyboard(monkeypatch):
+    rows = [["a", "A"], ["", ""], ["ß", "?"], [" ", " "], ["1", "A"]]
+    out = {"stdout": screenctl.json.dumps(rows)}
+    monkeypatch.setattr(screenctl.subprocess, "run", lambda *a, **k: SimpleNamespace(**out))
+    assert screenctl._ask_layout() == {"a": (0, False), "ß": (2, False), " ": (3, False), "1": (4, False), "A": (0, True), "?": (2, True)}
+    out["stdout"] = ""
+    assert screenctl._ask_layout() == {}
+
+
 def test_a_pulse_says_where_the_cursor_is(mac):
     field = El("AXTextField", Title="Save As", Value="Untitled")
     macax, app = mac(El("AXWindow", El("AXSheet", field), Title="note"), FocusedUIElement=field)
@@ -495,8 +567,314 @@ def test_closing_the_benchmarks_windows_throws_changes_away_only_there(mac, monk
     mine = El("AXWindow", red, Title="tea-orders", CloseButton=red)
     yours = El("AXWindow", blue, Title="Rent 2026", CloseButton=blue)
     _, app = mac(yours, mine)
-    red.does = lambda act: mine.put(red, El("AXSheet", El("AXButton", Title="Save…"), dont))
+    red.does = lambda act: mine.put(red, El("AXSheet", El("AXSplitGroup", text("Do you want to keep this new document “tea-orders”?"),
+                                                          El("AXButton", Title="Save…"), dont)))
     dont.does = lambda act: app.a.update(AXWindows=[yours])
     monkeypatch.setattr(benchapps, "time", Clock())
     assert benchapps.close_windows("Desk", lambda title, path: title == "tea-orders") == 0
     assert dont.log == ["AXPress"] and blue.log == []
+
+
+def tabbed(*names, shown):
+    """One window with these documents as tabs. Returns (window, its close button, {name: the tab's own close button})."""
+    close = {n: El("AXButton", Title="Close tab", acts=["AXPress"]) for n in names}
+    bar = El("AXTabGroup", *[El("AXRadioButton", close[n], Subrole="AXTabButton", Title=n, Value=n == shown) for n in names])
+    red = El("AXButton", acts=["AXPress"])
+    return El("AXWindow", red, El("AXGroup", bar), Title=shown, CloseButton=red), red, close
+
+
+def test_a_tab_of_yours_in_the_same_window_stays_open_and_unchanged(mac, monkeypatch):
+    """macOS had opened a letter again as a tab next to the test's file: closing the window would have closed both."""
+    from argus import benchapps
+
+    win, red, close = tabbed("Letter to the bank", "team-notice", shown="team-notice")
+    macax, app = mac(win)
+    delete = El("AXButton", Title="Delete", acts=["AXPress"])
+    question = El("AXSheet", El("AXSplitGroup", text("Do you want to keep this new document “team-notice”?"), delete, El("AXButton", Title="Cancel")))
+    close["team-notice"].does = lambda act: win.put(*win.a["AXChildren"], question)
+    delete.does = lambda act: win.put(red).a.update(AXTitle="Letter to the bank")  # the letter is what's left of the window
+    monkeypatch.setattr(benchapps, "time", Clock())
+    assert [(n, on) for n, on, _, _ in benchapps._tabs(win)] == [("Letter to the bank", False), ("team-notice", True)]
+    assert benchapps.close_windows("Desk", lambda title, path: title == "team-notice") == 0
+    assert red.log == [] and close["Letter to the bank"].log == [] and close["team-notice"].log == ["AXPress"] and delete.log == ["AXPress"]
+
+
+def test_a_question_about_another_document_is_left_for_you(mac, monkeypatch):
+    from argus import benchapps
+
+    red, dont = El("AXButton", acts=["AXPress"]), El("AXButton", Title="Don’t Save", acts=["AXPress"])
+    win = El("AXWindow", red, Title="tea-orders", CloseButton=red)
+    mac(win)
+    red.does = lambda act: win.put(red, El("AXSheet", text("Do you want to save the changes to “Letter to the bank”?"), dont))
+    monkeypatch.setattr(benchapps, "time", Clock())
+    assert benchapps.close_windows("Desk", lambda title, path: title == "tea-orders") == 1
+    assert dont.log == [] and red.log == ["AXPress"]  # asked once, and then left alone
+
+
+# ----------------------------------------------------------------------------- the dialog that saves, exports and opens files
+
+class Dialog:
+    """macOS' own Save or Open dialog on a window, with the shortcut that asks for a folder. Plays the keyboard, too."""
+
+    def __init__(self, mac, kind="save-panel", answers=True):
+        self.sent, self.went, self.answers = [], "", answers
+        self.name = El("AXTextField", Identifier="saveAsNameTextField", Value="Untitled", Focused=True, can=["Value"])
+        self.ok = El("AXButton", Title="Save" if kind == "save-panel" else "Open", Identifier="OKButton", acts=["AXPress"])
+        places = El("AXScrollArea", El("AXOutline", *[El("AXRow", El("AXCell", text(p))) for p in ("iCloud Drive", "Desktop")], Identifier="_NS:8",
+                                       Description="sidebar"))
+        inside = El("AXSplitGroup", places, El("AXPopUpButton", Identifier="where popup", Description="Where:", Value="Desktop"),
+                    *([self.name] if kind == "save-panel" else []), El("AXButton", Title="Cancel", Identifier="CancelButton"), self.ok)
+        if kind == "save-panel":
+            self.box = El("AXSheet", inside, Identifier=kind, Description="save")
+            window = El("AXWindow", El("AXScrollArea", El("AXTextArea", Value="Dear all")), El("AXButton", Title="Bold"), self.box, Title="Letter")
+        else:
+            self.box = window = El("AXWindow", inside, Identifier=kind, Title="Open")
+        self.inside = inside
+        self.macax, self.app = mac(window)
+        self.app.a["AXFocusedUIElement"] = self.name if kind == "save-panel" else self.ok
+
+    def key(self, combo):
+        self.sent.append(combo)
+        if combo == "cmd+shift+g" and self.answers:
+            self.path = El("AXTextField", Identifier="PathTextField", Value="", can=["Value"])
+            self.box.put(self.inside, El("AXSheet", El("AXGroup", self.path)))
+        elif combo == "return":
+            self.went = self.path.a["AXValue"]
+            self.box.put(self.inside)
+
+    def type_text(self, text):
+        self.sent.append(text)
+
+    def secure_input(self):
+        return False
+
+
+@pytest.fixture
+def dialog(mac, monkeypatch):
+    from argus import macax
+
+    def make(kind="save-panel", **k):
+        d = Dialog(mac, kind, **k)
+        monkeypatch.setattr(screenctl, "platform", lambda: d)
+        monkeypatch.setattr(macax, "time", Clock())
+        return d
+
+    return make
+
+
+def test_a_full_path_in_a_save_dialog_goes_to_the_folder_and_fills_in_the_name(dialog, tmp_path):
+    d = dialog()
+    said = d.macax.type_text("Desk", f"{tmp_path}/plan.pdf")
+    assert said == f"Went to {tmp_path} and filled in the name \"plan.pdf\""
+    assert d.sent == ["cmd+shift+g", "return"] and d.went == f"{tmp_path}/" and d.name.a["AXValue"] == "plan.pdf"
+    assert d.ok.log == []  # saving itself is a step of its own, with its own questions
+    d.sent.clear()
+    assert d.macax.type_text("Desk", str(tmp_path) + "\n") == f"Went to {tmp_path}" and d.name.a["AXValue"] == "plan.pdf"
+
+
+def after(d, seconds, what):
+    """Have something happen in the app this long after now."""
+    clock, sleep, due = d.macax.time, d.macax.time.sleep, d.macax.time.now + seconds
+
+    def wait(s):
+        sleep(s)
+        if clock.now >= due and wait.what:
+            wait.what, now = None, wait.what
+            now()
+
+    wait.what, clock.sleep = what, wait
+
+
+def close(d):
+    win = d.app.a["AXFocusedWindow"]
+    win.put(*[c for c in win.a["AXChildren"] if c is not d.box])
+    d.app.a["AXFocusedUIElement"] = win.a["AXChildren"][0]
+
+
+def press_save(d):
+    items = d.macax.read("Desk")["items"]
+    return d.macax.click("Desk", next(i for i in items if i.get("name") == "Save")["id"])
+
+
+def test_saved_is_said_when_the_file_is_there_not_when_the_button_was_pressed(dialog, tmp_path):
+    d = dialog()
+    d.macax.type_text("Desk", f"{tmp_path}/plan.pdf")
+    d.ok.does = lambda act: (close(d), after(d, 2.5, lambda: (tmp_path / "plan.pdf").write_text("x")))
+    began = d.macax.time.now
+    assert press_save(d) == "Saved plan.pdf" and 2.4 < d.macax.time.now - began < 3.2
+
+
+def test_a_save_that_asks_something_or_never_happens_is_not_called_saved(dialog, tmp_path):
+    (tmp_path / "plan.pdf").write_text("old")
+    d = dialog()
+    d.macax.type_text("Desk", f"{tmp_path}/plan.pdf")
+    replace = El("AXButton", Title="Replace", acts=["AXPress"])
+    question = El("AXSheet", text("“plan.pdf” already exists. Do you want to replace it?"), replace, El("AXButton", Title="Cancel", acts=["AXPress"]))
+    d.ok.does = lambda act: d.box.put(d.inside, question)
+    with pytest.raises(d.macax.AXFail, match="plan.pdf isn't saved yet, Desk asks first: ““plan.pdf” already exists"):
+        press_save(d)
+    replace.does = lambda act: (close(d), (tmp_path / "plan.pdf").write_text("the new one"))
+    items = d.macax.read("Desk")["items"]
+    assert d.macax.click("Desk", next(i for i in items if i.get("name") == "Replace")["id"]) == "Saved plan.pdf"
+    d = dialog()
+    d.macax.type_text("Desk", f"{tmp_path}/other.pdf")
+    with pytest.raises(d.macax.AXFail, match="dialog is still open: nothing is saved yet"):
+        press_save(d)
+    d.ok.does = lambda act: close(d)
+    with pytest.raises(d.macax.AXFail, match="other.pdf isn't there yet"):
+        press_save(d)
+
+
+def pointer(d, monkeypatch):
+    """Notes real clicks instead of making them."""
+    clicks = []
+    monkeypatch.setattr(screenctl, "platform", lambda: SimpleNamespace(move=lambda x, y: None, button=lambda x, y, down, *a: down and clicks.append((x, y))))
+    monkeypatch.setattr(d.macax, "front", lambda *a, **k: contextlib.nullcontext(True))
+    return clicks
+
+
+def test_a_press_that_worked_is_not_done_twice_because_macos_reports_an_error(dialog, tmp_path, monkeypatch):
+    """Pressing Save on a name that exists gives error -25205 and the question; Argus then clicked Save again."""
+    (tmp_path / "plan.pdf").write_text("old")
+    d = dialog()
+    d.macax.type_text("Desk", f"{tmp_path}/plan.pdf")
+    clicks = pointer(d, monkeypatch)
+    question = El("AXSheet", text("“plan.pdf” already exists. Do you want to replace it?"), El("AXButton", Title="Replace"))
+    d.ok.code, d.ok.does = -25205, lambda act: (d.box.put(d.inside, question), d.app.a.update(AXFocusedUIElement=question.a["AXChildren"][1]))
+    with pytest.raises(d.macax.AXFail, match="asks first: ““plan.pdf” already exists"):
+        press_save(d)
+    assert d.ok.log == ["AXPress"] and clicks == []
+
+
+def test_a_press_that_did_nothing_is_a_click_instead(dialog, monkeypatch):
+    d = dialog()
+    clicks = pointer(d, monkeypatch)
+    button = El("AXButton", Title="Go", acts=["AXPress"], Position=(100, 200), Size=(40, 20))
+    button.code = -25205
+    d.app.a["AXFocusedWindow"].put(button)
+    d.app.a["AXFocusedUIElement"] = button
+    items = d.macax.read("Desk")["items"]
+    assert d.macax.click("Desk", next(i for i in items if i.get("name") == "Go")["id"]) == "clicked" and len(clicks) == 1
+
+
+def test_a_sheet_that_only_shows_progress_is_waited_for(dialog, tmp_path):
+    d = dialog()
+    d.macax.type_text("Desk", f"{tmp_path}/film.mov")
+    win = d.app.a["AXFocusedWindow"]
+    d.ok.does = lambda act: (close(d), win.put(win.a["AXChildren"][0], El("AXSheet", text("Creating film.mov…"), El("AXProgressIndicator"))),
+                             after(d, 1.5, lambda: ((tmp_path / "film.mov").write_text("x"), win.put(win.a["AXChildren"][0]))))
+    assert press_save(d) == "Saved film.mov"
+
+
+def test_a_save_where_the_app_chose_the_folder_is_only_a_press(dialog):
+    d = dialog()
+    d.name.a["AXValue"] = "plan.pdf"
+    d.ok.does = lambda act: close(d)
+    assert press_save(d) == "pressed"
+    d = dialog("open-panel")
+    assert d.macax.confirming("Desk", d.ok) is None and d.macax.confirming("Desk", El("AXButton", Title="Save", Identifier="OKButton")) is None
+
+
+def test_return_in_a_save_dialog_is_checked_like_its_button(dialog, tmp_path):
+    d = dialog()
+    assert d.macax.confirming("Desk", d.name) is not None
+    d.box.put(d.inside, El("AXSheet", El("AXTextField", Identifier="PathTextField")))
+    assert d.macax.confirming("Desk", d.name) is None  # return belongs to the field for a folder now
+
+
+def test_a_place_that_does_not_exist_is_said_before_anything_is_pressed(dialog, tmp_path):
+    d = dialog()
+    with pytest.raises(d.macax.AXFail, match="there's no folder .*nowhere"):
+        d.macax.type_text("Desk", f"{tmp_path}/nowhere/plan.pdf")
+    assert d.sent == []
+    d = dialog("open-panel")
+    with pytest.raises(d.macax.AXFail, match="there's no file .*plan.pdf"):
+        d.macax.type_text("Desk", f"{tmp_path}/plan.pdf")
+    assert d.sent == []
+
+
+def test_a_full_path_in_an_open_dialog_chooses_the_file(dialog, tmp_path):
+    (tmp_path / "plan.pdf").write_text("x")
+    d = dialog("open-panel")
+    assert d.macax.type_text("Desk", f"{tmp_path}/plan.pdf") == f"Chose {tmp_path}/plan.pdf"
+    assert d.went == f"{tmp_path}/plan.pdf" and d.ok.log == []
+
+
+def test_a_dialog_whose_folder_field_never_opens_is_an_error_not_a_file_somewhere_else(dialog, tmp_path):
+    d = dialog(answers=False)
+    with pytest.raises(d.macax.AXFail, match="own field for a folder didn't open"):
+        d.macax.type_text("Desk", f"{tmp_path}/plan.pdf")
+    assert d.name.a["AXValue"] == "Untitled"
+
+
+def test_a_path_is_only_words_without_such_a_dialog_and_a_name_is_only_a_name_in_one(dialog, mac, monkeypatch):
+    d = dialog()
+    monkeypatch.setattr(d, "type_text", lambda text: (d.sent.append(text), d.name.a.update(AXValue=text)))
+    assert d.macax.type_text("Desk", "plan") == "typed" and d.sent == ["plan"]
+    page = El("AXTextArea", Value="")
+    macax, _ = mac(El("AXWindow", page, Title="Letter"), FocusedUIElement=page)
+    keys = Keys()
+    keys.type_text = lambda text: (keys.sent.append(text), page.a.update(AXValue=text))
+    monkeypatch.setattr(screenctl, "platform", lambda: keys)
+    assert macax.file_dialog("Desk") is None
+    assert macax.type_text("Desk", "/tmp/plan.pdf") == "typed" and keys.sent == ["/tmp/plan.pdf"]
+
+
+def test_a_dialog_is_read_before_the_window_behind_it_and_without_its_forty_places(dialog):
+    d = dialog()
+    items = d.macax.read("Desk")["items"]
+    names = [i.get("name") or i.get("description") or i.get("value") for i in items]
+    assert [i["role"] for i in items[:2]] == ["AXWindow", "AXSheet"] and items[1]["dialog"] == "save-panel"
+    assert "Save" in names and "iCloud Drive" not in names and names.index("Save") < names.index("Bold")
+    save = next(i for i in items if i.get("name") == "Save")
+    d.ok.does = lambda act: close(d)
+    d.macax.click("Desk", save["id"])
+    assert d.ok.log == ["AXPress"]  # its number still leads to it, whatever order they are told in
+
+
+def test_what_a_question_says_is_found_in_a_box_of_its_own(mac):
+    macax, _ = mac(El("AXWindow", El("AXSheet", El("AXSplitGroup", text("Do you want to keep “plan”?"), El("AXGroup", text("You can go back later.")))), Title="plan"))
+    assert macax.asks("Desk") == "Do you want to keep “plan”? You can go back later."
+
+
+def test_a_grey_menu_item_says_which_question_is_open(mac, monkeypatch):
+    item = El("AXMenuItem", Title="Print…", acts=["AXPress"])
+    item.a["AXEnabled"] = False
+    macax, _ = mac(El("AXWindow", El("AXSheet", text("Replace “plan.pdf”?")), Title="plan"),
+                   MenuBar=El("AXMenuBar", El("AXMenuBarItem", El("AXMenu", item), Title="File")))
+    monkeypatch.setattr(macax, "time", Clock())
+    with pytest.raises(macax.AXFail, match="has to be answered first: Replace “plan.pdf”"):
+        macax._press_menu("Desk", ["File", "Print…"], True)
+
+
+def test_menus_of_an_app_that_just_came_forward_get_time_to_wake_up(mac, monkeypatch):
+    clock, item = Clock(), El("AXMenuItem", Title="Print…", acts=["AXPress"])
+    macax, _ = mac(El("AXWindow", Title="plan"), MenuBar=El("AXMenuBar", El("AXMenuBarItem", El("AXMenu", item), Title="File")))
+    monkeypatch.setattr(macax, "time", clock)
+    began = clock.now
+
+    class Later(dict):
+        def get(self, k, d=None):
+            return clock.now - began > wakes if k == "AXEnabled" else dict.get(self, k, d)
+
+        __getitem__ = get
+
+    item.a, wakes = Later(item.a), 1.2
+    monkeypatch.setitem(macax._BROUGHT, "at", began - 60)
+    with pytest.raises(macax.AXFail, match="greyed out"):  # it has been in front for a minute: grey means grey
+        macax._press_menu("Desk", ["File", "Print…"], True)
+    began = clock.now
+    monkeypatch.setitem(macax._BROUGHT, "at", began)
+    macax._press_menu("Desk", ["File", "Print…"], True)
+    assert item.log == ["AXPress"]
+
+
+def test_programs_without_a_window_do_not_take_the_keyboard():
+    """In a process of its own: the setting belongs to the whole program."""
+    import subprocess
+
+    code = ("from argus import runtime; runtime.stay_behind()\n"
+            "from Foundation import NSBundle; from AppKit import NSApplication\n"
+            "print(NSBundle.mainBundle().infoDictionary()['LSBackgroundOnly'], NSApplication.sharedApplication().activationPolicy())")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == ["1", "2"], out.stderr[-400:]  # 2: a program that never comes to the front
