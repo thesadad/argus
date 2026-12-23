@@ -67,10 +67,16 @@ def build_server() -> FastMCP:
     cfg.update({k: v for k, v in agent_cfg.items() if k in AGENT_CFG_KEYS})
     skills.configure(cfg)
     audit = security.AuditLog(skills.store())
-    state = {"tainted": os.environ.get("ARGUS_TAINTED") == "1"}
+    try:
+        places = [str(p) for p in json.loads(os.environ.get("ARGUS_OUTSIDE") or "[]")]
+    except (json.JSONDecodeError, TypeError):
+        places = []
+    outside = security.Outside(os.environ.get("ARGUS_TAINTED") == "1", places)
     nobody = os.environ.get("ARGUS_NO_APPROVER") == "1"  # Argus runs Claude Code with no way to ask you
     url, token = os.environ.get("ARGUS_APPROVAL_URL", ""), os.environ.get("ARGUS_APPROVAL_TOKEN", "")  # Argus runs it
     argus_runs_it = bool(url) or nobody  # Claude Code as the brain, not an MCP client you connected yourself
+    if url:  # started for a message of yours
+        desktopctl.asked()
     tools = skills.enabled_skills(cfg)
     approvals: list[tuple[str, str, tuple, float]] = []  # (tool, call key, our verdict then, when) for each yes from Argus
     lock = threading.Lock()
@@ -89,10 +95,10 @@ def build_server() -> FastMCP:
 
     def what_i_saw(tool_name: str, tool_input: dict) -> dict:
         """What Argus needs to judge a call and can't know itself: the tools of this turn ran here."""
-        name = tool_name.removeprefix("mcp__argus__")
-        seen: dict = {"tainted": state["tainted"]}
+        name, args = tool_name.removeprefix("mcp__argus__"), json.dumps(tool_input, default=str)
+        seen: dict = {"tainted": bool(outside), "places": [] if outside.before else sorted(outside.places)}
         if security.TOOL_RISK.get(name) == "desktop":
-            seen["review"] = desktopctl.review(name, json.dumps(tool_input, default=str), state["tainted"])
+            seen["review"] = desktopctl.review(name, args, outside.matters(name, args))
         return seen
 
     def ask_argus(tool_name: str, tool_input: dict) -> tuple[bool, str]:
@@ -122,7 +128,7 @@ def build_server() -> FastMCP:
         @functools.wraps(fn)
         def wrapper(**kwargs):
             args = json.dumps(kwargs, default=str)
-            decision, reason = security.decide(name, args, cfg, state["tainted"])
+            decision, reason = security.decide(name, args, cfg, outside.matters(name, args))
             approved = bool(url) and take_approval(name, _call_key(fn, kwargs), (decision, reason))  # used up either way
             ok = decision == "allow"
             if decision == "ask" and cfg.get("mcp_trust_client_approval", True):
@@ -137,10 +143,10 @@ def build_server() -> FastMCP:
                     if not ok:
                         reason += f" - {msg or 'you declined it'}"
             audit.record("mcp_tool", tool=name, args=args, decision=decision, approved=ok, reason=reason,
-                         tainted=state["tainted"], agent=cfg.get("team_agent", ""))
+                         tainted=bool(outside), agent=cfg.get("team_agent", ""))
             if not ok:
                 return f"Refused by Argus policy: {reason}"
-            business.set_context(agent=cfg.get("team_agent") or "owner", tainted=state["tainted"],
+            business.set_context(agent=cfg.get("team_agent") or "owner", tainted=bool(outside),
                                  run_id=cfg.get("team_run"), depth=int(cfg.get("team_depth") or 0), hold=bool(cfg.get("hold_review")))
             started = time.time()
             if name == "describe_image" and argus_runs_it and not cfg.get("vision_model"):
@@ -148,8 +154,7 @@ def build_server() -> FastMCP:
             else:
                 result = skills.call_skill(name, kwargs)
                 shots = skills.pictures_taken(name, result, started)
-            if security.TOOL_RISK.get(name) in security.UNTRUSTED_OUTPUT:
-                state["tainted"] = True
+            outside.read(name, args)
             return with_pictures(result, shots)
         return wrapper
 
@@ -186,10 +191,10 @@ def build_server() -> FastMCP:
             verdict = ("", "")
             if mine:
                 args = json.dumps(input, default=str)
-                verdict = security.decide(name, args, cfg, state["tainted"])
+                verdict = security.decide(name, args, cfg, outside.matters(name, args))
                 if verdict[0] == "deny":  # a rule said no, not you: say which one, so it can look again or do without
                     audit.record("mcp_tool", tool=name, args=args, decision="deny", approved=False, reason=verdict[1],
-                                 tainted=state["tainted"], agent=cfg.get("team_agent", ""))
+                                 tainted=bool(outside), agent=cfg.get("team_agent", ""))
                     return json.dumps({"behavior": "deny", "message": f"Not done: {verdict[1]}."})
             ok, msg = ask_argus(tool_name, input)
             if not ok:

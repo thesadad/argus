@@ -27,20 +27,35 @@ def isolated(tmp_path, monkeypatch):
     from argus import overlay
 
     monkeypatch.setattr(overlay, "RELAY", None)  # mcp_server.build_server() in a test must not redirect later drawings
-    from argus import desktopctl, eyes
+    from argus import desktopctl, eyes, island, screenctl
+
+    overlay.S.update(marks=[], action=None, acts=[], frame=None, screen=None, working=False, app="", acting="", note="", note_at=0.0, seen=0.0)
+    overlay.JOB.update(on=False, chat="", via="", wish="", app="", at=0.0, hands=False, steps=[], news=None)  # an earlier test's work is over
+    monkeypatch.setattr(overlay, "DISPLAY", [])
+    monkeypatch.setattr(island, "WINDOW", None)
+    island._EVENTS.clear()
+    monkeypatch.setitem(screenctl.STATE, "busy", 0)
+    monkeypatch.setitem(desktopctl._INSTALLED, "open_at", float("inf"))  # not the apps that happen to be open here
+    monkeypatch.setitem(desktopctl._INSTALLED, "open", [])
 
     monkeypatch.setattr(desktopctl, "locked", lambda: False)  # tests also run while nobody is at the computer
+    monkeypatch.setattr(desktopctl, "may_see_apps", lambda: True)  # whatever this Mac allows: tests of the asking say so
     monkeypatch.setattr(eyes, "read", lambda picture, size: [])  # tests that need words in a picture say which
     if sys.platform == "darwin":  # a test that goes wrong must not press keys, click or change the clipboard on the Mac it runs on
         try:
             import Quartz
 
-            from argus import macax, screenctl
+            from argus import macax
         except ImportError:
             pass
         else:
             monkeypatch.setattr(Quartz, "CGEventPost", lambda where, event: None)
             monkeypatch.setattr(macax, "_keystroke", lambda text: False)
+            monkeypatch.setattr(macax, "trusted", lambda: True)
+            monkeypatch.setattr(macax, "locked", lambda: False)
+            monkeypatch.setattr(screenctl.MacPlatform, "secure_input", lambda self: False)  # the sign-in window has the keyboard then
+            monkeypatch.setitem(macax.ASKED, "at", 0.0)  # what an earlier test asked for doesn't count
+            monkeypatch.setitem(macax._LEFT_ON, "on", False)
             monkeypatch.setattr(screenctl, "_layout", lambda: {})  # not this Mac's own keyboard
             paste = macax.paste
             monkeypatch.setattr(macax, "paste", lambda text, board=None: paste(text, board) if board is not None else "pasted")

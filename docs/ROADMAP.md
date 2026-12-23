@@ -28,6 +28,6 @@ models, apps).
 
 ## Still open
 
-- **Voice and mobile:** a phone-friendly Approvals screen with push notifications; voice input in chat.
+- **Mobile:** a phone-friendly Approvals screen with push notifications.
 - **Team analytics:** success rate and cost per finished result for each teammate, and how long goals take.
 - **Desktop control on Linux:** reading and clicking controls through AT-SPI (today only windows, typing and keys).

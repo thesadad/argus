@@ -121,11 +121,132 @@ def _just_opened() -> list:
         return []
 
 
+def from_menu_bar() -> list:
+    """Apps that live in the menu bar and have a window open now: you can work in those as in any other. None of the system's own:
+    what they show are its questions to you, such as a password or a permission."""
+    try:
+        import Quartz
+        from AppKit import NSWorkspace
+
+        some = [a for a in NSWorkspace.sharedWorkspace().runningApplications() if a.activationPolicy() == 1 and a.processIdentifier() > 0
+                and a.localizedName() and a.bundleURL() and not str(a.bundleURL().path()).startswith(("/System/", "/usr/", "/Library/"))]
+        shown = {int(w["kCGWindowOwnerPID"]) for w in Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID)
+            if w.get("kCGWindowLayer", 1) == 0 and w["kCGWindowBounds"]["Width"] >= 200 and w["kCGWindowBounds"]["Height"] >= 100} if some else ()
+        return [a for a in some if int(a.processIdentifier()) in shown]
+    except Exception:  # noqa: BLE001 - then only the apps in the Dock count
+        return []
+
+
 def running(app: str):
     from . import desktopctl
 
-    return _running(app) or next((a for a in _just_opened() if desktopctl._key(app) in (
-        desktopctl._key(str(a.localizedName() or "")), desktopctl._key(str(a.bundleIdentifier() or "")))), None)
+    want = desktopctl._key(app)
+    return _running(app) or next((a for a in [*_just_opened(), *from_menu_bar()] if want in (
+        desktopctl._key(str(a.localizedName() or "")), desktopctl._key(str(a.bundleIdentifier() or "")))), None) or _by_id(app)
+
+
+def icon(app: str, size: int = 96) -> bytes:
+    """The app's icon as a PNG."""
+    import AppKit
+    import Quartz
+
+    ws, a = AppKit.NSWorkspace.sharedWorkspace(), running(app)
+    path = a.bundleURL().path() if a is not None and a.bundleURL() is not None else ws.fullPathForApplication_(app)
+    if not path:
+        return b""
+    whole = ws.iconForFile_(path).CGImageForProposedRect_context_hints_(None, None, None)
+    ctx = Quartz.CGBitmapContextCreate(None, size, size, 8, 0, Quartz.CGColorSpaceCreateWithName(Quartz.kCGColorSpaceSRGB),
+                                       Quartz.kCGImageAlphaPremultipliedLast)
+    Quartz.CGContextSetInterpolationQuality(ctx, Quartz.kCGInterpolationHigh)
+    Quartz.CGContextDrawImage(ctx, Quartz.CGRectMake(0, 0, size, size), whole[0] if isinstance(whole, tuple) else whole)
+    rep = AppKit.NSBitmapImageRep.alloc().initWithCGImage_(Quartz.CGBitmapContextCreateImage(ctx))
+    return bytes(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, None) or b"")
+
+
+_IDS: dict[str, str] = {}  # app key -> its bundle id
+
+
+def _by_id(app: str):
+    """An app that is only just starting: it has no window yet and isn't in AppKit's list, but macOS finds it by its id."""
+    from . import desktopctl
+
+    try:
+        from AppKit import NSBundle, NSRunningApplication, NSWorkspace
+
+        key = desktopctl._key(app)
+        if key not in _IDS:
+            path = NSWorkspace.sharedWorkspace().fullPathForApplication_(app)
+            bundle = NSBundle.bundleWithPath_(path) if path else None
+            _IDS[key] = str(bundle.bundleIdentifier() or "") if bundle is not None else ""
+        if not _IDS[key]:
+            _IDS.pop(key)  # it may be installed later
+            return None
+        return next((a for a in NSRunningApplication.runningApplicationsWithBundleIdentifier_(_IDS[key])
+                     if not a.isTerminated() and a.processIdentifier() > 0 and a.activationPolicy() != 2), None)
+    except Exception:  # noqa: BLE001 - then it counts as not running
+        return None
+
+
+def trusted() -> bool:
+    """Whether macOS lets Argus read and use the windows of other apps. While it doesn't, every question about an app comes
+    back empty, which looks just like an app without windows and menus."""
+    try:
+        return bool(AS.AXIsProcessTrusted())
+    except Exception:  # noqa: BLE001 - it can't say
+        return True
+
+
+START = 60.0  # an app that is still starting gets this long to show its first window
+
+
+def starting(app: str, within: float = 2 * START) -> bool:
+    """Is the app still starting? macOS says so until the app is ready for you. Until then it doesn't answer and has no menus.
+    Not for one that was opened more than `within` seconds ago, whatever else it says."""
+    ra = running(app)
+    if ra is None:
+        return False
+    try:
+        began = ra.launchDate()
+        if began is None or -began.timeIntervalSinceNow() > within:
+            return False
+        if not ra.isFinishedLaunching():
+            return True
+        el = AS.AXUIElementCreateApplication(ra.processIdentifier())
+        AS.AXUIElementSetMessagingTimeout(el, 1.0)
+        return trusted() and _get(el, "AXMenuBar") is None
+    except Exception:  # noqa: BLE001 - it can't be told: then it counts as ready
+        return False
+
+
+def _somewhere(app: str) -> bool:
+    """Has the app a window that isn't on the Space you look at? macOS lists it, while Accessibility says there is none."""
+    try:
+        import Quartz as Q
+
+        pid = int(running(app).processIdentifier())
+        return any(int(w.get("kCGWindowOwnerPID", 0)) == pid and w.get("kCGWindowLayer", 1) == 0 and w.get("kCGWindowAlpha", 1) > 0
+                   and (w.get("kCGWindowBounds") or {}).get("Width", 0) >= 200 and (w.get("kCGWindowBounds") or {}).get("Height", 0) >= 100
+                   for w in Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionAll, Q.kCGNullWindowID) or [])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def no_window(app: str) -> str:
+    """The app lists no window. Waits while it is still starting, and fetches a window from another Space. "" once there is
+    one to work in; otherwise why there is none and what helps."""
+    if not trusted():
+        from . import desktopctl
+
+        raise AXFail(desktopctl.perm_msg("accessibility"))
+    if wait_for_window(app, 0.3):
+        return ""
+    if starting(app):
+        return f"{app} is still starting and has no window yet. Wait 10 seconds, then look again."
+    if _somewhere(app) and windows(app):
+        return ""
+    return (f"{app} is running and ready, but it has no window. Make one with its own menus or their shortcut (often File > New), or open "
+            "a file in it.")
 
 
 def _running(app: str):
@@ -147,12 +268,26 @@ def _running(app: str):
 
 
 def _app_el(app: str):
+    if not trusted():
+        from . import desktopctl
+
+        raise AXFail(desktopctl.perm_msg("accessibility"))
     ra = running(app)
     if ra is None:
         raise AXFail(f"{app} isn't running. Open it with desktop_open first.")
     el = AS.AXUIElementCreateApplication(ra.processIdentifier())
     AS.AXUIElementSetMessagingTimeout(el, 4.0)  # a busy app answers "timed out" instead of hanging Argus
     return ra, el
+
+
+def locked() -> bool:
+    """True while the Mac is locked. Quick (0.1 ms) and always as it is now, also in a helper program."""
+    try:
+        import Quartz
+
+        return bool((Quartz.CGSessionCopyCurrentDictionary() or {}).get("CGSSessionScreenIsLocked"))
+    except Exception:  # noqa: BLE001 - unknown means "not locked": the normal error still explains
+        return False
 
 
 def screen_locked() -> bool:
@@ -163,18 +298,15 @@ def screen_locked() -> bool:
         front = NSWorkspace.sharedWorkspace().frontmostApplication()
         if front is not None and str(front.bundleIdentifier() or "") in ("com.apple.loginwindow", "com.apple.ScreenSaver.Engine"):
             return True
-        import Quartz
-
-        d = Quartz.CGSessionCopyCurrentDictionary() or {}
-        return bool(d.get("CGSSessionScreenIsLocked"))
-    except Exception:  # noqa: BLE001 - unknown means "not locked": the normal error still explains
-        return False
+    except Exception:  # noqa: BLE001
+        pass
+    return locked()
 
 
 def _not_front(app: str, what: str, extra: str = "") -> AXFail:
     if screen_locked():
-        return AXFail(f"Your Mac is locked (or the screen saver is on), so Argus can't {what} in {app}. Unlock it, "
-                      "then ask again.")
+        return AXFail(f"Your Mac is locked (or the screen saver is on), so Argus can't {'work' if what == 'use' else what} in {app}. "
+                      "Unlock it, then ask again.")
     return AXFail(f"macOS kept another app in front, so Argus couldn't {what} in {app}. Click {app}'s window once, "
                   "then ask again" + extra + ".")
 
@@ -183,6 +315,8 @@ def activate(app: str, wait: float = 1.5) -> bool:
     """Bring the app to the front (switching Space if its window is on another one). True once it's in front."""
     ra = running(app)
     if ra is None:
+        return False
+    if password_asked()[1] and not has_keys(ra, sure=True):
         return False
     if ra.isHidden():
         ra.unhide()
@@ -249,7 +383,8 @@ def front_pid() -> int | None:
 
         opts = Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements
         for w in Q.CGWindowListCopyWindowInfo(opts, Q.kCGNullWindowID) or []:
-            if w.get("kCGWindowLayer", 1) == 0 and w.get("kCGWindowAlpha", 1) > 0:
+            if w.get("kCGWindowLayer", 1) == 0 and w.get("kCGWindowAlpha", 1) > 0 \
+                    and "savepanel" not in str(w.get("kCGWindowOwnerName", "")).replace(" ", "").lower():  # a service that shows an app's file dialog
                 return int(w.get("kCGWindowOwnerPID", 0)) or None
     except Exception:  # noqa: BLE001
         pass
@@ -269,7 +404,14 @@ def has_keys(ra, sure: bool = False) -> bool:
     """In front and with the keyboard. An app's window can be the frontmost one while key presses still go to another app
     (it was opened from behind, or a panel of another app has the cursor): a shortcut would then go astray. When macOS
     doesn't say who has the keyboard, that counts, unless you want to be `sure`."""
-    return is_front(ra) and keyboard_pid() in ((int(ra.processIdentifier()),) if sure else (None, int(ra.processIdentifier())))
+    if not is_front(ra):
+        return False
+    who = keyboard_pid()
+    if who is None and sure:  # apps built like a web page (Slack, VS Code) leave that open: then the app itself says whether it's active
+        el = AS.AXUIElementCreateApplication(ra.processIdentifier())
+        AS.AXUIElementSetMessagingTimeout(el, 0.5)
+        return _get(el, "AXFrontmost") is True
+    return who in (None, int(ra.processIdentifier()))
 
 
 def is_front(ra) -> bool:
@@ -282,7 +424,7 @@ def is_front(ra) -> bool:
 
 def _wait_active(ra, wait: float, keys: bool = False) -> bool:
     """Until the app is in front. With `keys`: and the keyboard is surely with it."""
-    pid, end = int(ra.processIdentifier()), time.time() + wait
+    pid, end, since = int(ra.processIdentifier()), time.time() + wait, 0.0
     while time.time() < end:
         if is_front(ra):
             if keyboard_pid() == pid:
@@ -290,6 +432,9 @@ def _wait_active(ra, wait: float, keys: bool = False) -> bool:
                 return True
             if not keys:
                 time.sleep(0.08)
+                return True
+            since = (since or time.time()) if has_keys(ra, sure=True) else 0.0  # it says so itself, and macOS never does
+            if since and time.time() - since > 0.1:
                 return True
         time.sleep(0.01)
     return is_front(ra) and not keys
@@ -302,15 +447,17 @@ def _wait_active(ra, wait: float, keys: bool = False) -> bool:
 OWN = {"at": 0.0}
 QUIET = 1.0         # you count as typing until this long after your last key press
 TYPING_WAIT = 8.0   # how long a step that needs the front waits for you to pause
+PASSWORD_WAIT = 60.0  # … and for you to enter a password you're being asked for
 BUSY = 20.0         # you count as working in another app if you typed or clicked this recently
 
 
 def since_you(kind: str = "key") -> float:
-    """Seconds since you last pressed a key ("key") or a mouse button ("click"); inf when that can't be told."""
+    """Seconds since you last pressed a key ("key") or a mouse button ("click"), or moved the mouse ("move"); inf when that can't be told."""
     try:
         import Quartz as Q
 
-        types = (Q.kCGEventKeyDown,) if kind == "key" else (Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown)
+        types = (Q.kCGEventKeyDown,) if kind == "key" else (Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCGEventOtherMouseDown) \
+            if kind == "click" else (Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDragged, Q.kCGEventRightMouseDragged, Q.kCGEventOtherMouseDragged)
         idle = min(float(Q.CGEventSourceSecondsSinceLastEventType(Q.kCGEventSourceStateHIDSystemState, t)) for t in types)
     except Exception:  # noqa: BLE001
         return float("inf")
@@ -319,13 +466,27 @@ def since_you(kind: str = "key") -> float:
     return idle
 
 
+ASKED = {"at": 0.0}  # when you asked for what is being done: what you typed or clicked before that was the asking
+
+
 def busy() -> bool:
-    """Are you working in an app right now (typed or clicked in the last BUSY seconds)?"""
-    return min(since_you("key"), since_you("click")) < BUSY
+    """Are you working in an app right now (typed or clicked in the last BUSY seconds)? Asking Argus for something isn't that:
+    then you're waiting to see it happen."""
+    idle = min(since_you("key"), since_you("click"))
+    return idle < BUSY and time.time() - idle > ASKED["at"] + 0.5
+
+
+def _still_wanted() -> None:
+    """While waiting for an app: not after you stopped Argus."""
+    from . import screenctl
+
+    if screenctl.STATE["stop"]:
+        screenctl.check()
 
 
 def wait_for_pause(app: str) -> None:
     """Before bringing app to the front: wait until you stop typing, so your keystrokes can't land in it."""
+    wait_for_password(app)
     end = time.time() + TYPING_WAIT
     while since_you("key") < QUIET:
         if time.time() > end:
@@ -346,6 +507,63 @@ def take_notes() -> str:
     out = " ".join(dict.fromkeys(NOTES.items))
     NOTES.items = []
     return out
+
+
+def show(app: str) -> bool:
+    """Bring app to the front for you to watch Argus work in it, and leave it there. Not while you're busy in another app or
+    asked for a password there, and not for work nobody is waiting for. Whether it's in front now."""
+    ra = running(app)
+    if ra is None or not trusted():
+        return False
+    return is_front(ra) or bool(ASKED["at"]) and not busy() and not password_asked()[0] and activate(app, 0.6)
+
+
+_LEFT_ON = {"on": False}  # an app forgot to let go of the keyboard, as far as can be told: no waiting for that again
+
+
+def password_asked() -> tuple[str, bool]:
+    """(the app where you're asked for a password right now, whether that's sure), or ("", False). macOS only says that some app
+    keeps the keyboard to itself, not which one or why, and apps forget to let go of it: the field with the cursor tells."""
+    from . import screenctl
+
+    if not screenctl.platform().secure_input():
+        _LEFT_ON["on"] = False
+        return "", False
+    el = _get(AS.AXUIElementCreateSystemWide(), "AXFocusedUIElement")
+    if _plain_field(el):
+        return "", False
+    name = ""
+    try:
+        from AppKit import NSRunningApplication
+
+        ra = NSRunningApplication.runningApplicationWithProcessIdentifier_(keyboard_pid() or 0)
+        name = str(ra.localizedName() or "") if ra is not None else ""
+    except Exception:  # noqa: BLE001 - macOS' own question belongs to no app
+        pass
+    return name or "something on this Mac", el is not None and _secure(el)
+
+
+def wait_for_password(app: str) -> None:
+    """Never take the keyboard away while you're asked for a password: the rest of it would be typed into app."""
+    who, sure = password_asked()
+    if not who or _LEFT_ON["on"] and not sure:
+        return
+    from . import overlay
+
+    overlay.action(None, None, "Waiting until you’ve entered your password", "wait")
+    end = time.time() + PASSWORD_WAIT
+    while who:
+        if locked():  # it's the sign-in window that has the keyboard
+            raise _not_front(app, "use")
+        if time.time() > end:
+            if not sure:
+                _LEFT_ON["on"] = True
+                return
+            raise AXFail(f"{who[0].upper()}{who[1:]} is asking for a password, so Argus didn't bring {app} to the front (what you type would have gone "
+                         f"into {app}). Ask again when you're done there")
+        _still_wanted()
+        time.sleep(0.15)
+        who, sure = password_asked()
 
 
 @contextmanager
@@ -370,6 +588,7 @@ def front(app: str, what: str, give_back: bool = True, required: bool = True):
     try:
         yield True
     finally:
+        hand_back = hand_back and is_front(ra)  # if you went to another app meanwhile, that's where you want to be
         if hand_back:
             time.sleep(0.25)  # let the app take in what it was sent while it's still in front
         if since_you("key") < time.time() - t0:
@@ -424,7 +643,11 @@ def _beside(w) -> bool:
 
 
 def window(app: str, index: int = 0):
-    wins = windows(app)
+    wins = windows(app, retry=not starting(app))
+    if not wins and starting(app) and wait_for_window(app, 0.3):
+        wins = windows(app)
+    if not wins and starting(app):
+        raise AXFail(f"{app} is still starting: it has no window yet. Wait 10 seconds, then try again")
     if not wins:
         raise AXFail(f"{app} is open but has no window. Open a document with desktop_open(\"{app}\", file=...), "
                      f"or create one with desktop_menu(\"{app}\", \"File > New\").")
@@ -794,9 +1017,9 @@ def click(app: str, id_: str, how: str = "click") -> str:
         p = screenctl.platform()
         p.move(x, y)
         time.sleep(0.05)
-        for n in range(1, 3 if how == "double" else 2):
-            p.button(x, y, True, "right" if how == "right" else "left", n)
-            p.button(x, y, False, "right" if how == "right" else "left", n)
+        p.move(x, y)  # see screenctl._rest: with the first move some apps only let go of what was under the pointer before
+        time.sleep(0.03)
+        screenctl._press(p, x, y, "right" if how == "right" else "left", 2 if how == "double" else 1)
         time.sleep(0.15)
     return "clicked"
 
@@ -828,6 +1051,20 @@ def value_of(app: str, id_: str) -> str | None:
 
 def _secure(el) -> bool:
     return "SecureTextField" in str(_get(el, "AXRole") or "") + str(_get(el, "AXSubrole") or "")
+
+
+def _plain_field(el) -> bool:
+    """A field for text that isn't a password."""
+    return el is not None and _get(el, "AXRole") in _TEXT_ROLES and not _secure(el)
+
+
+def at_password(app: str) -> bool:
+    """Whether the app's cursor is in a password field."""
+    try:
+        el = _get(_app_el(app)[1], "AXFocusedUIElement")
+    except AXFail:
+        return False
+    return el is not None and _secure(el)
 
 
 def _insert(el, text: str, at_end: bool) -> bool:
@@ -902,6 +1139,41 @@ def _combo(keys: str) -> str:
 def cursor(app: str):
     """The control that has the app's cursor."""
     return _get(_app_el(app)[1], "AXFocusedUIElement")
+
+
+def _caret(el) -> tuple[float, float] | None:
+    """Where the typing goes: the text cursor itself if the control says so, else the start of a big field or the middle of a small one."""
+    box = frame(el) if el is not None else None
+    if not box or min(box[2:]) <= 0:
+        return None
+    x, y, w, h = box
+    err, at = AS.AXUIElementCopyAttributeValue(el, "AXSelectedTextRange", None)
+    if not err and at is not None:
+        err, mark = AS.AXUIElementCopyParameterizedAttributeValue(el, "AXBoundsForRange", at, None)
+        if not err and type(mark).__name__ == "AXValueRef" and AS.AXValueGetType(mark) == AS.kAXValueCGRectType:
+            r = AS.AXValueGetValue(mark, AS.kAXValueCGRectType, None)[1]
+            cx, cy = float(r.origin.x + r.size.width), float(r.origin.y + r.size.height / 2)
+            if x - 2 <= cx <= x + w + 2 and y - 2 <= cy <= y + h + 2 and r.size.height > 0:
+                return cx, cy
+    return (x + min(w / 2, 60), y + h / 2) if h < 60 else (x + min(w / 2, 60), y + 30)
+
+
+def spot(app: str, element_: str = "", menu: str = "") -> tuple[float, float] | None:
+    """Where on the screen something is about to happen, so that Argus can show it there: at a control, at a menu's name, or at the app's
+    text cursor. None when that can't be told, or the app is behind another one."""
+    ra = running(app)
+    if ra is None or not is_front(ra):
+        return None
+    try:
+        if menu:
+            box = frame(_pick(_menu_children(_get(_app_el(app)[1], "AXMenuBar")), menu, "the menu bar"))
+        elif element_:
+            box = frame(element(app, element_))
+        else:
+            return _caret(cursor(app))
+    except AXFail:
+        return None
+    return (box[0] + box[2] / 2, box[1] + box[3] / 2) if box and min(box[2:]) > 0 else None
 
 
 def may_be_quiet(keys: str) -> bool:
@@ -1336,8 +1608,12 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
                 click(app, id_)
             time.sleep(0.1)
         p = screenctl.platform()
-        if p.secure_input() or focused_is_secure():
-            raise AXFail("refused: a password field has the keyboard")
+        screenctl.point_again(app, p)
+        if focused_is_secure():
+            raise AXFail(f"refused: a password field in {app} has the keyboard (Argus never types there)")
+        if p.secure_input() and not _plain_field(_get(_app_el(app)[1], "AXFocusedUIElement")):  # it draws its own fields
+            raise AXFail(f"refused: a password is being asked for on this Mac, and {app} doesn't say whether that's where its cursor is. "
+                         "Try again once that's done")
         if cells:
             _type_cells(p, text, _cell_of(_get(_app_el(app)[1], "AXFocusedUIElement")))
             return _typed(app, "typed")
@@ -1349,6 +1625,8 @@ def type_text(app: str, text: str, id_: str | None = None, replace: bool = False
             if str(_get(el, "AXRole") if el is not None else "") not in _TEXT_ROLES:  # it draws its own window
                 try:
                     screenctl.type_lines(p, text, app)
+                except (screenctl.Stopped, screenctl.Disturbed):
+                    raise
                 except screenctl.DesktopError as e:
                     raise AXFail(str(e)) from None
                 return _typed(app, "typed")
@@ -1440,6 +1718,8 @@ def paste(text: str, board=None) -> str:
 def _keystroke(text: str) -> bool:
     import subprocess
 
+    if locked():
+        return False
     try:
         r = subprocess.run(["osascript", "-e", "on run argv", "-e",
                             'tell application "System Events" to keystroke (item 1 of argv)', "-e", "end run", text],
@@ -1498,8 +1778,11 @@ _BROUGHT = {"at": 0.0}  # an app that just got the keyboard brings its menus up 
 def _press_menu(app: str, path: list[str], in_front: bool) -> None:
     _, el = _app_el(app)
     bar = _get(el, "AXMenuBar")
+    if bar is None and starting(app):
+        wait_for_window(app, 0.3)
+        bar = _get(el, "AXMenuBar")
     if bar is None:
-        raise AXFail(f"{app} has no menu bar")
+        raise AXFail(f"{app} is still starting: it has no menus yet. Wait 10 seconds, then try again" if starting(app) else f"{app} has no menu bar")
     end = max(time.time() + 0.7, min(_BROUGHT["at"], time.time()) + 1.6)
     while True:
         node, where = bar, "the menu bar"
@@ -1599,6 +1882,67 @@ def _lists(app: str) -> list[tuple]:
 
     walk(window(app), 0)
     return [(e, how, kids) for _, e, how, kids in sorted(found, key=lambda x: -x[0])]
+
+
+def page(app: str, quick: bool = False) -> str | None:
+    """The address of the web page in the app's window ("about:" when it doesn't say). None: it shows none. Only looks. quick: only in apps
+    that are built like a browser, without going through the window of any other."""
+    ra, _ = _app_el(app)
+    built = _is_web_app(ra)
+    if quick and not built:
+        return None
+    line, seen, end = [window(app)], 0, time.time() + 0.4
+    while line and seen < 500 and time.time() < end:
+        e = line.pop(0)
+        seen += 1
+        if _get(e, "AXRole") == "AXWebArea":
+            u = _get(e, "AXURL")
+            return str(u.absoluteString() if hasattr(u, "absoluteString") else u or "") or "about:"
+        line += list(_get(e, "AXChildren") or [])[:60]
+    return "about:" if built else None
+
+
+_XATTR = None
+
+
+def _mark(path: str, name: str) -> bytes:
+    """One of the marks macOS puts on a file (an extended attribute), or b""."""
+    global _XATTR
+    import ctypes
+
+    if _XATTR is None:
+        _XATTR = ctypes.CDLL(None, use_errno=True).getxattr
+        _XATTR.restype = ctypes.c_ssize_t
+        _XATTR.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+    buf = ctypes.create_string_buffer(4096)
+    n = _XATTR(os.fsencode(path), name.encode(), buf, len(buf), 0, 0)
+    return buf.raw[:n] if n > 0 else b""
+
+
+def came_from_elsewhere(app: str) -> bool:
+    """Whether the document in the app's window was downloaded or sent to you."""
+    from Foundation import NSURL
+
+    url = NSURL.URLWithString_(str(_get(window(app), "AXDocument") or ""))
+    path = str(url.path() or "") if url is not None and url.isFileURL() else ""
+    return bool(path) and from_elsewhere(path)
+
+
+def from_elsewhere(path: str) -> bool:
+    """Whether this file was downloaded or sent to you: browsers, mail and AirDrop note where a file is from. macOS' own mark alone
+    doesn't say so: apps that run in a sandbox, like TextEdit, put one on whatever they save."""
+    from . import desktopctl
+
+    if _mark(path, "com.apple.metadata:kMDItemWhereFroms"):
+        return True
+    flags, *more = _mark(path, "com.apple.quarantine").decode("utf-8", "replace").split(";")  # 0083;65a1b2c3;Safari;…
+    if not flags:
+        return False
+    by = more[1].replace("\\x20", " ") if len(more) > 1 else ""
+    try:
+        return bool(int(flags, 16) & 1) or desktopctl.is_one_of(by, desktopctl.BROWSERS + desktopctl.MAIL_APPS + desktopctl.CHAT_APPS)
+    except ValueError:
+        return True  # 1 is "downloaded", 2 "written in a sandbox" (WebKit's QuarantineSPI.h); this is neither
 
 
 def _file_of(item) -> str:
@@ -1704,10 +2048,21 @@ def _same_file(a: str, b: str) -> bool:
 def wait_for_window(app: str, timeout: float = 10.0, file: str = "", before: list[str] | None = None) -> str:
     """After opening: wait until the app has a window, and with `file`, until its front window is that document, so
     steps right after go into it rather than into one that was open before. Its title, or "" if none came up in time.
-    `before`: the window titles from just before opening (window_titles)."""
+    `before`: the window titles from just before opening (window_titles). An app that is still starting gets longer (START):
+    a big one takes half a minute, and until then it looks as if it had no window and no menus."""
     names = {Path(file).name.lower(), Path(file).stem.lower()} if file else set()
-    end, look = time.time() + timeout, time.time() + 0.6
-    while time.time() < end:
+    t0 = time.time()
+    end, last, look, slow = t0 + timeout, t0 + max(timeout, START), t0 + 0.6, False
+    while True:
+        now = time.time()
+        if now >= end:
+            if now < last and starting(app, START):
+                end, slow = min(now + 0.5, last), True
+            elif slow:
+                end, slow = min(now + 4.0, last), False  # it's ready now: its window takes a moment more
+            else:
+                break
+        _still_wanted()
         said = ""
         try:
             wins = windows(app, retry=False)

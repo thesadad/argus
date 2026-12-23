@@ -13,8 +13,10 @@ Safety, on top of the normal policy:
 * **Off by default.** Turn it on in Settings → Desktop apps (or `desktop_apps.enabled: true`).
 * **Blocked apps** can never be operated: terminals, system settings, password managers, keychains, script editors,
   Argus and Claude themselves; add your own. An optional allow-list limits control to the apps you name.
-* Every action (click, type, key, menu, open) **asks you first** unless you change the policy for the `desktop` risk
-  class, and even then Argus asks before anything that sends, buys, pays, deletes, submits, signs or publishes.
+* Once you turned it on and macOS allows it, ordinary steps (click, type, key, menu, open) run without a question. Argus
+  **asks you first** before anything that sends, buys, pays, deletes, submits, signs or publishes, before it replaces a
+  file, and before it types code that reaches your files, other programs or the internet (`review`, `ask_to_type`).
+  Set `ask_each_step` and it asks before every step.
 * It never types into password fields, never types secrets, and team agents never operate apps unattended.
 * What it reads from a window is untrusted (it can contain text from anywhere), like a web page.
 """
@@ -30,6 +32,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import security, skills
 from .skills import skill
@@ -58,7 +61,9 @@ KEYS = {"return": 36, "enter": 76, "tab": 48, "space": 49, "delete": 51, "escape
 MODS = {"cmd": "command down", "command": "command down", "ctrl": "control down", "control": "control down",
         "alt": "option down", "option": "option down", "shift": "shift down"}
 DANGEROUS_COMBOS = {"cmd+q", "cmd+w", "cmd+delete", "cmd+backspace", "ctrl+alt+delete", "alt+f4", "cmd+shift+delete",
-                    "ctrl+w", "ctrl+q", "cmd+option+esc", "cmd+alt+esc"}
+                    "ctrl+w", "ctrl+q", "cmd+alt+esc", "alt+cmd+esc", "alt+cmd+escape", "cmd+alt+escape"}
+# Closing a window or quitting: an app with something unsaved asks by itself, and its "Don't Save" is a button that asks you.
+_CLOSES = {"cmd+w", "cmd+q", "ctrl+w", "ctrl+q", "alt+f4", "cmd+shift+w", "cmd+alt+w", "alt+cmd+w"}
 # Apps where Return sends the message you wrote (so does a line break in typed text), mail apps with their send
 # shortcuts, and browsers, where Return may submit a form or a comment. Names as they start.
 CHAT_APPS = ("messages", "slack", "whatsapp", "telegram", "discord", "microsoft teams", "signal", "messenger", "wechat",
@@ -75,7 +80,11 @@ CODE_APPS = ("visual studio code", "code", "vscodium", "cursor", "windsurf", "ze
 TEXT_APPS = ("textedit", "notes", "pages", "microsoft word", "keynote", "microsoft powerpoint", "obsidian", "notion", "bear", "stickies",
              "evernote", "microsoft onenote", "craft", "reminders", "calendar", "things", "todoist", "preview", "freeform", "ulysses",
              "scrivener", "logseq", "linear", "trello", "miro", "canva", "notepad", "wordpad")
-CODE_WHY = "it can run as code there, with your permissions; your yes covers this request"
+CODE_WHY = "code in an app can do what you can do there; your yes covers this request"
+COMMAND_WHY = "it can run as a command there, after reading outside content; your yes covers this request"
+WEB_WHY = "into a web page, after reading outside content; your yes covers this page and this request"
+ONE_YES = (CODE_WHY, COMMAND_WHY, WEB_WHY)  # asked about once for a request, not at every step
+EACH_STEP = "you chose to be asked before each step (Settings → Desktop apps)"
 SENDS_WHY = "a line break sends the message"
 SEND_COMBOS = {"cmd+return", "cmd+enter", "ctrl+return", "ctrl+enter"}
 MAIL_SEND_COMBOS = SEND_COMBOS | {"cmd+shift+d", "alt+s"}
@@ -93,7 +102,7 @@ class DesktopError(RuntimeError):
 def settings() -> dict:
     cfg = skills._cfg().get("desktop_apps") or {}
     saved = skills.store().get("desktop_settings", {}) or {}
-    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, "ask_each_step": True, "fast_apps": True,
+    s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, "ask_each_step": False, "fast_apps": True,
          "app_model": "", **{k: v for k, v in cfg.items() if k in ("enabled", "allowed", "blocked", "fast_apps", "app_model")}, **saved}
     s["allowed"] = [str(a).strip() for a in s.get("allowed") or [] if str(a).strip()]
     s["blocked"] = [str(a).strip() for a in s.get("blocked") or [] if str(a).strip()]
@@ -130,10 +139,11 @@ def save_settings(patch: dict) -> dict:
 
 
 def works_alone() -> bool:
-    """Whether you let Argus work in your apps without asking before each ordinary step (Settings → Desktop apps).
-    Steps that send, buy, pay, delete or publish, risky keys, and typing after outside content still ask."""
+    """Whether Argus works in your apps by itself: always once desktop apps are on, unless you switched "Ask before each
+    step" on (Settings → Desktop apps). Steps that send, buy, pay, delete or publish, code that reaches outside its app, and
+    typing after outside content still ask."""
     st = settings()
-    return bool(st.get("enabled")) and st.get("ask_each_step", True) is False
+    return bool(st.get("enabled")) and not st.get("ask_each_step")
 
 
 def _key(app: str) -> str:
@@ -188,11 +198,28 @@ _WORDS = {"news", "home", "tips", "phone", "journal", "image capture", "siri", "
           "launchpad", "time machine", "games", "magnifier", "digital color meter", "screenshot", "console", "steam", "signal", "things", "line",
           "drafts", "flow", "focus", "sessions", "arcade", "wallet", "health", "fitness", "files", "find my", "shortcuts", "automator",
           "grapher", "front", "spark", "unity", "zoom", "loom", "notion", "sketch", "bear", "craft", "linear", "cursor", "windows app"}
-_INSTALLED: dict = {"at": 0.0, "names": []}
+_INSTALLED: dict = {"at": 0.0, "names": [], "open_at": 0.0, "open": []}
 
 
 def installed_apps() -> list[str]:
-    """The apps on this Mac (the .app bundles in the usual folders), re-read every few minutes. Elsewhere: []."""
+    """The apps on this Mac: the .app bundles in the usual folders, re-read every few minutes, and those that are open now, wherever
+    they are. Elsewhere: []."""
+    return sorted({*_in_folders(), *_open_now()})
+
+
+def _open_now() -> list[str]:
+    if sys.platform != "darwin":
+        return []
+    if time.time() - _INSTALLED["open_at"] > 5:
+        try:
+            _INSTALLED["open"] = [str(a["name"]) for a in backend().call("list").get("apps", [])]
+        except Exception:  # noqa: BLE001 - then only those in the folders
+            _INSTALLED["open"] = []
+        _INSTALLED["open_at"] = time.time()
+    return _INSTALLED["open"]
+
+
+def _in_folders() -> list[str]:
     if time.time() - _INSTALLED["at"] < 300:
         return _INSTALLED["names"]
     names: list[str] = []
@@ -208,21 +235,50 @@ def installed_apps() -> list[str]:
     return _INSTALLED["names"]
 
 
+def as_written(text: str) -> str:
+    """Speech becomes "text edit", "photo shop" or "git hub desktop": the names of apps in one's own spelling again."""
+    names = {re.sub(r"[\W_]+", "", _key(n)): n for n in [*(a for al in _APP_ALIASES.values() for a in al), *WORK_APPS, *installed_apps()]}
+    words, out, i = str(text or "").split(" "), [], 0
+    while i < len(words):
+        for n in (4, 3, 2):
+            part = words[i:i + n]
+            m = re.fullmatch(r"(.*?)([.,!?;:'’\"”)]*)", " ".join(part)) if len(part) == n else None
+            name = names.get(re.sub(r"[\W_]+", "", m.group(1).lower())) if m and re.fullmatch(r"[\w' -]+", m.group(1)) else None
+            # "in design" is hardly ever InDesign
+            if name and part[0].lower() not in _LITTLE and _key(name) != m.group(1).lower():
+                out.append(name + m.group(2))
+                i += n
+                break
+        else:
+            out.append(words[i])
+            i += 1
+    return " ".join(out)
+
+
+_LITTLE = {"a", "an", "the", "in", "on", "at", "to", "of", "for", "my", "your", "with", "and", "or", "is", "it", "i"}
+
+
 def named_apps(text: str) -> list[str]:
     """The apps a message asks Argus to work in: "make a single page ppt in keynote" -> ["Keynote"]. Any app that's installed
-    counts, common ones (WORK_APPS) also when they're named in passing; never blocked ones."""
-    low = " ".join(str(text or "").lower().split())
+    counts, common ones (WORK_APPS) also when they're named in passing; never blocked ones. In the order they're named, with
+    those something is taken from last: "copy the table from Safari into Numbers" -> ["Numbers", "Safari"]."""
+    text = as_written(text)
+    low = " ".join(text.lower().split())
     if not low:
         return []
     have = {_key(n): n for n in installed_apps()}
     st = settings()
-    names = [have.get(_key(a), a) for a in WORK_APPS if not have or _key(a) in have
+    names = [have.get(_key(a)) or next((n for k, n in have.items() if k.startswith(_key(a))), a) for a in WORK_APPS if not have or _key(a) in have
              or any(k.startswith(_key(a)) for k in have)]  # "Adobe Photoshop 2026"
     names += [have.get(k, k) for k in have for a in WORK_APPS if k.startswith(_key(a)) and k != _key(a)]
     names += [str(a) for a in st.get("allowed") or []]
     names += [n for n in have.values() if n not in names]  # and any other app that's installed, named plainly
     known = {_key(a) for a in WORK_APPS} | {_key(str(a)) for a in st.get("allowed") or []}
     found = []
+
+    def named(m, name):
+        found.append((bool(re.match("from\\b", m.group(0), re.I) or re.search(r"\bfrom (?:the |my |an? )?$", low[:m.start()])), m.start(), name))
+
     for name in dict.fromkeys(names):
         k = _key(name)
         if not k or blocked(name):
@@ -232,9 +288,10 @@ def named_apps(text: str) -> list[str]:
             a = re.escape(alias)
             if base not in known:  # "in Krita", "open Sound Lab", "the News app", but not "in the news" or "from home"
                 said = re.escape(name) if name.lower() in _WORDS or len(name) < 4 else f"(?i:{re.escape(name)})"
-                if re.search(rf"\b(?i:in|into|inside|using|via|open|opens|opening|launch|start|with|switch to)\s+(?:(?i:the|my)\s+)?{said}(?![\w'’])|"
-                             rf"(?<!\w)(?i:{re.escape(name)})\s+(?i:app|application|window)\b", " ".join(str(text).split())):
-                    found.append(name)
+                m = re.search(rf"\b(?i:in|into|inside|using|via|open|opens|opening|launch|start|with|switch to)\s+(?:(?i:the|my)\s+)?{said}(?![\w'’])|"
+                              rf"(?<!\w)(?i:{re.escape(name)})\s+(?i:app|application|window)\b", " ".join(str(text).split()))
+                if m:
+                    named(m, name)
                 break
             if alias in _YOURS or base in _YOURS:
                 pat = (rf"\b(?:in|into|inside|using|via|open|opens|opening|launch|start|from|switch to)\s+{a}\b(?!['’])|"
@@ -246,16 +303,20 @@ def named_apps(text: str) -> list[str]:
                     pat += rf"|\b{a}\s+(?:deck|slides?|presentation|document|doc|spreadsheet|file)s?\b"
             else:
                 pat = rf"(?<![\w.]){a}(?![\w])"
-            if re.search(pat, low):
-                found.append(name)
+            m = re.search(pat, low)
+            if m:
+                named(m, name)
                 break
-    return found
+    return [name for *_, name in sorted(found, key=lambda f: f[:2])]
 
 
 def menu_risky(parts: list[str]) -> bool:
     """Whether a menu path sends, buys, deletes or publishes. The menu's own name isn't the command (Format > Bold
     is formatting), its items are: Edit > Delete, Message > Send, File > Share > Mail."""
-    return bool(CONSEQUENTIAL.search(" > ".join(parts[1:] or parts)))
+    said = " > ".join(parts[1:] or parts)
+    if re.match(r"quit\b", said, re.I) and works_alone():  # as with cmd+q (_CLOSES)
+        said = said[4:]
+    return bool(CONSEQUENTIAL.search(said))
 
 
 def menu_why(app: str, parts: list[str]) -> str | None:
@@ -316,6 +377,54 @@ def window_count(app: str) -> int | None:
         return int(backend().call("windows", app=app)["windows"])
     except Exception:  # noqa: BLE001
         return None
+
+
+def no_window(app: str) -> str:
+    """The app seems to have no window: waits for one that is still starting. "" once there is one, otherwise why not."""
+    ax = _macax()
+    if ax is None:
+        return f"{app} is open but has no window. Make one with its menus, or open a file in it."
+    try:
+        return ax.no_window(app)
+    except ax.AXFail as e:
+        raise DesktopError(str(e)) from None
+
+
+def may_use_apps() -> bool:
+    """Whether macOS lets Argus read and use other apps' windows. True where nobody has to allow that."""
+    ax = _macax()
+    return ax is None or sys.platform != "darwin" or ax.trusted()
+
+
+_SEES = {"at": 0.0, "ok": False}
+
+
+def may_see_apps() -> bool:
+    """Whether macOS lets Argus take a picture of another app's window. True where nobody has to allow that. A program that was
+    running when you allowed it hears "no" until it starts again, but the programs it starts hear "yes", and one of those
+    takes the pictures: so when this one hears "no", ask through another."""
+    if sys.platform != "darwin" or _SEES["ok"] or _macax() is None:
+        return True
+    if mac_permissions().get("screen") is not False:
+        return True
+    if time.time() - _SEES["at"] > 2 and may_prompt():
+        try:
+            r = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e",
+                                "ObjC.import('CoreGraphics'); ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); "
+                                "$.CGPreflightScreenCaptureAccess()"], capture_output=True, text=True, timeout=10)
+            _SEES["ok"] = r.stdout.strip() in ("true", "1")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _SEES["at"] = time.time()
+    return _SEES["ok"]
+
+
+def asked() -> None:
+    """You asked for something just now. What you typed or clicked before was the asking, so an app you want to see working may
+    come forward."""
+    ax = _macax()
+    if ax is not None and hasattr(ax, "ASKED"):
+        ax.ASKED["at"] = time.time()
 
 
 def at_line_start(app: str) -> bool:
@@ -391,6 +500,8 @@ def key_risk(app: str, keys: str) -> str:
     like Delete. What a shortcut does is looked up in the app's own menus, so it holds for apps nobody listed."""
     combo = _combo(keys)
     mods, _, key = combo.rpartition("+")
+    if combo in _CLOSES and works_alone():
+        return ""
     if combo in DANGEROUS_COMBOS or (key in ("delete", "backspace", "w", "q") and "cmd" in mods.split("+")):
         return "it can close or delete things"
     if finder_opens(app, combo):
@@ -423,15 +534,37 @@ def key_risk(app: str, keys: str) -> str:
 
 _CODE = re.compile(
     r"^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\b|(?:async\s+)?def\s+\w+\s*\(|class\s+\w+.*[:{]\s*$|(?:for|while|if|with|elif|else|try)\b.*:\s*$|"
-    r"function\b.*[({]|(?:var|let|const|local|dim)\s+\w+\s*(?:=|as\b)|(?:public\s+|private\s+)?sub\s+\w+\s*\(|#!|#include\b|"
-    r"tell\s+app|set\s+\w+\s+to\s|sudo\s|(?:pip3?|npm|brew)\s+install)"
+    r"import\s*[{*\"'].*\bfrom\b|function\b.*[({]|(?:var|let|const|local|dim)\s+\w+\s*(?:=|as\b)|(?:public\s+|private\s+)?sub\s+\w+\s*\(|#!|#include\b|"
+    r"tell\s+app|do\s+shell\s+script|set\s+\w+\s+to\s|set\s+\w+\s*=\s*\w+[.(]|sudo\s|[!%]?(?:pip3?|npm|brew)\s+install|new\s+function\s*\(|document\.\w+\s*;?\s*$)"
     r"|^\s*[A-Za-z_][\w.\[\]\"']*\s*[-+*/]?=(?!=)\s*\S+.*[()\[\]{}]"  # x = something(...)
-    r"|[A-Za-z_]\w*(?:\.\w+)+\s*\(|^\s*[A-Za-z_]\w*\((?:[^()]|\([^()]*\))*\)\s*;?\s*$|\)\.\w+\(|__\w+__|\);\s*$|^\s*(?:rm|mv|cp|curl|wget|chmod|ssh|git|kill)\s+\S", re.M | re.I)
-_REACHES = re.compile(
-    r"\b(?:subprocess|os\.\w+|import\s+os|shutil|socket|urllib\w*|requests|httpx?|ftplib|smtplib|ssh|curl|wget|ctypes|importlib|"
-    r"(?:eval|exec|compile|open|system|popen|spawn|fetch|unlink|rmtree|write_text|write_bytes)\s*\(|pathlib|glob\.|filepath|save_as\w*|"
-    r"do\s+shell|shell\s*\(|createobject|filesystemobject|xmlhttp\w*|sudo|powershell|cmd\.exe|osascript|environ|getenv|keychain|"
-    r"rm\s+-|mv\s|chmod|git\s+push)|__\w+__", re.I)
+    r"|[A-Za-z_]\w*(?:\.\w+)+\s*\(|^\s*[A-Za-z_]\w*\((?:[^()]|\([^()]*\))*\)\s*;?\s*$|\)\.\w+\(|__\w+__|\);\s*$|^\s*(?-i:(?:rm|mv|cp|curl|wget|chmod|ssh|git)\s+\S|kill\s+[-\d$%])", re.M | re.I)
+# What code uses to reach outside the app it runs in, in the languages apps are scripted with: what it brings in, what it calls, and the
+# paths and addresses it names. It tells you what you say yes to; it can't stop code that hides what it does, so after outside content all code asks.
+_REACHES = re.compile("|".join((
+    r"\b(?:import|from|require|using|library|include)\b[^\n;#]{0,80}?(?<![\w.])(?:os|subprocess|shutil|socket|pathlib|glob|io|tempfile|urllib\d?|requests|"
+    r"httpx?|aiohttp|ftplib|smtplib|imaplib|telnetlib|paramiko|ssl|multiprocessing|ctypes|cffi|importlib|runpy|pty|webbrowser|builtins|pickle|marshal|"
+    r"shelve|sqlite3|zipfile|tarfile|winreg|fs|net|dns|https|child_process|vm|System\.(?:IO|Net|Diagnostics))(?!\w)",
+    r"(?<![\w])_?os\.(?!time\b|clock\b|date\b)\w+", r"\b(?:subprocess|shutil|pathlib|importlib|ctypes|builtins|webbrowser|child_process|urllib)\.\w+",
+    r"\bsys\.(?:modules|path|executable|meta_path)\b", r"\bsocket\.(?:socket|create\w+|get\w+)", r"\bio\.(?:open|popen|lines|FileIO)\b",
+    r"(?<![\w.])(?:eval|exec|execfile|open|file|folder|system|popen|fetch|evalfile|loadfile|dofile|loadstring|fopen|rmtree|unlink|shell|input)\s*\((?!\s*self\b)",
+    r"\.(?:open|load|save|export|import|download|upload|file|urlopen|urlretrieve|system|popen|evalfile|callsystem|rmtree|(?:read|write)_(?:text|bytes))\w*\s*\(",
+    r"\b(?:save|export|import)_?(?:as|file|copy|document|scene|mesh|anim|curve|image|project|mainfile|user)\w*", r"\b\w+_(?:export|import)\s*\(",
+    r"\b(?:read|write|append|delete|remove|rename|move|copy|create|make)_?(?:file|dir|folder|directory|stream)\w*\s*\(",
+    r"\b(?:filepath|file_path|filename|write_still|fileaccess|diraccess|imread|imsave|imwrite|savefig)\b",
+    r"\bnew\s+function\s*\(|\bdocument\.cookie\b|\b(?:xmlhttp\w*|websocket|sendbeacon|httpclient|webclient|\w*webrequest)\b|\bprocess\.(?:start|env|exit)\b",
+    r"\bdo\s+shell\b|\btell\s+app\w*|\b(?:createobject|getobject|filesystemobject|doscommand|hiddendoscommand|shelllaunch|osascript|powershell|getenv)\b|\bcmd\.exe\b",
+    r"\b(?:externalobject|activexobject|bridgetalk|loadlibrary\w*|dlopen)\b",
+    r"\benviron\s*[\[(]", r"\b(?:addon|extension|plugin|package)s?_?(?:install|enable|remove|disable)\w*\s*\(",
+    r"(?m:^)[ \t]*[!%$]?[ \t]*(?-i:(?:sudo|curl|wget|ssh|scp|sftp|rsync|nc|rm|mv|cp|dd|chmod|chown|killall|git|brew|npm|npx|pip3?|python3?|bash|zsh|sh|"
+    r"launchctl|crontab|diskutil)[ \t]+(?=[-\w~/.\"'$])|kill[ \t]+(?=[-\d$%])|(?:defaults|security)[ \t]+(?=[a-z]+[- ]))", r"\|\s*(?:sudo|bash|zsh|sh)\b",
+    r"[\"'`]\s*(?:(?:https?|ftp|file|smb|wss?)://|~/|/(?:users|home|tmp|private|var|etc|opt|usr|applications|library|system|volumes|bin|dev|mnt|root)\b|"
+    r"//\w|\.\.?/|[a-z]:\\)",
+    r"__(?!(?:name|main|init|post_init|repr|str|len|iter|next|call|eq|hash|enter|exit|version|author|doc|slots|annotations|add|sub|mul|truediv|neg|lt|gt|"
+    r"le|ge|getitem|setitem|contains)__)\w+__")), re.I)
+# … and what closes or empties what is open there, saved or not, or deletes a whole project or document of the app.
+_RESETS = re.compile(r"\b(?:quit\w*|exit|revert\w*|read_(?:homefile|factory\w*)|close_?(?:all|project|document|database)\w*|"
+                     r"(?:delete|remove|purge)_?(?:project|document|database|timeline|sequence|preset)\w*|set_?current_?database)\s*\(|"
+                     r"[\"']quit[\"']|\bwithout\s+saving\b|\bsaving\s+no\b|\bdonotsavechanges\b|\bdisplayalerts\s*=\s*false", re.I)
 
 
 def runs_there(app: str, text: str) -> str:
@@ -447,10 +580,78 @@ def runs_there(app: str, text: str) -> str:
         if any(DANGEROUS_FORMULA.search(c) for c in formulas):
             return f"this formula can reach outside {app}"
         text = "\n".join(c for c in cells if not c.startswith("="))
-    if not _CODE.search(text):
-        return ""
-    far = list(dict.fromkeys(" ".join(m.split()).rstrip(" (") for m in _REACHES.findall(text)))
-    return f"this code reaches outside {app}: {', '.join(far[:4])}" if far else CODE_WHY
+    return code_does(text) or CODE_WHY if _CODE.search(text) else ""
+
+
+CODE_FAR = "this code can reach your files, other programs or the internet"
+CODE_ENDS = "this code closes or empties what is open there"
+
+
+def code_does(code: str) -> str:
+    """What you should know before this runs in an app: that it reaches outside it, or closes or empties what is open there. "" when neither."""
+    if reaches(code):
+        return f"{CODE_FAR}: {', '.join(reaches(code)[:4])}"
+    m = _RESETS.search(code)
+    return f"{CODE_ENDS}: {' '.join(m.group(0).split()).strip(' ()\"' + chr(39))}" if m else ""
+
+
+def is_code(text: str) -> bool:
+    return bool(_CODE.search(text))
+
+
+def code_risk(app: str, text: str) -> str:
+    """Why running this in the app always needs your OK. Code that stays inside its app is part of the work, unless you want to be asked
+    before each step."""
+    why = runs_there(app, text)
+    return "" if why == CODE_WHY and works_alone() else why
+
+
+def ask_to_type(app: str, text: str, why: str) -> str:
+    """What you're asked before this is typed into an app. Code is shown with the question, so that only says what it can do."""
+    for what in (CODE_FAR, CODE_ENDS):
+        if why.startswith(what):
+            return f"run code in {app} that {what.removeprefix('this code ')} ({why.removeprefix(what).lstrip(': ')})"
+    if why == CODE_WHY:
+        return f"run this code in {app} ({why})"
+    said = " ".join(text.split())
+    return f"type \"{said[:40]}{'…' if len(said) > 40 else ''}\" in {app}" + (f" ({why})" if why else "")
+
+
+def reaches(code: str) -> list[str]:
+    """What in this code reaches outside the app it runs in: files, other programs, the network."""
+    said = (" ".join(m.group(0).split()).strip(" (\"'`.|!%$")[-60:] for m in _REACHES.finditer(code))
+    return list(dict.fromkeys(re.split(r"[^\w.]+", s)[-1] if re.match(r"(?i)(?:import|from|require|using|library|include)\b", s) else s for s in said if s))
+
+
+def outside(app: str, path: str = "") -> bool:
+    """Whether the app's window shows what others wrote: a web page, mail, a chat, a document that was downloaded or sent to you. An
+    ordinary window shows your own work. `path`: this document of the app, whichever window is in front. Where it can't be told, it counts."""
+    if is_one_of(app, BROWSERS + MAIL_APPS + CHAT_APPS):
+        return True
+    ax = _macax()
+    if ax is None or not hasattr(ax, "page"):
+        return True
+    try:
+        if path:
+            return ax.from_elsewhere(path)
+        address = ax.page(app)
+        return address is not None and not _OWN_PAGE.match(address) or ax.came_from_elsewhere(app)
+    except Exception:  # noqa: BLE001 - it closed, or doesn't say
+        return True
+
+
+_OWN_PAGE = re.compile(r"(?i)https?://(?:localhost|127\.0\.0\.1|\[::1\]|[\w.-]+\.(?:localhost|test))(?:[:/]|$)|(?!https?:|about:|data:|blob:|applewebdata:|ftp:)[a-z][\w+.-]*:")
+
+
+def place(app: str) -> str:
+    """Where a window's content is from: the app, and in a browser the site too."""
+    ax, site = _macax(), ""
+    if ax is not None and hasattr(ax, "page"):
+        try:
+            site = urlsplit(ax.page(app, quick=not is_one_of(app, BROWSERS)) or "").hostname or ""
+        except Exception:  # noqa: BLE001 - then the app alone has to do
+            pass
+    return f"{_key(app)} {site}".strip()
 
 
 _FULL_PATH = re.compile(r"(?:~?/|[A-Za-z]:\\)[^\n\t]{1,900}")
@@ -494,12 +695,13 @@ def typing_risk(app: str, text: str, tainted: bool) -> str:
         return place_risk(app, text)
     if "\n" in text and is_one_of(app, CHAT_APPS):
         return SENDS_WHY
-    if runs_there(app, text):
-        return runs_there(app, text)
+    why = runs_there(app, text) if tainted else code_risk(app, text)
+    if why:
+        return why
     if tainted and is_one_of(app, CODE_APPS):
-        return "it can run as a command there, after reading outside content"
+        return COMMAND_WHY
     if tainted and is_one_of(app, BROWSERS) and keyboard(app).get("web") is not False:
-        return "into a web page, after reading outside content"
+        return WEB_WHY
     return ""
 
 
@@ -598,7 +800,7 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
         return "ask", f"press \"{label.strip()[:60]}\" in {app}"
     if tool == "desktop_type":
         why = typing_risk(app, str(args.get("text") or ""), tainted)
-        return ("ask", f"type \"{str(args.get('text'))[:40]}\" in {app} ({why})") if why else None
+        return ("ask", ask_to_type(app, str(args.get("text") or ""), why)) if why else None
     return None
 
 
@@ -813,15 +1015,15 @@ class MacBackend(Backend):
 
                 ax = _macax()
                 apps = [*NSWorkspace.sharedWorkspace().runningApplications(), *(ax._just_opened() if ax else [])]
-                return {"apps": [{"name": str(a.localizedName()), "front": bool(a.isActive())}
-                                 for a in apps if a.activationPolicy() == 0 and a.localizedName()]}
+                apps = [a for a in apps if a.activationPolicy() == 0 and a.localizedName()] + (ax.from_menu_bar() if ax else [])
+                return {"apps": [{"name": str(a.localizedName()), "front": bool(a.isActive())} for a in apps]}
             except Exception:
                 pass
         if op == "open":
             ax = _macax()
             # While you're working in another app, the app opens behind it (Argus reads and types into it there);
             # otherwise it comes to the front, once you pause typing.
-            quiet = bool(ax) and ax.busy()
+            quiet = bool(ax) and (ax.busy() or bool(ax.password_asked()[0]))
             if ax and not quiet:
                 try:
                     ax.wait_for_pause(args["app"])
@@ -838,11 +1040,17 @@ class MacBackend(Backend):
             ra = ax.running(args["app"]) if ax else None
             _run(["open", *(["-g"] if quiet else []), "-a", str(ra.bundleURL().path()) if ra is not None and ra.bundleURL() else args["app"]]
                  + ([args["file"]] if args.get("file") else []))
+            if ax and not ax.trusted():  # it is open now, but that's all Argus can do or see there
+                return {"ok": True, "why": perm_msg("accessibility")}
             if ax:  # with a file: wait for that document's window, not one that was open already
                 try:
-                    return {"ok": True, "window": ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0,
-                                                                     file=args.get("file") or "", before=before),
-                            "background": quiet}
+                    window = ax.wait_for_window(args["app"], 10.0 if args.get("file") else 5.0, file=args.get("file") or "", before=before)
+                    if not window and ra is None and not args.get("file") and not ax.starting(args["app"]):
+                        # It's ready but shows no window: ask for one, as a click on its icon in the Dock does.
+                        _run(["open", *(["-g"] if quiet else []), "-a", args["app"]])
+                        window = ax.wait_for_window(args["app"], 3.0, before=before)
+                    return {"ok": True, "window": window, "background": quiet,
+                            **({} if window or args.get("file") else {"why": ax.no_window(args["app"])})}
                 except ax.AXFail as e:
                     raise DesktopError(str(e)) from None
             return {"ok": True}
@@ -888,6 +1096,8 @@ class MacBackend(Backend):
                     "char": key if key not in KEYS else ""}
             if args["code"] is None and len(key) != 1:
                 raise DesktopError(f"unknown key {key}")
+        if op in ("type", "key") and locked():
+            raise DesktopError("your screen is locked")
         raw = _run(["osascript", "-l", "JavaScript", "-e", JXA, json.dumps({"op": op, **args})])
         out = json.loads(raw.strip() or "{}")
         if isinstance(out, list):
@@ -1105,7 +1315,7 @@ OFF_MSG = ("desktop app control is off. Only the owner can turn it on, in this A
 def perm_msg(which: str) -> str:
     """What to tell the owner when macOS hasn't allowed Accessibility or Screen Recording yet."""
     name = {"accessibility": "Accessibility", "screen": "Screen Recording"}[which]
-    return (f"macOS hasn't allowed {name} for Argus yet. In this Argus app, Settings → Desktop apps → 'Allow in macOS' "
+    return (f"macOS hasn't allowed {name} for Argus yet. In Argus, Settings → Desktop apps → Set up "
             f"opens the right page with Argus already listed. Or: System Settings → Privacy & Security → {name}, "
             f"then turn on {host_app()}. If it isn't listed, press + and add it.")
 
@@ -1148,7 +1358,7 @@ def mac_permissions(ask: tuple[str, ...] = ()) -> dict:
     try:
         import Quartz as Q
 
-        ok = bool(Q.CGPreflightScreenCaptureAccess())
+        ok = _SEES["ok"] or bool(Q.CGPreflightScreenCaptureAccess())
         if not ok and "screen" in ask:
             ok = bool(Q.CGRequestScreenCaptureAccess())
         out["screen"] = ok
@@ -1269,21 +1479,21 @@ def self_test() -> dict:
 
     st = settings()
     steps.append({"name": "Desktop app control is on", "ok": bool(st["enabled"]),
-                  "detail": "" if st["enabled"] else "Turn on \u201cLet Argus operate desktop apps\u201d above."})
+                  "detail": "" if st["enabled"] else "Turn on \u201cUse desktop apps\u201d above."})
     if sys.platform != "darwin":
         steps.append({"name": "Live test", "ok": None, "detail": "The live test runs on macOS for now. On this system, "
                       "ask Argus to open Notepad (Windows) or a text editor and type a line."})
         return {"ok": all(x["ok"] is not False or x.get("optional") for x in steps), "steps": steps}
     perms = mac_permissions()
     steps.append({"name": "macOS allows Accessibility", "ok": bool(perms.get("accessibility")),
-                  "detail": "" if perms.get("accessibility") else "Press \u201cAllow in macOS\u201d above, turn on "
+                  "detail": "" if perms.get("accessibility") else "Press \u201cSet up\u201d above, turn on "
                   "Argus in System Settings, then run the check again."})
     from . import screenctl
 
     if screenctl.settings().get("screen"):
         steps.append({"name": "macOS allows Screen Recording", "ok": bool(perms.get("screen")),
                       "detail": "" if perms.get("screen") else "Needed only to see the screen and click by position. "
-                      "Press \u201cAllow in macOS\u201d above.", "optional": True})
+                      "Press \u201cSet up\u201d above.", "optional": True})
     if not all(x["ok"] or x.get("optional") for x in steps):
         return {"ok": False, "steps": steps}
 
@@ -1402,6 +1612,7 @@ def desktop_read(app: str, window: int = 0) -> str:
         window: which window (0 = front)
     """
     def go():
+        _show(app, "look")
         text = format_tree(read(app, window))
         known = remembered_menus(app)
         if known:
@@ -1419,6 +1630,8 @@ def desktop_click(app: str, element: str) -> str:
         element: the control's id, e.g. "0.3.1"
     """
     def go():
+        label = label_of(app, element)
+        _show(app, "click", f"Clicking “{label[:40]}”" if label else "Clicking a control", step={"element": element})
         how = act("click", app, element=element).get("how") or "clicked"
         return f"{how.capitalize()} [{element}] in {app}. Read the window again to see the result."
     return _safe(go)
@@ -1435,6 +1648,8 @@ def desktop_type(app: str, text: str, element: str = "", replace: bool = False) 
         replace: replace the field's content instead of typing at the cursor
     """
     def go():
+        said, kind = screenctl._typing(text)
+        _show(app, kind, said, step={"element": element} if element else {})
         r = act("type", app, text=text, element=element, replace=bool(replace))
         v = r.get("value")
         if isinstance(v, str):
@@ -1454,7 +1669,10 @@ def desktop_key(app: str, keys: str) -> str:
         app: the app's name
         keys: the key, with modifiers joined by +
     """
-    return _safe(lambda: f"{act('key', app, keys=keys).get('how') or 'Pressed ' + keys} in {app}.")
+    def go():
+        _show(app, "key", keys=keys)
+        return f"{act('key', app, keys=keys).get('how') or 'Pressed ' + keys} in {app}."
+    return _safe(go)
 
 
 MENU_MEMORY = "desktop_menu_paths"
@@ -1499,6 +1717,7 @@ def desktop_menu(app: str, path: str) -> str:
     if len(parts) < 2:
         return "Error: give at least a menu and an item, like \"File > Save\""
     def go():
+        _show(app, "menu", f"Choosing {' › '.join(parts)[:60]}", step={"path": parts})
         how = act("menu", app, path=parts).get("how")
         remember_menu(app, parts)
         return f"{how or 'Chose ' + ' > '.join(parts)} in {app}."
@@ -1517,15 +1736,18 @@ def desktop_open(app: str, file: str = "") -> str:
         file: optional path of a document to open in it, e.g. "~/Documents/Argus/deck.pptx"
     """
     def go():
+        _show(app, "open", f"Opening {Path(file).name if file else app}")
         r = act("open", app, **({"file": file} if file else {}))
         what = f"Opened {file} in {app}" if file else f"Opened {app}"
         if r.get("background"):
             what += " behind the app the owner is working in (read and type into it as usual; it comes forward " \
                     "by itself for a step that needs it)"
+        if r.get("window"):
+            return f"{what}: its window \"{r['window']}\" is up. Read it with desktop_read."
+        if r.get("why"):
+            return f"{what}. But: {r['why']}"
         if "window" not in r:
             return what + "."
-        if r["window"]:
-            return f"{what}: its window \"{r['window']}\" is up. Read it with desktop_read."
         return (f"{what}, but no window appeared yet (it may still be loading, or show its window on another Space). "
                 "Try desktop_read in a moment.")
     return _safe(go)
@@ -1538,7 +1760,23 @@ def desktop_screenshot(app: str) -> str:
     Args:
         app: the app's name
     """
-    return _safe(lambda: f"Saved a screenshot of {app}: {screenshot(app)}")
+    def go():
+        _show(app, "look")
+        return f"Saved a screenshot of {app}: {screenshot(app)}"
+    return _safe(go)
+
+
+def _show(app: str, kind: str, text: str = "", keys: str = "", step: dict | None = None) -> None:
+    """Show on the screen what one of the tools above does: the app, the spot (`step` as in screenctl), and in words."""
+    from . import overlay, screenctl
+
+    if kind == "look":
+        overlay.looking(app)
+        return
+    if kind != "open":
+        screenctl.in_view(app)
+    at = screenctl.place_of(app, step or {}) if step is not None else (None, None)
+    overlay.action(*at, text or f"Pressing {''.join(overlay.caps(keys))}", kind, keys, app)
 
 
 from . import screenctl  # noqa: E402,F401  (its tools: seeing the screen and using the pointer)

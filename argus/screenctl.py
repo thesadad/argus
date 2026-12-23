@@ -7,10 +7,10 @@ adds the other half: look at the app's window, then click, drag, scroll and type
 * **Text first.** `desktop_look` reads the controls; it adds a screenshot only when they aren't enough (or when asked).
 * **Several actions per AI call.** `desktop_do` runs a short list of steps ("click 412 230", "type Hello",
   "key cmd+s") in one go, so a form takes one round trip instead of ten.
-* **You stay in charge.** Moving the mouse while Argus works hands control back to you at once; pressing Esc twice
-  stops everything. Both stop every later step until you send a new message.
+* **You stay in charge.** When you use the mouse, Argus waits until you're done, looks at the window again if you changed
+  something there, and goes on by itself. Pressing Esc twice stops everything, until you send a new message.
 
-Safety, on top of desktopctl's rules (off by default, desktopctl.blocked apps, asks first):
+Safety, on top of desktopctl's rules (off by default, desktopctl.blocked apps, what sends, buys or deletes asks first):
 * **Off by default, separately** from app control: Settings → Desktop apps → "Let Argus see the screen and use the pointer".
 * Before every click Argus checks what is under that spot: it must be the app you approved, never a desktopctl.blocked app
   (a terminal, settings, a password manager…). A button that sends, buys, pays, deletes or publishes is never
@@ -26,6 +26,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -49,16 +50,28 @@ LINE_BREAK = "a line break that sends"  # what you approve when typed text would
 CODE = "code"  # … and when what is typed can run in the app
 KEEP_SHOTS = 6
 SPEEDS = {"instant": 0.0, "fast": 0.12, "watch": 0.45}  # seconds a pointer move takes
-TAKEOVER_PX = 6          # the mouse moved this far from where Argus left it: you took over
+TAKEOVER_PX = 6          # the mouse moved this far from where Argus left it: you have it now
+REST = 1.2               # … and Argus goes on once it has been still for this long (longer if you take it again soon)
+REST_CLICK = 2.5         # … or this long after you clicked or typed
+PATIENCE = 180           # seconds it waits for you like that before it gives up
+LOCKED_WAIT = 600        # … and while the screen is locked
 
 _SHOTS: dict[str, "Shot"] = {}       # app key -> the last picture the model saw of it
 _APPROVED: dict[str, set[str]] = {}  # hash of a desktop_do/desktop_click_at call -> labels you approved for it
-STATE = {"stop": "", "last": None, "active": 0.0, "esc": None, "acted": 0.0, "trail": [], "trail_at": 0.0}
+STATE = {"stop": "", "last": None, "active": 0.0, "esc": None, "acted": 0.0, "trail": [], "trail_at": 0.0, "shown": "",
+         "app": "", "home": {}, "rest": REST, "went_on": 0.0,  # home: where Argus last used the pointer in each app
+         "new_line": "",  # the app in which its last step was a Return: before the cursor there is only what the editor put there
+         "busy": 0, "waited": 0.0}  # requests being worked on, and how long the current one has waited for you
 _LOCK = threading.Lock()
 
 
 class Stopped(DesktopError):
-    pass
+    """You stopped Argus. `short` is what you're told; the whole text is for the model, so it doesn't try on."""
+    short = ""
+
+
+class Disturbed(DesktopError):
+    """You did something in the app Argus is working in. Nothing went wrong: it has to look again before it goes on."""
 
 
 # --------------------------------------------------------------------------- settings
@@ -101,6 +114,7 @@ class Shot:
     ih: int
     path: str = ""
     at: float = 0.0
+    win: int = 0  # the window's number, to find it again after it was moved; 0 where that can't be told
     img: object = field(default=None, repr=False)  # as taken, until its text has been read
     read: list | None = field(default=None, repr=False)
 
@@ -151,10 +165,11 @@ def _take(app: str) -> Shot:
     if plat.front_is(app) is False:  # a picture of the screen shows what's on top: the app has to be
         with plat.front(app):
             time.sleep(0.15)
-    box = plat.window_bounds(app) or (0.0, 0.0, *plat.screen_size())
-    x, y, w, h = box
+    box = plat.window_bounds(app)
+    win = plat.window_id(app) if box else 0
+    x, y, w, h = box or (0.0, 0.0, *plat.screen_size())
     img = plat.grab(x, y, w, h)
-    return Shot(app, x, y, w, h, *_fit(img.width, img.height), at=time.time(), img=img)
+    return Shot(app, x, y, w, h, *_fit(img.width, img.height), at=time.time(), win=win, img=img)
 
 
 def capture(app: str) -> Shot:
@@ -202,9 +217,15 @@ _BLANK = ("", "AXWindow", "AXGroup", "AXUnknown", "AXImage", "AXScrollArea", "AX
 
 
 def _shot(app: str) -> Shot:
+    """The picture the model's positions are in, at the place where that window is now: you may have moved it."""
     s = _SHOTS.get(desktopctl._key(app))
     if not s:
         raise DesktopError(f"look at {app} first (desktop_look with screen=true): positions are in that picture")
+    box = platform().window_box(s.win) if s.win else None
+    if box:
+        if abs(box[2] - s.w) > 1 or abs(box[3] - s.h) > 1:
+            raise Disturbed(f"{app}'s window has another size now, so positions in the last picture don't fit any more: look at it again")
+        s.x, s.y = box[:2]
     return s
 
 
@@ -218,6 +239,11 @@ class Platform:
 
     def screen_size(self) -> tuple[float, float]: raise self.unsupported("seeing the screen")
     def window_bounds(self, app: str): return None
+    def window_id(self, app: str) -> int: return 0  # the number of that window, 0 where windows have none
+    def window_box(self, win: int): return None  # where the window with that number is now
+    def in_sight(self, app: str): return None  # [x, y, width, height] of the app's window if you can see all of it
+    def show(self, app: str) -> bool: return False  # bring the app to the front for you to watch, unless you're busy elsewhere
+    def spot(self, app: str, step: dict): return None  # where a step without coordinates happens, if you can see that
     def grab(self, x, y, w, h): raise self.unsupported("seeing the screen")
     def cursor(self) -> tuple[float, float]: raise self.unsupported("using the pointer")
     def move(self, x, y): raise self.unsupported("using the pointer")
@@ -228,8 +254,13 @@ class Platform:
     def key(self, combo: str): raise self.unsupported("pressing keys")
     def at(self, x, y) -> dict: return {"app": "", "role": "", "label": "", "secure": False}
     def esc_down(self) -> bool: return False
+    def since_you(self, what: str) -> float: return float("inf")  # seconds since your last "click", "key" or "move"; inf: it can't be told
+    def touched(self, app: str, since: float) -> bool: return True  # did you click or type in the app since then? True when it can't be told
+    def knows_cursor(self, app: str) -> bool: return True  # does the app say what has its keyboard? Those that draw their own window don't
     def button_down(self) -> bool: return False  # is your left mouse button down right now (no permission needed)
     def secure_input(self) -> bool: return False
+    def locked(self) -> bool: return False  # is the screen locked, so that keys would go to the sign-in window
+    def lit(self): return nullcontext()  # while this is open the display stays on: a dark one locks, and then nothing can be clicked
     def activate(self, app: str): desktopctl.backend().call("focus", app=app)
     def front_is(self, app: str) -> bool | None: return None  # None: this platform can't tell
     background_typing = False  # can type_into reach the app without it being in front?
@@ -237,6 +268,10 @@ class Platform:
     def may_be_quiet(self, keys: str) -> bool: return False  # might this key be done without the app in front?
     def quiet_key(self, app: str, keys: str) -> str: return ""  # do it so: what was done, or "" to press it
     def saving(self, app: str, keys: str): return None  # before a save key: a function that says afterwards whether it saved
+
+    def at_password(self, app: str) -> bool:
+        """Whether the app's cursor is in a password field."""
+        return self.secure_input()
 
     def type_into(self, app: str, text: str):
         """Type where the app's cursor is. Keys go to whatever is in front, so never unless the app is."""
@@ -273,6 +308,12 @@ for (var c = 0; c < 51; c++) {
   out.push([0, 1 << 17].map(function (m) { return !dead && ObjC.unwrap(e.charactersByApplyingModifiers(m)) || "" }))
 }
 JSON.stringify(out)"""
+
+
+def _alike(a, b) -> bool:
+    """Do two pictures show the same thing (whatever moved or blinked in between)?"""
+    a, b = (im.convert("L").resize((24, 24)).tobytes() for im in (a, b))
+    return sum(abs(p - q) > 24 for p, q in zip(a, b)) < 0.12 * len(a)
 
 
 def _layout() -> dict[str, tuple[int, bool]]:
@@ -340,15 +381,110 @@ class MacPlatform(Platform):
         a = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
         return "" if a is None or "savepanel" in str(a.bundleIdentifier() or "").lower() else str(a.localizedName() or "")
 
+    @staticmethod
+    def _box(w):
+        b = w.get("kCGWindowBounds") or {}
+        return tuple(float(b.get(k, 0)) for k in ("X", "Y", "Width", "Height"))
+
+    def _front_window(self, app):
+        key = desktopctl._key(app)
+        return next((w for w in self._windows() if desktopctl._key(str(w.get("kCGWindowOwnerName", ""))) == key and w.get("kCGWindowLayer", 1) == 0
+                     and min(self._box(w)[2:]) > 40), None)
+
     def window_bounds(self, app):
-        for w in self._windows():
-            if desktopctl._key(str(w.get("kCGWindowOwnerName", ""))) == desktopctl._key(app) and w.get("kCGWindowLayer", 1) == 0:
-                b = w.get("kCGWindowBounds") or {}
-                if b.get("Width", 0) > 40 and b.get("Height", 0) > 40:
-                    return float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"])
-        return None
+        w = self._front_window(app)
+        return self._box(w) if w is not None else None
+
+    def window_id(self, app):
+        w = self._front_window(app)
+        return int(w.get("kCGWindowNumber", 0)) if w is not None else 0
+
+    def window_box(self, win):
+        return next((self._box(w) for w in self._windows() if int(w.get("kCGWindowNumber", -1)) == win), None)
+
+    def in_sight(self, app):
+        """The window app works in, with its dialogs: the first one from the front, or the bigger one behind it that it belongs to
+        (a full-screen window can come in pieces, one for the toolbar and one for the page). None when another app's window covers
+        any of it."""
+        from . import macax
+
+        ra = macax.running(app)
+        pid, key = int(ra.processIdentifier()) if ra is not None else 0, desktopctl._key(app)
+        wide, high = self.screen_size()
+        box, others = None, []
+
+        def meets(a, b, by=0):
+            return a[0] < b[0] + b[2] + by and b[0] < a[0] + a[2] + by and a[1] < b[1] + b[3] + by and b[1] < a[1] + a[3] + by
+        for w in self._windows():  # front to back
+            b, who = w.get("kCGWindowBounds") or {}, str(w.get("kCGWindowOwnerName", ""))
+            at = [float(b.get(k, 0)) for k in ("X", "Y", "Width", "Height")]
+            if w.get("kCGWindowLayer", 1) != 0 or not w.get("kCGWindowAlpha", 1) or min(at[2:]) <= 40 or "savepanel" in who.replace(" ", "").lower():
+                continue
+            if who in ("Dock", "WindowManager", "Window Server") and at[2] >= 0.95 * wide and at[3] >= 0.95 * high:
+                continue  # an invisible cover
+            if int(w.get("kCGWindowOwnerPID", 0)) != pid and desktopctl._key(who) != key:
+                others.append(at)
+            elif any(meets(at, o) for o in others):
+                if box is None:
+                    return None
+            elif box is None:
+                box = at
+            elif meets(at, box, 2):
+                if abs(at[0] - box[0]) <= 2 and abs(at[2] - box[2]) <= 2:  # pieces of one window
+                    top = min(at[1], box[1])
+                    box = [box[0], top, box[2], max(at[1] + at[3], box[1] + box[3]) - top]
+                elif at[2] * at[3] > box[2] * box[3]:
+                    box = at
+        return box
+
+    def show(self, app):
+        from . import macax
+
+        try:
+            return macax.show(app)
+        except Exception:  # noqa: BLE001 - then the work goes on behind the others
+            return False
+
+    def spot(self, app, step):
+        from . import macax
+
+        try:
+            return macax.spot(app, element_=str(step["element"]) if "element" in step else "", menu=step["path"][0] if step.get("path") else "")
+        except Exception:  # noqa: BLE001 - only for showing it
+            return None
+
+    _quick: bool | None = None  # does the quick way below show the same as macOS' own tool? Not known yet: None
 
     def grab(self, x, y, w, h):
+        quick = self._quick_grab(x, y, w, h) if MacPlatform._quick is not False else None
+        if quick is not None and MacPlatform._quick:
+            return quick
+        im = self._slow_grab(x, y, w, h)
+        if quick is not None:
+            MacPlatform._quick = _alike(quick, im)
+        return im
+
+    def _quick_grab(self, x, y, w, h):
+        """The picture straight from the window server: in a few milliseconds, and without what Argus itself draws on the screen
+        (since macOS 15.4 its screencapture tool shows that). None when that isn't possible."""
+        from PIL import Image
+
+        Q = self.Q
+        try:
+            if not Q.CGPreflightScreenCaptureAccess():  # without permission this gives an empty desktop instead of an error
+                return None
+            im = Q.CGWindowListCreateImage(Q.CGRectMake(x, y, w, h), Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID, Q.kCGWindowImageDefault)
+            if im is None or Q.CGImageGetBitsPerPixel(im) != 32:
+                return None
+            wide, high = Q.CGImageGetWidth(im), Q.CGImageGetHeight(im)
+            data = Q.CGDataProviderCopyData(Q.CGImageGetDataProvider(im))
+            order = Q.CGImageGetBitmapInfo(im) & Q.kCGBitmapByteOrderMask
+            return Image.frombuffer("RGB", (wide, high), bytes(data), "raw", "BGRX" if order == Q.kCGBitmapByteOrder32Little else "XRGB",
+                                    Q.CGImageGetBytesPerRow(im), 1).copy()
+        except Exception:  # noqa: BLE001 - not on this macOS: its own tool does it
+            return None
+
+    def _slow_grab(self, x, y, w, h):
         from PIL import Image
 
         fd, tmp = tempfile.mkstemp(suffix=".png", dir=_folder())
@@ -367,9 +503,38 @@ class MacPlatform(Platform):
         p = self.Q.CGEventGetLocation(self.Q.CGEventCreate(None))
         return float(p.x), float(p.y)
 
+    def since_you(self, what):
+        from . import macax
+
+        ago = macax.since_you(what)
+        if what != "move" and time.time() - ago <= macax.ASKED["at"] + 0.3:  # that was you asking for this, or answering Argus' question
+            return float("inf")
+        return ago
+
+    def touched(self, app, since):
+        now = time.time()
+        if now - self.since_you("key") > since and self.front_is(app) is not False:
+            return True
+        return now - self.since_you("click") > since and desktopctl._key(self.at(*self.cursor()).get("app") or app) == desktopctl._key(app)
+
+    def knows_cursor(self, app):
+        from . import macax
+
+        try:
+            return macax.keyboard(app).get("role", "") not in _BLANK
+        except Exception:  # noqa: BLE001 - then nothing is known about it
+            return False
+
+    def _not_locked(self) -> None:
+        if self.locked():  # what Argus types would go into the password field you unlock the Mac with
+            raise Disturbed("the screen was locked just then")
+
     def _post(self, ev):
         from . import macax
 
+        Q = self.Q
+        if Q.CGEventGetType(ev) not in (Q.kCGEventKeyUp, Q.kCGEventLeftMouseUp, Q.kCGEventRightMouseUp, Q.kCGEventFlagsChanged):
+            self._not_locked()  # letting go of a key or a button is always right
         macax.OWN["at"] = time.time()  # Argus's own input: not yours (see macax.since_you)
         self.Q.CGEventPost(self.Q.kCGHIDEventTap, ev)
 
@@ -435,18 +600,30 @@ class MacPlatform(Platform):
         code, mods = _your_key(last, mods)
         if code == MAC_CODES["escape"]:
             STATE["own_esc"] = time.time()  # not you pressing it (see _watch_esc)
+        self._not_locked()
         if not self._keys_arrive() and self._se_key(code, mods):
             return
-        flags = 0
-        for m in mods:
-            flags |= {"cmd": Q.kCGEventFlagMaskCommand, "ctrl": Q.kCGEventFlagMaskControl,
-                      "alt": Q.kCGEventFlagMaskAlternate, "shift": Q.kCGEventFlagMaskShift}.get(m, 0)
-        for down in (True, False):
-            ev = Q.CGEventCreateKeyboardEvent(None, code, down)
+        held, own = 0, {"cmd": (55, Q.kCGEventFlagMaskCommand), "ctrl": (59, Q.kCGEventFlagMaskControl),
+                        "alt": (58, Q.kCGEventFlagMaskAlternate), "shift": (56, Q.kCGEventFlagMaskShift)}
+
+        def press(key, down, char=""):
+            ev = Q.CGEventCreateKeyboardEvent(None, key, down)
             if char:  # shift+6 is meant as a US keyboard's ^
                 Q.CGEventKeyboardSetUnicodeString(ev, 1, char)
-            Q.CGEventSetFlags(ev, flags if down else 0)
+            Q.CGEventSetFlags(ev, held)
             self._post(ev)
+
+        mods = [own[m] for m in mods if m in own]
+        try:
+            for key, flag in mods:  # as your fingers do it: apps that read the keyboard themselves wait for ⌘ itself to go down
+                held |= flag
+                press(key, True)
+            press(code, True, char)
+            press(code, False, char)
+        finally:
+            for key, flag in reversed(mods):
+                held &= ~flag
+                press(key, False)
 
     @staticmethod
     def _keys_arrive() -> bool:
@@ -525,12 +702,33 @@ class MacPlatform(Platform):
         Q = self.Q
         return bool(Q.CGEventSourceButtonState(Q.kCGEventSourceStateHIDSystemState, Q.kCGMouseButtonLeft))
 
+    def locked(self):
+        from . import macax
+
+        return macax.locked()
+
+    @contextmanager
+    def lit(self):
+        from Foundation import NSProcessInfo
+
+        info = NSProcessInfo.processInfo()  # as while a film plays: user-initiated, and the display doesn't sleep
+        token = info.beginActivityWithOptions_reason_(0x00FFFFFF | 1 << 40, "Working in your apps")
+        try:
+            yield
+        finally:
+            info.endActivity_(token)
+
     def secure_input(self):
         try:
             carbon = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon")
             return bool(carbon.IsSecureEventInputEnabled())
         except OSError:
             return False
+
+    def at_password(self, app):
+        from . import macax
+
+        return macax.at_password(app)
 
     def activate(self, app):
         """True once the app is in front. macOS 14+ often refuses a background process's request, so this waits
@@ -826,7 +1024,7 @@ def platform() -> Platform:
 def reset() -> None:
     """A new message from you: Argus may act again."""
     with _LOCK:
-        STATE["stop"], STATE["last"], STATE["trail"] = "", None, []
+        STATE.update(stop="", last=None, trail=[], shown="", app="", home={}, rest=REST, went_on=0.0, new_line="", waited=0.0)
 
 
 def stop(why: str) -> None:
@@ -836,17 +1034,19 @@ def stop(why: str) -> None:
 
 
 def _watch_esc() -> None:
-    """Esc twice within a second stops everything. Runs while Argus has used the pointer in the last minute."""
+    """Esc twice within a second stops everything. Runs while a request is being worked on, and for a minute after a step.
+    The display stays on for as long."""
     plat, prev, presses = platform(), False, []
-    while time.time() - STATE["active"] < 60 and not STATE["stop"]:
-        down = plat.esc_down()
-        if down and not prev and not STATE.get("own_keys") and time.time() - STATE.get("own_esc", 0.0) > 0.3:
-            presses = [t for t in presses if time.time() - t < 1.0] + [time.time()]
-            if len(presses) >= 2:
-                stop("you pressed Esc twice")
-                break
-        prev = down
-        time.sleep(0.04)
+    with plat.lit():
+        while (STATE["busy"] or time.time() - STATE["active"] < 60) and not STATE["stop"]:
+            down = plat.esc_down()
+            if down and not prev and not STATE.get("own_keys") and time.time() - STATE.get("own_esc", 0.0) > 0.3:
+                presses = [t for t in presses if time.time() - t < 1.0] + [time.time()]
+                if len(presses) >= 2:
+                    stop("you pressed Esc twice")
+                    break
+            prev = down
+            time.sleep(0.04)
     STATE["esc"] = None
 
 
@@ -863,26 +1063,110 @@ def _yours(x: float, y: float) -> bool:
     return all(abs(x - px) > TAKEOVER_PX or abs(y - py) > TAKEOVER_PX for px, py in ours if px is not None)
 
 
-def check() -> None:
-    """Between steps: did you press Esc twice, or move the mouse away from where Argus left it?"""
+@contextmanager
+def working():
+    """Around a whole request: Esc twice counts for all of it, also while the model thinks for longer than a minute."""
+    STATE["busy"] += 1
+    _awake()
+    try:
+        yield
+    finally:
+        STATE["busy"] -= 1
+
+
+def unlocked() -> bool:
+    """Wait while the screen is locked: nothing can be seen or clicked, and what Argus types would go into the password field.
+    True when it had to wait. After LOCKED_WAIT it's over: nobody wants the pointer to move by itself when they come back later."""
+    plat, t0 = platform(), time.time()
+    if not plat.locked():
+        return False
+    overlay.action(None, None, "Waiting until you unlock the screen", "wait", app=STATE["app"])
+    while plat.locked() and time.time() - t0 < LOCKED_WAIT:
+        if STATE["stop"]:
+            raise _stopped()
+        STATE["active"] = time.time()
+        time.sleep(0.2)
+    STATE["waited"] += time.time() - t0
+    if time.time() - t0 >= LOCKED_WAIT:  # also when it slept meanwhile
+        stop("the screen was locked")
+        raise _stopped()
+    STATE["last"], STATE["trail"], STATE["new_line"] = None, [], ""
+    time.sleep(0.8)  # the windows come back
+    return True
+
+
+def _stopped() -> Stopped:
+    e = Stopped(f"Stopped: {STATE['stop']}. Argus won't touch the screen again until you send a message.")
+    e.short = f"Stopped: {STATE['stop']}."
+    return e
+
+
+def check() -> bool:
+    """Between steps: did you press Esc twice, or take the mouse? Then Argus keeps its hands off until you've let go of it, and goes on.
+    True when it has waited: things may have moved meanwhile."""
     if STATE["stop"]:
-        raise Stopped(f"Stopped: {STATE['stop']}. Argus won't touch the screen again until you send a message.")
-    last = STATE["last"]
-    if last:
-        try:
+        raise _stopped()
+    if unlocked():
+        STATE["acted"] = time.time()
+        raise Disturbed("the screen was locked for a while, so the app may look different now: look at it again before you go on")
+    if not STATE["last"]:
+        return False
+    try:
+        x, y = platform().cursor()
+        if _yours(x, y):  # look twice: in a busy app the pointer arrives a moment after Argus moved it
+            time.sleep(0.05)
             x, y = platform().cursor()
-            if _yours(x, y):  # look twice: in a busy app the pointer arrives a moment after Argus moved it
-                time.sleep(0.05)
-                x, y = platform().cursor()
+    except DesktopError:
+        return False
+    if not _yours(x, y):
+        return False
+    _wait_for_you(x, y)
+    return True
+
+
+def _wait_for_you(x: float, y: float) -> None:
+    """You have the mouse. Wait until it has been still for a moment, and a little longer after a click or a key."""
+    plat, t0, app = platform(), time.time(), STATE["app"]
+    if t0 - STATE["went_on"] > 20:
+        STATE["rest"] = REST
+    idle = plat.since_you("move")  # you may have let go of it long ago, while the model was thinking
+    still, shown = t0 - (idle if idle < 3600 else 0.0), False
+    while True:
+        now = time.time()
+        if now - still >= STATE["rest"] and min(plat.since_you("click"), plat.since_you("key")) >= REST_CLICK and not plat.button_down():
+            break
+        if not shown and now - t0 > 0.15:  # not for a pointer that was only pushed aside
+            shown = True
+            overlay.action(None, None, "Waiting while you use the mouse", "wait", app=app)
+        if now - t0 > PATIENCE:
+            stop("you were using the mouse, so I left it to you")
+        if STATE["stop"]:
+            raise _stopped()
+        STATE["active"] = now  # Esc twice still counts
+        time.sleep(0.04)
+        try:
+            x2, y2 = plat.cursor()
         except DesktopError:
-            return
-        if _yours(x, y):
-            stop("you moved the mouse, so control went back to you")
-            raise Stopped("Stopped: you moved the mouse, so control went back to you. Argus won't touch the screen "
-                          "again until you send a message.")
+            break
+        if abs(x2 - x) > 1 or abs(y2 - y) > 1:
+            x, y, still = x2, y2, time.time()
+    STATE["last"], STATE["trail"], STATE["new_line"] = None, [], ""  # until Argus uses it again the mouse is yours, wherever you move it
+    STATE["waited"] += time.time() - t0
+    if shown:  # you're using it a lot: more time for you before Argus goes on
+        STATE["rest"], STATE["went_on"] = min(STATE["rest"] * 2, 8.0), time.time()
+    if app and _seen_at(app) and plat.touched(app, _seen_at(app)):
+        STATE["acted"] = time.time()
+        raise Disturbed(f"the user clicked or typed in {app} meanwhile, so it may look different now: look at it again before you go on")
 
 
-def _glide(x: float, y: float) -> None:
+def _seen_at(app: str) -> float:
+    """When the model last saw this app's window, or Argus last did something in it."""
+    k = desktopctl._key(app)
+    return max(STATE["acted"], getattr(_SHOTS.get(k), "at", 0.0), float((desktopctl._TREES.get(k) or {}).get("at") or 0.0))
+
+
+def _glide(x: float, y: float) -> bool:
+    """Move the pointer there so your eye can follow. False when you took the mouse on the way: then it isn't there."""
     plat, secs = platform(), SPEEDS[settings()["pointer_speed"]]
     if secs:
         try:
@@ -899,21 +1183,90 @@ def _glide(x: float, y: float) -> None:
             time.sleep(secs / n)
             STATE["last"], STATE["trail_at"] = at, time.time()
             STATE["trail"].append(at)
-            check()
+            if check():
+                return False
     plat.move(x, y)
     STATE["last"], STATE["trail_at"] = (x, y), time.time()
+    return not check()
+
+
+def _rest(x: float, y: float) -> bool:
+    """Let the pointer rest there for a moment before a button goes down, as a hand does. An app that draws its own window looks at what is
+    under the pointer when the pointer moves, and with the first move it only lets go of what was there before: a press that comes along with
+    that one hits nothing, and the click is lost. False when you took the mouse meanwhile."""
+    plat = platform()
+    for at in ((x + 1, y), (x, y)):
+        time.sleep(0.04)
+        if check():  # you took it: don't pull it back out of your hand
+            return False
+        plat.move(*at)
+        STATE["last"], STATE["trail_at"] = at, time.time()
+    time.sleep(0.03)
+    return not check()
+
+
+def _press(plat: Platform, x: float, y: float, which: str = "left", count: int = 1) -> None:
+    for c in range(1, count + 1):
+        plat.button(x, y, True, which, c)
+        time.sleep(0.03)  # an app that looks at the button once for each picture it draws would miss a shorter press
+        plat.button(x, y, False, which, c)
+        time.sleep(0.03)
+
+
+def _like_a_button(label: str) -> bool:
+    """Whether words read from the picture at a spot are worth showing you as what is clicked: a piece of code there isn't."""
+    return bool(re.fullmatch(r"\w[\w .,:&/+%'’()…#-]*", label.strip())) and not desktopctl.is_code(label) and bool(eyes.letters(label))
+
+
+def point_again(app: str, plat: Platform) -> None:
+    """Apps that draw their own window (3D, editors, games) give keys to the part under the pointer. If you moved it since Argus clicked
+    there, it goes back to that spot before anything is typed."""
+    home = STATE["home"].get(desktopctl._key(app))
+    try:
+        x, y = plat.cursor() if home else (0.0, 0.0)
+    except DesktopError:
+        return
+    if home and (abs(x - home[0]) > TAKEOVER_PX or abs(y - home[1]) > TAKEOVER_PX) and not plat.knows_cursor(app):
+        for _ in range(5):
+            if _glide(*home):
+                break
+
+
+def in_front_again(app: str, plat: Platform) -> None:
+    """You went to another app while Argus waited: fetch this one again for what is still to be done in it."""
+    if plat.front_is(app) is False:
+        with plat.front(app, give_back=False):
+            pass
+
+
+def _point(app: str, s: dict, plat: Platform, show=None, approved: set | None = None) -> tuple[float, float]:
+    """Bring the pointer to where a step happens. If you take the mouse on the way, things may have moved: then Argus looks again where
+    that spot is, and starts over. approved: the labels you said yes to, for a step that presses something."""
+    for _ in range(6):
+        x, y, what = _target(app, s)
+        _guard_spot(app, x, y, what)
+        label = (what.get("label") or "").strip()
+        if approved is not None and desktopctl.CONSEQUENTIAL.search(label) and label[:60] not in approved:
+            raise DesktopError(f"stopped before pressing \"{label[:60]}\": that one needs your OK. Use desktop_click_at for it on its own")
+        if show:
+            show(x, y, label if not what.get("read") or _like_a_button(label) else "")
+        if _glide(x, y) and (s["op"] == "scroll" or _rest(x, y)):
+            return x, y
+        in_front_again(app, plat)
+    raise Disturbed("the user keeps using the mouse, so this wasn't done")
 
 
 # --------------------------------------------------------------------------- steps
 
 POINTER_OPS = ("click", "double", "right", "move", "drag", "scroll")
-STEP = re.compile(r"^\s*(click|double|right|move|drag|scroll|type|key|wait|press|open|menu|select)\b\s*(.*)$", re.I | re.S)
+STEP = re.compile(r"^\s*(click|double|right|move|drag|curve|scroll|type|key|wait|press|open|menu|select)\b\s*(.*)$", re.I | re.S)
+MAX_SPOTS = 200  # in one stroke
 
 
 def parse(steps: str | list) -> list[dict]:
     """Steps as lines ("open ~/note.txt", "menu File > Save", "click 412 230", "type Hello", "key cmd+s",
     "click [0.3.1]", "type [0.2] Hello", "drag 10 20 300 20", "scroll 400 300 5", "wait 1") or as a JSON list of
-    {"do": ..., ...}."""
+    {"do": ..., ...}. A drag through more than two spots is one stroke, "curve" the same as a smooth line."""
     if isinstance(steps, str) and steps.strip().startswith("["):
         try:
             steps = json.loads(steps)
@@ -931,6 +1284,8 @@ def parse(steps: str | list) -> list[dict]:
                 raw = {**raw, "path": " > ".join(str(x) for x in raw["path"])}
             if isinstance(raw.get("names"), list):
                 raw = {**raw, "text": ", ".join(json.dumps(str(x), ensure_ascii=False) for x in raw["names"])}
+            if isinstance(raw.get("points"), list):  # a stroke: [[10, 20], [30, 40]]
+                raw = {**raw, "text": " ".join(str(n) for p in raw["points"] for n in (p if isinstance(p, list) else [p]))}
             raw = " ".join([str(raw.get("do") or raw.get("action") or "")] + [str(raw[k]) for k in ("element", "x", "y", "x2", "y2", "amount", "keys", "text", "seconds", "file", "path") if k in raw])
         m = STEP.match(str(raw))
         if not m:
@@ -944,10 +1299,14 @@ def parse(steps: str | list) -> list[dict]:
             if len(nums) < 2:
                 raise DesktopError(f"{op} needs x and y: {raw!r}")
             out.append({"op": op, "x": nums[0], "y": nums[1]})
-        elif op == "drag":
-            if len(nums) < 4:
-                raise DesktopError(f"drag needs x1 y1 x2 y2: {raw!r}")
-            out.append({"op": "drag", "x": nums[0], "y": nums[1], "x2": nums[2], "y2": nums[3]})
+        elif op in ("drag", "curve"):
+            spots = list(zip(nums[::2], nums[1::2]))
+            if len(spots) < 2:
+                raise DesktopError(f"{op} needs x1 y1 x2 y2, or more spots: {str(raw)[:80]!r}")
+            if len(spots) > MAX_SPOTS:
+                raise DesktopError(f"at most {MAX_SPOTS} spots in one stroke: make several")
+            (x, y), *via, (x2, y2) = spots
+            out.append({"op": "drag", "x": x, "y": y, "x2": x2, "y2": y2, **({"via": via, "smooth": op == "curve"} if via else {})})
         elif op == "scroll":
             if len(nums) < 3:
                 raise DesktopError(f"scroll needs x y and an amount (+ down, - up): {raw!r}")
@@ -996,8 +1355,8 @@ def _target(app: str, step: dict) -> tuple[float, float, dict]:
             said = eyes.at(s.labels(), (x - s.x) * s.iw / s.w, (y - s.y) * s.ih / s.h)
         except DesktopError:
             said = ""
-        if said:
-            what = {**what, "label": said}
+        if said or what.get("role") in ("AXWindow", "AXWebArea"):  # these have a title: it doesn't say what is at this spot
+            what = {**what, "label": said, "read": True}
     return x, y, what
 
 
@@ -1011,17 +1370,18 @@ def _guard_spot(app: str, x: float, y: float, what: dict) -> None:
             raise DesktopError(f"that spot is on {other}, not {app} (something moved or is in front): look again")
 
 
-def preview(app: str, steps: list[dict]) -> list[str]:
-    """What the steps would do, in words, with the label of what each click lands on (for the approval card)."""
+def preview(app: str, steps: list[dict], spots: bool = False) -> list[str]:
+    """What the steps would do, in words, with the label of what each click lands on (for the approval card). spots: with the position
+    where nothing says what is there (for the model, which gave it)."""
     out = []
     for s in steps:
         if s["op"] in ("click", "double", "right") and "x" in s:
             try:
                 x, y, what = _target(app, s)
-                label = (what.get("label") or what.get("role", "").replace("AX", "").lower() or "a spot").strip()
+                label = (what.get("label") or "").strip()
             except DesktopError:
-                label = "a spot"
-            out.append(f"{s['op']} \"{label[:40]}\"")
+                label = ""
+            out.append(f"{s['op']} \"{label[:40]}\"" if label else f"{s['op']} at {s['x']:.0f} {s['y']:.0f}" if spots else f"{s['op']} a spot")
         elif s["op"] in ("click", "double", "right"):
             out.append(f"{s['op']} \"{(desktopctl.label_of(app, s['element']) or s['element'])[:40]}\"")
         elif s["op"] == "type":
@@ -1031,7 +1391,7 @@ def preview(app: str, steps: list[dict]) -> list[str]:
         elif s["op"] == "key":
             out.append(f"press {s['keys']}")
         elif s["op"] in ("drag", "scroll"):
-            out.append(s["op"])
+            out.append("draw a line" if s.get("via") else s["op"])
         elif s["op"] == "open":
             out.append(f"open {Path(s['file']).name}" if s.get("file") else f"open {app}")
         elif s["op"] == "menu":
@@ -1096,6 +1456,8 @@ def review(tool: str, args: dict, tainted: bool) -> tuple[str, str] | None:
     words = "; ".join(preview(app, steps))[:300]
     if risky:
         _APPROVED[_call_id(app, steps)] = set(risky)  # only used if you say yes
+        if len(steps) == 1 and steps[0]["op"] == "type":
+            return "ask", desktopctl.ask_to_type(app, steps[0]["text"], why)
         extra = why or ("" if len(steps) == 1 else f"includes \"{risky[0]}\"")  # one step says it already
         return "ask", f"{words} in {app}" + (f" ({extra})" if extra else "")
     return None
@@ -1116,13 +1478,15 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
     give_back=False keeps the app in front afterwards (a picture of it comes next)."""
     _need_screen(app) if any("x" in s for s in steps) else desktopctl._need(app)
     approved = _APPROVED.pop(_call_id(app, steps), set())
-    plat, done = platform(), []
+    plat, done, STATE["app"] = platform(), [], app
     _awake()
     check()
     overlay.acting(app)
     lead = 0  # opening the document comes first: the app may not be running before it
     while lead < len(steps) and steps[lead]["op"] == "open":
         lead += 1
+    if not lead:
+        in_view(app, plat)
     rest = steps[lead:]
     pointer = any(s["op"] in POINTER_OPS and "element" not in s for s in rest)
     keys = any(s["op"] == "key" and not plat.may_be_quiet(s["keys"]) for s in rest)
@@ -1142,6 +1506,44 @@ def run(app: str, steps: list[dict], give_back: bool = True) -> list[str]:
     return done
 
 
+def _typing(text: str) -> tuple[str, str]:
+    """What the screen says while this is typed, and what kind of step that is."""
+    lines, said = sum(1 for x in text.splitlines() if x.strip()), " ".join(text.split())
+    code = desktopctl.is_code(text)
+    if lines > 2:
+        return f"Writing {lines} lines of {'code' if code else 'text'}", "code" if code else "type"
+    return f"Typing {chr(8220)}{said[:30]}{'…' if len(said) > 30 else ''}{chr(8221)}", "code" if code else "type"
+
+
+def in_view(app: str, plat: Platform | None = None) -> None:
+    """You asked for this work, so you get to see it: the app comes to the front when Argus starts in it, and stays there. Only
+    once: if you go to another app meanwhile, that's where you want to be."""
+    if STATE["shown"] != app:
+        STATE["shown"] = app
+        if overlay.settings()["overlay"] and overlay.JOB["via"] != "agent":
+            (plat or platform()).show(app)
+
+
+def place_of(app: str, s: dict, plat: Platform | None = None) -> tuple[float | None, float | None]:
+    """Where on the screen a step without coordinates happens: (None, None) if that can't be told, or nobody sees it."""
+    return (overlay.connected() and (plat or platform()).spot(app, s)) or (None, None)
+
+
+def _show_control(app: str, s: dict, plat: Platform) -> None:
+    """Say which control this step is for, and where it is when you can see the window."""
+    el = desktopctl.seen_control(app, s["element"]) or {}
+    spot, label = el.get("frame") or (), str(el.get("name") or el.get("description") or "")[:40]
+    x, y = place_of(app, s, plat)
+    if x is None and len(spot) == 4 and plat.front_is(app):
+        x, y = spot[0] + spot[2] / 2, spot[1] + spot[3] / 2
+    if s["op"] == "type":
+        said, kind = _typing(s["text"])
+        overlay.action(x, y, said + (f" in “{label}”" if label else ""), kind)
+    else:
+        overlay.action(x, y, ("Right-clicking" if s["op"] == "right" else "Clicking") + (f" “{label}”" if label else " here" if x is not None else " a control"),
+                       "click")
+
+
 def _told(how) -> str:
     """What typing did, when it was more than typing ("Went to ~/Documents and filled in the name"), or ""."""
     return how if isinstance(how, str) and how[:1].isupper() else ""
@@ -1149,84 +1551,81 @@ def _told(how) -> str:
 
 def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: list[str], borrowed: bool = False,
            start: int = 1) -> None:
-    """borrowed: the app was brought in front for the whole batch, so if it isn't any more, you switched away (stop).
-    start: the number of the first of these steps in the batch."""
+    """borrowed: the app was brought in front for the whole batch. start: the number of the first of these steps in the batch."""
     for n, s in enumerate(steps, start):
-        check()
         op = s["op"]
         said = ""  # what the step did, when that says more than the step itself ("Saved note.txt")
         try:
+            if check() and borrowed:
+                in_front_again(app, plat)
             if op in ("click", "double", "right") and "element" in s:
                 if op == "double" and desktopctl.finder_opens(app, "double", s["element"]) and f"open [{s['element']}]" not in approved:
                     raise DesktopError(f"stopped: {desktopctl.finder_opens(app, 'double', s['element'])}, so that one needs your OK")
+                _show_control(app, s, plat)
                 said = _told(desktopctl.act("click", app, element=s["element"], how=op).get("how"))
-            elif op in ("click", "double", "right", "move"):
-                x, y, what = _target(app, s)
-                _guard_spot(app, x, y, what)
-                label = (what.get("label") or "").strip()
-                if op != "move" and desktopctl.CONSEQUENTIAL.search(label) and label[:60] not in approved:
-                    raise DesktopError(f"stopped before pressing \"{label[:60]}\": that one needs your OK. Use "
-                                       f"desktop_click_at for it on its own")
-                if op != "move":
-                    overlay.action(x, y, f"{'Right-clicking' if op == 'right' else 'Clicking'} "
-                                         f"{chr(8220) + label[:40] + chr(8221) if label else 'here'}")
-                _glide(x, y)
-                check()
-                if op != "move":
-                    which, count = ("right", 1) if op == "right" else ("left", 2 if op == "double" else 1)
-                    for c in range(1, count + 1):
-                        plat.button(x, y, True, which, c)
-                        plat.button(x, y, False, which, c)
-                        time.sleep(0.03)
-                STATE["last"] = (x, y)
+            elif op == "move":
+                STATE["last"] = STATE["home"][desktopctl._key(app)] = _point(app, s, plat)
+            elif op in ("click", "double", "right"):
+                verb = "Right-clicking" if op == "right" else "Clicking"
+                x, y = _point(app, s, plat, lambda x, y, label: overlay.action(
+                    x, y, f"{verb} {chr(8220)}{label[:40]}{chr(8221)}" if label else f"{verb} in {app}", "click", mouse=True), approved)
+                _press(plat, x, y, *(("right", 1) if op == "right" else ("left", 2 if op == "double" else 1)))
+                STATE["last"] = STATE["home"][desktopctl._key(app)] = (x, y)
             elif op == "drag":
-                x, y, what = _target(app, s)
-                _guard_spot(app, x, y, what)
                 x2, y2 = _shot(app).to_screen(s["x2"], s["y2"])
-                overlay.action(x2, y2, "Dragging here")
-                _glide(x, y)
+                for p in s.get("via", ()):  # refuse a spot outside the window before the line has begun
+                    _shot(app).to_screen(*p)
+                x, y = _point(app, s, plat, lambda *_: overlay.action(
+                    x2, y2, *(("Drawing", "draw") if s.get("via") else ("Dragging here", "drag")), mouse=True))
+                if s.get("via"):  # on the way there the window may have moved
+                    x2, y2 = _shot(app).to_screen(s["x2"], s["y2"])
+                    way, pause = _stroke([(x, y), *(_shot(app).to_screen(*p) for p in s["via"]), (x2, y2)], s.get("smooth")), 0.005
+                else:
+                    way, pause = [(x + (x2 - x) * i / 12, y + (y2 - y) * i / 12) for i in range(1, 13)], 0.015
                 plat.button(x, y, True)
-                steps_n = 12
-                for i in range(1, steps_n + 1):
-                    plat.drag_to(x + (x2 - x) * i / steps_n, y + (y2 - y) * i / steps_n)
-                    time.sleep(0.015)
-                plat.button(x2, y2, False)
+                try:
+                    for at in way:
+                        if STATE["stop"]:
+                            break
+                        plat.drag_to(*at)
+                        time.sleep(pause)
+                finally:  # whatever happens, the button doesn't stay down
+                    plat.button(*(at if STATE["stop"] else (x2, y2)), False)
+                if STATE["stop"]:
+                    raise _stopped()
                 time.sleep(0.08)
                 try:  # many apps put the pointer back where a drag began (sliders, 3D views)
                     STATE["last"] = plat.cursor()
                 except DesktopError:
                     STATE["last"] = (x2, y2)
+                STATE["home"][desktopctl._key(app)] = STATE["last"]
             elif op == "scroll":
-                x, y, what = _target(app, s)
-                _guard_spot(app, x, y, what)
-                _glide(x, y)
+                x, y = _point(app, s, plat, lambda x, y, _: overlay.action(
+                    x, y, f"Scrolling {'down' if s['amount'] > 0 else 'up'}", "scroll", mouse=True))
                 plat.scroll(x, y, s["amount"])
+                STATE["home"][desktopctl._key(app)] = (x, y)
             elif op == "type":
                 text = s["text"]
                 if security.find_secret(text):
                     raise DesktopError("refused: the text contains a secret")
                 if "\n" in text and desktopctl.is_one_of(app, desktopctl.CHAT_APPS) and LINE_BREAK not in approved:
                     raise DesktopError("stopped before typing a line break: it sends the message, so that needs your OK")
-                if desktopctl.runs_there(app, text) and not {CODE, "typing"} & approved:
-                    raise DesktopError(f"stopped before typing code in {app}: {desktopctl.runs_there(app, text)}, so that needs your OK. "
+                if desktopctl.code_risk(app, text) and not {CODE, "typing"} & approved:
+                    raise DesktopError(f"stopped before typing code in {app}: {desktopctl.code_risk(app, text)}, so that needs your OK. "
                                        "Do it in a desktop_do of its own")
                 if desktopctl.place_risk(app, text) and "typing" not in approved:
                     raise DesktopError(f"stopped before typing that path: {desktopctl.place_risk(app, text)}, so that needs your OK. "
                                        "Do it in a desktop_do of its own")
                 if "element" in s:
+                    _show_control(app, s, plat)
                     said = _told(desktopctl.act("type", app, text=text, element=s["element"]).get("how"))
                 else:
-                    if plat.secure_input():
+                    if plat.at_password(app):
                         raise DesktopError("refused: a password field has the keyboard (Argus never types there)")
-                    said = " ".join(text.split())
-                    overlay.action(None, None, f"Typing {chr(8220)}{said[:30]}{'…' if len(said) > 30 else ''}{chr(8221)}")
-                    said = ""
-                    STATE["own_keys"] = True
-                    try:
-                        said = _told(plat.type_into(app, text))
-                    finally:
-                        STATE["own_keys"] = False
+                    overlay.action(*place_of(app, s, plat), *_typing(text))
+                    said = _told(plat.type_into(app, text))
             elif op == "open":
+                overlay.action(None, None, f"Opening {Path(s['file']).name if s.get('file') else app}", "open")
                 r = desktopctl.act("open", app, **({"file": s["file"]} if s.get("file") else {}))
                 if s.get("file") and r.get("window") == "":  # never type into a document that was open before
                     raise DesktopError("it opened, but its window didn't come up yet (it may still be loading). "
@@ -1236,22 +1635,24 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 if desktopctl.menu_why(app, s["path"]) is not None and label[:60] not in approved:
                     raise DesktopError(f"stopped before choosing \"{label[:60]}\": that one needs your OK. Use "
                                        f"desktop_menu for it on its own")
-                overlay.action(None, None, f"Choosing {label[:40]}")
+                overlay.action(*place_of(app, s, plat), f"Choosing {' › '.join(s['path'])[:60]}", "menu")
                 said = desktopctl.act("menu", app, path=s["path"]).get("how") or ""
                 desktopctl.remember_menu(app, s["path"])
             elif op == "select":
-                overlay.action(None, None, f"Selecting {chr(8220)}{s['names'][0][:30]}{chr(8221)}" + (f" and {len(s['names']) - 1} more" if len(s["names"]) > 1 else ""))
+                overlay.action(None, None, f"Selecting {chr(8220)}{s['names'][0][:30]}{chr(8221)}" + (f" and {len(s['names']) - 1} more" if len(s["names"]) > 1 else ""), "select")
                 said = desktopctl.act("select", app, names=s["names"]).get("how") or ""
             elif op == "key":
                 risk = desktopctl.key_risk(app, s["keys"])  # again now: a dialog may have opened since it was reviewed
                 if risk and f"press {s['keys']}" not in approved:
                     raise DesktopError(f"stopped before pressing {s['keys']}: {risk}, so that one needs your OK. Use "
                                        "desktop_key for it on its own")
+                overlay.action(None, None, f"Pressing {''.join(overlay.caps(s['keys']))}", "key", s["keys"])
                 saved = plat.saving(app, s["keys"])
                 said = plat.quiet_key(app, s["keys"])
                 if not said:  # not a cursor move or save that could be done with the app left where it is
-                    # This key needs the front after all: borrow it for just this key, unless the batch already had it.
-                    with nullcontext() if borrowed else plat.front(app, give_back=True):
+                    # This key needs the front after all: borrow it for just this key, unless the batch already has it.
+                    with nullcontext() if borrowed and plat.front_is(app) is not False else plat.front(app, give_back=True):
+                        point_again(app, plat)
                         if plat.front_is(app) is False:  # keys go to whatever is in front: never to the wrong app
                             raise _not_front(app)
                         STATE["own_keys"] = True
@@ -1264,6 +1665,8 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 if saved:
                     said = saved()
             elif op == "wait":
+                if s["seconds"] > 1:
+                    overlay.action(None, None, f"Waiting for {app}", "wait")
                 end = time.time() + s["seconds"]
                 while time.time() < end:
                     check()
@@ -1271,11 +1674,40 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
         except Stopped:
             raise
         except DesktopError as e:
-            raise DesktopError(f"step {n} ({preview(app, [s])[0] if s else op}): {e}. Done before it: "
-                               f"{'; '.join(done) or 'nothing'}") from None
-        done.append(said[:1].lower() + said[1:] if said else preview(app, [s])[0] if op not in ("move", "wait") else op)
+            raise (Disturbed if isinstance(e, Disturbed) else DesktopError)(
+                f"step {n} ({(preview(app, [s], True) or [op])[0]}): {e}. Done before it: {'; '.join(done) or 'nothing'}") from None
+        done.append(said[:1].lower() + said[1:] if said else preview(app, [s], True)[0] if op not in ("move", "wait") else op)
+        if op != "wait":
+            began = op == "key" and s["keys"].strip().lower() in ("return", "enter") or op == "type" and s["text"].endswith("\n")
+            STATE["new_line"] = desktopctl._key(app) if began else ""
         STATE["active"] = STATE["acted"] = time.time()
         time.sleep(0.06 if op in POINTER_OPS else 0.02)  # let the app draw before the next step
+
+
+def _stroke(spots: list[tuple], smooth: bool = False) -> list[tuple[float, float]]:
+    """The way through these spots in small moves, as a hand draws it: straight from one to the next, or as one smooth line that
+    goes through all of them. A line that ends where it began is closed without a corner; a spot given twice is a corner."""
+    near = lambda a, b: math.dist(a, b) < 0.5
+    closed = smooth and len(spots) > 3 and near(spots[0], spots[-1])
+    lead = lambda a, b, c: tuple((c[k] - a[k]) * math.dist(b, c) / ((math.dist(a, b) + math.dist(b, c)) or 1) for k in (0, 1))
+    out = []
+    for i, (a, b) in enumerate(zip(spots, spots[1:])):
+        if near(a, b):
+            continue
+        n = max(2, round(math.dist(a, b) / 7))
+        if smooth:  # each piece leaves and arrives in the direction of the spots on either side
+            before = spots[i - 1] if i else spots[-2] if closed else a
+            after = spots[i + 2] if i + 2 < len(spots) else spots[1] if closed else b
+            u = lead(before, a, b)
+            v = lead(after, b, a)
+        for k in range(1, n + 1):
+            t = k / n
+            if smooth:
+                h = (2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t, 3 * t**2 - 2 * t**3, t**2 - t**3)
+                out.append(tuple(h[0] * a[j] + h[1] * u[j] + h[2] * b[j] + h[3] * v[j] for j in (0, 1)))
+            else:
+                out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+    return out
 
 
 def _lines_in(app: str) -> list[str]:
@@ -1288,22 +1720,26 @@ def _lines_in(app: str) -> list[str]:
 
 def type_lines(plat: Platform, text: str, app: str = "") -> None:
     """Type a longer text key by key where the cursor is, for windows that don't say what they hold. An editor that indents
-    new lines by itself would indent code twice, so what it put there is taken away first. With `app`, it makes sure that the
-    beginning shows up as text before it types the rest: elsewhere every letter could be a shortcut. Stops when you take over."""
-    before, lines = "", text.replace("\r\n", "\n").split("\n")
+    new lines by itself would indent code twice, so what it put there is taken away first, also where a Return
+    before it began a line below indented code. With `app`, it makes sure that the beginning shows up as text before it types the rest:
+    elsewhere every letter could be a shortcut. Waits while you use the mouse."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    before = None  # the line above, once it's known how far in it stands: the first one goes on from what is there already
+    fresh = bool(app) and STATE["new_line"] == desktopctl._key(app)
     first = next((k for k, x in enumerate(lines) if x.strip()), 0)
-    head = lines[first][:14]
+    head = lines[first].strip()[:14]
     was = _lines_in(app) if app and settings()["screen"] and len(eyes.letters(head)) >= 5 else []
     for n, line in enumerate(lines):
         if n:
-            check()
+            if check() and app:
+                in_front_again(app, plat)
+                point_again(app, plat)
             plat.key("return")
-            if before[:1] in (" ", "\t") or before.rstrip()[-1:] in (":", "{", "(", "[", ","):
-                plat.type_text(" ")  # so there is something to take away even when it didn't indent
-                plat.key("cmd+backspace" if sys.platform == "darwin" else "ctrl+backspace")
+        indented = (n or fresh) and n >= first and (
+            before is None or before[:1] in (" ", "\t") or before.rstrip()[-1:] in (":", "{", "(", "[", ","))
         if n == first and was:
+            head = head if indented else line[:14]
             plat.type_text(head)
-            line = line[len(head):]
             for _ in range(4):
                 time.sleep(0.15)
                 STATE["acted"] = time.time()
@@ -1314,9 +1750,21 @@ def type_lines(plat: Platform, text: str, app: str = "") -> None:
                 raise DesktopError(f"\"{head.strip()}\" doesn't show up as text in the window, so Argus stopped there: what has the keyboard "
                                    "isn't a text field or editor. Those first keys may have worked as shortcuts: look, undo if "
                                    "something changed, click into the editor, then type it again")
+            if indented:
+                for _ in head:
+                    plat.key("backspace")
+            else:
+                line = line[len(head):]
+        if indented:
+            plat.type_text(" ")  # so there is something to take away even when it didn't indent
+            plat.key("cmd+backspace" if sys.platform == "darwin" else "ctrl+backspace")
         for i in range(0, len(line), 60):  # short pieces go as one key press for each character
+            if i and check() and app:  # a paragraph is one long line: you can stop or interrupt that too
+                in_front_again(app, plat)
+                point_again(app, plat)
             plat.type_text(line[i:i + 60])
-        before = lines[n] if lines[n].strip() else before
+        if (n or fresh) and lines[n].strip():
+            before = lines[n]
 
 
 class Hold:
@@ -1330,12 +1778,14 @@ class Hold:
         """Do one parsed step and say what was done."""
         _need_screen(app) if "x" in s else desktopctl._need(app)
         approved = _APPROVED.pop(_call_id(app, [s]), set())
-        plat, done = platform(), []
+        plat, done, STATE["app"] = platform(), [], app
         _awake()
         check()
+        if self._ctx is not None and (self.app != app or plat.front_is(app) is False):
+            self.release()  # you went to another app meanwhile: fetched again below, and then the front goes back to where you are now
         overlay.acting(app)
-        if self.app and self.app != app:
-            self.release()
+        if s["op"] != "open":
+            in_view(app, plat)
         if self._ctx is None and (
                 (s["op"] in POINTER_OPS and "element" not in s) or (s["op"] == "key" and not plat.may_be_quiet(s["keys"]))
                 or (s["op"] == "type" and "element" not in s and not plat.background_typing)):
@@ -1343,13 +1793,6 @@ class Hold:
             ctx.__enter__()
             self.app, self._ctx = app, ctx
             time.sleep(0.03 if plat.front_is(app) else 0.12)
-        el = desktopctl.seen_control(app, s["element"]) if "element" in s else None
-        spot = (el or {}).get("frame") or ()
-        if len(spot) == 4 and plat.front_is(app):  # show where, when you can see the window
-            label = str(el.get("name") or el.get("description") or "")[:40]
-            overlay.action(spot[0] + spot[2] / 2, spot[1] + spot[3] / 2,
-                           ("Typing" if s["op"] == "type" else "Clicking") + (f" in “{label}”" if s["op"] == "type" and label
-                                                                              else f" “{label}”" if label else " here"))
         _steps(app, [s], approved, plat, done, borrowed=self._ctx is not None)
         return done[0] if done else s["op"]
 
@@ -1380,7 +1823,12 @@ def look(app: str, screen: bool = False) -> str:
     parts = [text]
     if screen or named < 8:
         if settings()["screen"]:
-            parts.append(_image_note(capture(app)))
+            try:
+                parts.append(_image_note(capture(app)))
+            except DesktopError as e:
+                if screen or not named:
+                    raise
+                parts.append(f"(No picture: {e})")  # what can be read is something to go by
         else:
             parts.append(("Few controls can be read here. " if named < 8 else "")
                          + "Seeing the screen is off (Settings → Desktop apps), so I can't look.")
@@ -1396,6 +1844,7 @@ def desktop_look(app: str, screen: bool = False) -> str:
         app: the app's name as desktop_apps shows it
         screen: also take a screenshot (positions for desktop_do are in its pixels)
     """
+    overlay.looking(app)
     return desktopctl._safe(lambda: look(app, bool(screen)))
 
 
@@ -1410,7 +1859,7 @@ def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
         key cmd+down · type Hello there (where the cursor is; \\n starts a new line) · type [0.2] Hello (into that
         field)
         select "photo-*", "notes.txt" (in a list, by what they say; or words in a text) · click [0.3.1]
-        click 412 230 · double 412 230 · right 412 230 · drag 100 200 400 200 · scroll 400 300 5 (+ down, - up)
+        click 412 230 · double 412 230 · right 412 230 · drag 100 200 400 200 (more spots: one stroke through all of them) · curve 100 200 150 160 200 200 (one smooth line through its spots) · scroll 400 300 5 (+ down, - up)
         wait 1
     [id] is a control from desktop_read or desktop_look. x y are pixels in the latest desktop_look picture of this
     app; those steps need "screen and pointer" on in Settings. Example, adding a line to a note and saving:
@@ -1420,8 +1869,8 @@ def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
         key cmd+s
     After key cmd+down the cursor is after the last character: start the text with \\n only if the text doesn't
     already end with a line break (most files do), or you leave an empty line.
-    Argus stops if you move the mouse or press Esc twice, and stops before anything that sends, buys, deletes or
-    publishes unless you approved it.
+    Argus waits while the owner uses the mouse, stops when they press Esc twice, and stops before anything that sends, buys,
+    deletes or publishes unless they approved it.
 
     Args:
         app: the app's name

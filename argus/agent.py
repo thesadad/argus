@@ -13,7 +13,8 @@ Both yield the same event dicts:
 
 Security flow for every tool call (LiteLLM backend):
   secret-leak check -> policy (allow/ask/deny) -> taint escalation -> user approval -> run -> redact -> fence
-  -> audit log. Once any untrusted content enters the conversation, the session is "tainted" for good.
+  -> audit log. Outside content stays in the conversation, so the session is "tainted" for good; in your apps Argus
+  remembers where it came from (security.Outside), so writing on in the app it read isn't held against it.
 """
 
 from __future__ import annotations
@@ -51,13 +52,14 @@ class Agent:
         self.approver = approver
         self.messages: list[dict] = []
         self.claude_session: str | None = None
-        self.tainted = False
+        self.outside = security.Outside()  # outside content in this chat, and where it came from
         self._tools_supported = True
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
         self.plan = None  # a plan you approved for this message (plans.py)
         self._acted = False  # acted (beyond reading) since that plan was approved: no hand-over then
-        self.code_ok: set[str] = set()  # the apps you let run code for this message (desktopctl.runs_there)
+        self.yes_to: set[tuple] = set()  # what one yes of yours covers for this message: (app, why you were asked)
         self.app_work: dict = {}  # the app you last had Argus work in, and when (pilot.py): "now make it bold"
+        self.in_apps = False  # working in an app right now
         self.claude_seen = 0  # how many of the messages Claude Code's own session has been part of
         self._nudge = ""  # a one-off line to the model after it replied with nothing (never kept in the chat)
         self.audit = security.AuditLog(skills.store())
@@ -66,6 +68,15 @@ class Agent:
     @property
     def model(self) -> str:
         return self.cfg["model"]
+
+    @property
+    def tainted(self) -> bool:
+        """Whether outside content is part of this chat."""
+        return bool(self.outside)
+
+    @tainted.setter
+    def tainted(self, on: bool) -> None:
+        self.outside = security.Outside(on)
 
     @property
     def is_claude_code(self) -> bool:
@@ -125,6 +136,10 @@ class Agent:
             makers = [t for t in MAKERS if t in enabled]
             base += "\n\n" + SAVE_FILES.format(makers=f", {', '.join(makers)} for documents" if makers else "")
         base += "\n\n" + HONEST_FILES
+        if self.cfg.get("spoken"):
+            from . import voice
+
+            base += "\n\n## Spoken\n" + voice.told(self.cfg)
         return base + ("\n" + prompt_block() if "use_skill" in skills.enabled_skills(self.cfg) else "")
 
     def _user_texts(self, last: int = 3) -> list[str]:
@@ -190,9 +205,13 @@ class Agent:
         attachments = attachments or []
         from . import screenctl
 
-        screenctl.reset()  # a message from you: after a stop (Esc twice, mouse moved) Argus may use the screen again
+        screenctl.reset()  # a message from you: after a stop (Esc twice) Argus may use the screen again
+        if self.approver is not None:  # somebody is waiting for it, unlike with a scheduled task
+            from . import desktopctl
+
+            desktopctl.asked()
         self.plan = None  # a new message needs a new plan
-        self.code_ok = set()  # a yes to code in an app is for one message
+        self.yes_to = set()  # a yes to code in an app, or to typing in a web page, is for one message
         if not attachments:
             from . import pilot
 
@@ -270,8 +289,7 @@ class Agent:
         if ok:
             self._skill_context()
             result = skills.call_skill(u.tool, args)
-            if security.TOOL_RISK.get(u.tool) in security.UNTRUSTED_OUTPUT:
-                self.tainted = True
+            self.outside.read(u.tool, args)
             yield {"type": "tool_result", "name": u.tool, "result": result}
             answer = _plain_result(result)
         else:
@@ -314,26 +332,27 @@ class Agent:
 
     # ------------------------------------------------------------------ policy
     def authorize(self, name: str, args: str) -> tuple[bool, str]:
+        matters = self.outside.matters(name, args)
         if name not in skills.enabled_skills(self.cfg):
             decision, reason = "deny", f"{name} is not one of this agent's tools"
         else:
-            decision, reason = security.decide(name, args, self.cfg, self.tainted)
+            decision, reason = security.decide(name, args, self.cfg, matters)
         approved = decision == "allow"
         if decision == "ask" and self.plan is not None:
             from . import plans
 
-            why = plans.covers(self.plan, name, args, self.tainted)
+            why = plans.covers(self.plan, name, args, matters)
             if why:
                 self.plan.used += 1
                 decision, reason, approved = "plan", why, True
-        code_in = _app_of(args) if decision == "ask" and _only_code(reason) else ""
-        if code_in and code_in in self.code_ok:
-            decision, reason, approved = "plan", f"you let Argus run code in {code_in} for this request", True
+        once = _once(args, reason) if decision == "ask" else None
+        if once and once in self.yes_to:
+            decision, reason, approved = "plan", f"you said yes to that in {_app_of(args)} for this request", True
         if decision == "ask":
-            answer = self.approver(name, args, reason) if self.approver else False
+            answer = self._put(name, args, reason)
             approved = answer is True
-            if approved and code_in:
-                self.code_ok.add(code_in)
+            if approved and once:
+                self.yes_to.add(once)
             if isinstance(answer, str):
                 reason = answer
             elif not self.approver:
@@ -345,6 +364,16 @@ class Agent:
         self.audit.record("tool", tool=name, args=args, decision=decision, approved=approved, reason=reason,
                           tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
         return approved, reason
+
+    def _put(self, name: str, args: str, reason: str) -> "bool | str":
+        """Ask you. The click or the key you answer with is part of the answer: it doesn't mean that you've gone to work in some app."""
+        if self.approver is None:
+            return False
+        from . import desktopctl
+
+        answer = self.approver(name, args, reason)
+        desktopctl.asked()
+        return answer
 
     def _skill_context(self) -> None:
         from . import business
@@ -512,8 +541,7 @@ class Agent:
                     self._skill_context()
                     started = time.time()
                     result = skills.call_skill(name, args)
-                    if security.TOOL_RISK.get(name) in security.UNTRUSTED_OUTPUT:
-                        self.tainted = True
+                    self.outside.read(name, args)
                     shots += skills.pictures_taken(name, result, started)
                     yield {"type": "tool_result", "name": name, "result": result}
                 else:
@@ -591,17 +619,24 @@ class Agent:
                               reason="Claude Code built-in tools are disabled in Argus", tainted=self.tainted, model=self.model)
             return False
         args = json.dumps(tool_input, default=str)
-        self.tainted = self.tainted or bool(seen and seen.get("tainted"))
-        decision, reason = security.decide(name, args, self.cfg, self.tainted, seen)
+        if seen and seen.get("tainted"):
+            self.outside.places |= set(seen.get("places") or ())
+            self.outside.before = self.outside.before or not seen.get("places")
+        matters = self.outside.matters(name, args)
+        decision, reason = security.decide(name, args, self.cfg, matters, seen)
         if decision == "deny":
             self.audit.record("tool", tool=name, args=args, decision=decision, approved=False, reason=reason,
                               tainted=self.tainted, model=self.model)
             return False
         from . import plans
 
-        why = plans.covers(self.plan, name, args, self.tainted, seen) if decision == "ask" else ""
+        why = plans.covers(self.plan, name, args, matters, seen) if decision == "ask" else ""
+        once = _once(args, reason) if decision == "ask" else None
         if why:
             self.plan.used += 1
+        elif once and once in self.yes_to:
+            why = f"you said yes to that in {_app_of(args)} for this request"
+        if why:
             self._acted = True
             self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
@@ -618,8 +653,10 @@ class Agent:
             return True
         if decision == "allow":  # reached the prompt only because it isn't pre-approved: still confirm with you
             reason = f"{name} wants to run" + (" after reading untrusted content" if self.tainted else "")
-        answer = self.approver(name, args, reason) if self.approver else False
+        answer = self._put(name, args, reason)
         ok = answer is True
+        if ok and once:
+            self.yes_to.add(once)
         if ok and name == "propose_plan":
             self.plan = plans.parse(args)
         elif ok and self.plan is not None:
@@ -684,6 +721,7 @@ class Agent:
             env["ARGUS_AGENT_CFG"] = json.dumps(agent_cfg)
         if self.tainted:
             env["ARGUS_TAINTED"] = "1"
+            env["ARGUS_OUTSIDE"] = json.dumps([] if self.outside.before else sorted(self.outside.places))
         bridge = None
         if self.approver:
             from .bridge import ApprovalBridge
@@ -756,8 +794,7 @@ class Agent:
                                 hidden.add(block.get("id"))
                                 continue
                             name = raw.replace("mcp__argus__", "")
-                            if security.TOOL_RISK.get(name) in security.UNTRUSTED_OUTPUT:
-                                self.tainted = True
+                            self.outside.read(name, json.dumps(block.get("input", {}), default=str))
                             if self.plan is not None and name != "propose_plan" and \
                                     security.TOOL_RISK.get(name) not in ("read", "net"):
                                 self._acted = True
@@ -795,11 +832,13 @@ class Agent:
 
 
 # ---------------------------------------------------------------------------------------------- helpers
-def _only_code(reason: str) -> bool:
-    """Whether you're asked only because an app may run what is typed; code that reaches outside it asks each time."""
-    from .desktopctl import CODE_WHY
+def _once(args: str, reason: str) -> tuple | None:
+    """What a yes to this covers for the rest of the message, or None when each step like it asks: (the app, and in a browser the
+    site; why it's asked)."""
+    from . import desktopctl
 
-    return CODE_WHY in reason
+    why = next((w for w in desktopctl.ONE_YES if w in reason), None)
+    return (desktopctl.place(_app_of(args)), why) if why and _app_of(args) else None
 
 
 def _app_of(args: str) -> str:

@@ -3,6 +3,8 @@
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -12,10 +14,232 @@ from test_webapp import H, login, web  # noqa: F401  (fixture)
 
 
 def test_stop_phrases():
-    for t in ("stop", "Stop.", "  cancel!", "stop it", "That's enough", "abort"):
+    for t in ("stop", "Stop.", "  cancel!", "stop it", "That's enough", "abort", "Hey Argus, stop.", "Okay August, stop it now", "Please stop",
+              "Never mind."):
         assert voice.is_stop(t), t
-    for t in ("stop the music in Spotify", "don't stop", "cancel my 3pm meeting", ""):
+    for t in ("stop the music in Spotify", "don't stop", "cancel my 3pm meeting", "", "Hey Argus", "Hey Argus, stop the music"):
         assert not voice.is_stop(t), t
+
+
+@pytest.mark.parametrize("text", ["Draw Leo Messi as a character in", "Send it to", "Make a list with eggs and", "Hey Argus.", "Can you please",
+                                  "Hey Argus, I want to", "Open Notes,", "Write a letter to my", "Um", "Okay", "Name it something like"])
+def test_a_sentence_that_goes_on(text):
+    assert voice.unfinished(text), text
+
+
+@pytest.mark.parametrize("text", ["Draw Leo Messi as a character in Blender.", "Zoom in", "Scroll down", "Turn it on", "Where is it from?",
+                                  "Please log me in", "What is this about?", "Delete it.", "Move it over", "Stop"])
+def test_a_sentence_that_is_whole(text):
+    assert not voice.unfinished(text), text
+
+
+# --------------------------------------------------------------------------- which model, and which language
+
+@pytest.fixture
+def here(monkeypatch):
+    """A computer with what each test puts on it."""
+    it = {"models": {"base"}, "chip": ("mps", "float16"), "memory": 24}
+    monkeypatch.setattr(voice, "on_disk", lambda name: "/models/" + name if name in it["models"] else "")
+    monkeypatch.setattr(voice, "_chip", lambda: it["chip"])
+    monkeypatch.setattr(voice, "_memory", lambda: it["memory"])
+    monkeypatch.setattr(voice, "local_available", lambda: True)
+    return it
+
+
+def test_the_best_model_that_is_quick_here(isolated, here):
+    assert (voice.model_now(), voice.better()) == ("base", "large")  # it says there's a better one, and downloads nothing by itself
+    here["models"].add("large")
+    assert (voice.model_now(), voice.better()) == ("large", "")
+    here["memory"] = 8  # there it would slow everything else down
+    assert (voice.model_now(), voice.better()) == ("base", "")
+    here.update(memory=24, chip=None)  # on the processor alone you'd wait four seconds
+    assert voice.model_now() == "base"
+    voice.save_settings({"local_model": "small"})
+    assert voice.model_now() == "small"  # your own choice counts
+
+
+def test_the_old_default_was_never_a_choice(isolated, here):
+    from argus import skills
+
+    here["models"].add("large")
+    skills.store().put("voice_settings", {"local_model": "base", "speak": True})  # what 0.5.1 saved with any other switch
+    assert voice.settings()["local_model"] == "auto" and voice.model_now() == "large" and voice.settings()["speak"] is True
+    voice.save_settings({"local_model": "base"})
+    assert voice.settings()["local_model"] == "base" and voice.model_now() == "base"
+
+
+def test_a_bigger_model_comes_only_when_you_say_so(isolated, here, monkeypatch):
+    import huggingface_hub
+
+    got = []
+    monkeypatch.setattr(voice, "_GETTING", {})
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo, allow_patterns: got.append(repo) or here["models"].add("large"))
+    voice.status(), voice.ready(), voice.model_now()
+    assert got == []
+    with pytest.raises(voice.VoiceError, match="no such"):
+        voice.get_model("someone/else")
+    voice.get_model("large")
+    end = time.time() + 3
+    while voice._GETTING and time.time() < end:
+        time.sleep(0.01)
+    assert got == ["mobiuslabsgmbh/faster-whisper-large-v3-turbo"] and voice.getting() is None and voice.model_now() == "large"
+
+    def fails(repo, allow_patterns):
+        raise OSError("No space left on device")
+    here["models"].discard("large")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fails)
+    voice.get_model("large")
+    while not voice._GETTING.get("error") and time.time() < end:
+        time.sleep(0.01)
+    assert "No space left" in voice.getting()["error"] and voice.model_now() == "base"
+
+
+class Whisper:
+    """Knows how sure the model is of each language."""
+
+    def __init__(self, **sure):
+        import numpy as np
+
+        self.sure, self.model = sure, self
+        self.feature_extractor = type("F", (), {"nb_max_frames": 3000, "__call__": lambda me, samples: np.zeros((80, 100), "float32")})()
+
+    def encode(self, features):
+        return features
+
+    def detect_language(self, heard):
+        return [[(f"<|{k}|>", v) for k, v in self.sure.items()]]
+
+
+def test_it_expects_the_languages_of_this_computer(monkeypatch):
+    pytest.importorskip("faster_whisper")
+    monkeypatch.setattr(voice, "languages", lambda: ["bn", "en"])
+    assert voice._which_language(Whisper(ms=0.5, en=0.3, bn=0.1), None) == "en"  # a short English sentence isn't Malay
+    assert voice._which_language(Whisper(ar=0.6, en=0.05, bn=0.2), None) == "bn"
+    assert voice._which_language(Whisper(de=0.95, en=0.04), None) == "de"  # you really speak German now
+    monkeypatch.setattr(voice, "languages", lambda: ["xx"])
+    assert voice._which_language(Whisper(ms=0.5, en=0.3), None) == "ms"
+
+
+def test_languages_of_this_computer(monkeypatch):
+    if sys.platform == "linux":
+        monkeypatch.setenv("LANGUAGE", "nb_NO:de_DE.UTF-8")
+        assert voice.languages() == ["no", "de", "en"]
+    assert "en" in voice.languages() and all(len(x) in (2, 3) for x in voice.languages())
+
+
+def test_the_language_of_a_request():
+    for t in ("Draw Leo Messi as a character", "put a table with three rows into it", "make it bold"):
+        assert voice.language_of(t) == "English", t
+    for t in ("Zeichne Leo Messi als Figur", "Leo Messi", "", "আমাকে একটা ছবি আঁকো", "Mach das Fenster zu"):
+        assert voice.language_of(t) == "", t  # it isn't English; the model follows it by itself
+    assert voice.language_of("anything", "bn") == "Bangla" and voice.language_of("anything", "de-DE") == "German"
+    assert voice.language_of("anything", "xx") == ""
+
+
+def test_what_the_model_is_told_about_a_spoken_request(isolated):
+    assert voice.told({}) == ""
+    typed_answer = voice.told({"spoken": True, "spoken_in": "en"})
+    assert "Leo Messi" in typed_answer and "Answer in English." in typed_answer and "hear your answer" not in typed_answer
+    heard = voice.told({"spoken": True, "spoken_in": "bn", "aloud": True}, app_work=True)
+    assert "one or two short" in heard and '"say"' in heard and "Answer in" not in heard  # app work names the language itself
+    voice.save_settings({"updates": False})
+    assert '"say"' not in voice.told({"spoken": True, "aloud": True}, app_work=True)
+
+
+def test_what_is_written_for_noise_is_nothing():
+    for t in ("", "Thank you.", "you", "[Music]", "Thanks for watching!"):
+        assert voice._nothing(t, 0.3), t
+    assert not voice._nothing("Thank you.", 1.1) and not voice._nothing("Undo", 0.3)
+
+
+class Model:
+    """Speech-to-text that writes what it's told to, and notes who was asked."""
+
+    def __init__(self, name, texts, asked):
+        self.name, self.texts, self.asked, self.heard, self.model = name, texts, asked, (None, None), self
+
+    def transcribe(self, said, language, prefix=None, **more):
+        self.asked.append((self.name, language, prefix))
+        text = self.texts[self.name]
+        if isinstance(text, Exception):
+            raise text
+        return [type("S", (), {"text": " " + text, "avg_logprob": -0.1})()], None
+
+
+@pytest.fixture
+def heard(isolated, here, monkeypatch):
+    np = pytest.importorskip("numpy")
+    here["models"].add("large")
+    it = {"texts": {}, "asked": [], "secs": 1.0, "sound": np.zeros(voice.RATE * 3, "float32")}
+    made = {}
+
+    def engine(name):
+        device = "cpu" if voice._CHIP["off"] else "mps"
+        return made.setdefault((name, device), {"model": Model(name, it["texts"], it["asked"]), "device": device, "lock": threading.Lock()})
+    monkeypatch.setattr(voice, "_CHIP", {"off": False})
+    monkeypatch.setattr(voice, "_ENGINES", {})
+    monkeypatch.setattr(voice, "_engine", engine)
+    monkeypatch.setattr(voice, "_spoken", lambda s: [{"start": 0, "end": int(it["secs"] * voice.RATE)}] if it["secs"] else [])
+    monkeypatch.setattr(voice, "_since_last_word", lambda s: 0.5)
+    monkeypatch.setattr(voice, "_which_language", lambda m, s: "en")
+    return it
+
+
+def test_short_commands_come_from_the_quick_model(heard):
+    heard["texts"].update(base="Scroll down.", large="Scroll down.")
+    got = voice.hear(heard["sound"])
+    assert got["command"] and got["text"] == "Scroll down." and [a[0] for a in heard["asked"]] == ["base"]
+    heard["asked"].clear()
+    heard["texts"].update(base="Draw Liu Misi.", large="Draw Leo Messi.")
+    assert voice.hear(heard["sound"])["text"] == "Draw Leo Messi." and [a[0] for a in heard["asked"]] == ["base", "large"]
+    heard["asked"].clear()
+    heard["secs"] = 4.0  # nobody says a short command for four seconds
+    voice.hear(heard["sound"])
+    assert [a[0] for a in heard["asked"]] == ["large"]
+    heard["secs"] = 0
+    assert voice.hear(heard["sound"])["text"] == "" and len(heard["asked"]) == 1  # nobody spoke: no model writes anything
+
+
+def test_when_the_graphics_chip_gives_up_the_processor_does_it(heard):
+    heard["texts"].update(large=RuntimeError("out of memory"), base="Make a list with milk and eggs.")
+    heard["secs"] = 4.0
+    assert voice.hear(heard["sound"])["text"] == "Make a list with milk and eggs."
+    assert [a[0] for a in heard["asked"]] == ["large", "base"] and voice._CHIP["off"]  # the small one, or you'd wait too long
+    heard["texts"]["base"] = RuntimeError("broken")
+    with pytest.raises(RuntimeError, match="broken"):  # the processor can't do it either: say so
+        voice.hear(heard["sound"], "base")
+
+
+def test_only_the_newest_part_of_a_recording_is_worth_it(isolated, monkeypatch):
+    monkeypatch.setattr(voice, "local_available", lambda: True)
+    monkeypatch.setattr(voice, "_NEWEST", {})
+    asked = []
+
+    def local(path, cfg, wanted):
+        asked.append(wanted)
+        return {"text": "Draw a", "language": "en", "sure": 0.9, "quiet": 0.5}
+    monkeypatch.setattr(voice, "_local", local)
+    r = voice.transcribe(b"x", "audio/webm", "abc-1")
+    assert r["open"] and r["language"] == "en" and asked[0]()
+    voice.transcribe(b"x", "audio/webm", "abc-2")
+    voice.transcribe(b"x", "audio/webm", "other-1")
+    voice.transcribe(b"x", "audio/webm", "no number")
+    assert [w() for w in asked] == [False, True, True, True]  # you've said more meanwhile
+    for n in range(40):
+        voice.transcribe(b"x", "audio/webm", f"r{n}-1")
+    assert len(voice._NEWEST) <= 22
+
+
+def test_the_model_for_hey_argus_stays_loaded(monkeypatch):
+    old = time.time() - voice.KEEP - 5
+    monkeypatch.setattr(voice, "_ENGINES", {"base": {"at": old}, "large": {"at": old}})
+    monkeypatch.setattr(voice, "PINNED", {"base"})
+    monkeypatch.setattr(voice.time, "sleep", lambda s: None)
+    voice._unload_later("large")  # returns once it's gone
+    assert list(voice._ENGINES) == ["base"]
+    voice.PINNED.clear()
+    voice._unload_later("base")
+    assert voice._ENGINES == {}
 
 
 def test_settings_validate(isolated):
@@ -70,15 +294,15 @@ def test_app_users_are_sent_to_the_download_not_pip(isolated, monkeypatch):
 def test_transcribe_routes_and_deletes_the_clip(isolated, monkeypatch):
     seen = {}
 
-    def fake_local(path, cfg):
+    def fake_local(path, cfg, wanted):
         seen["path"] = path
-        assert open(path, "rb").read() == b"RIFF"
-        return "Stop."
+        assert open(path, "rb").read() == b"RIFF" and wanted()
+        return {"text": "Stop.", "quiet": 0.7}
 
     monkeypatch.setattr(voice, "local_available", lambda: True)
     monkeypatch.setattr(voice, "_local", fake_local)
     r = voice.transcribe(b"RIFF", "audio/wav")
-    assert r["text"] == "Stop." and r["stop"] is True and r["engine"] == "on this computer"
+    assert r["text"] == "Stop." and r["stop"] is True and r["engine"] == "on this computer" and r["quiet"] == 0.7
     assert seen["path"].endswith(".wav")
     import os
 
@@ -134,9 +358,16 @@ def test_voice_endpoints(web, monkeypatch):  # noqa: F811
     assert d["stt"] == "auto" and "local" in d and "live_voices" in d
     assert web.patch("/api/voice", json={"speak": True}, headers=H).json()["speak"] is True
     assert web.patch("/api/voice", json={"stt": "nope"}, headers=H).status_code == 400
-    monkeypatch.setattr(voice, "transcribe", lambda b, m: {"text": "hi " + m, "stop": False, "engine": "x", "seconds": 0})
+    monkeypatch.setattr(voice, "transcribe", lambda b, m, clip="": {"text": "hi " + m, "stop": False, "engine": "x", "seconds": 0})
     r = web.post("/api/voice/transcribe", content=b"abc", headers={**H, "content-type": "audio/ogg"})
     assert r.json()["text"] == "hi audio/ogg"
+    assert {"wake", "updates", "wake_cant", "wake_on", "wake_problem", "model", "better", "getting", "models"} <= set(d) and d["wake"] is None
+    done = []
+    monkeypatch.setattr(voice, "ready", lambda: done.append("ready"))
+    monkeypatch.setattr(voice, "get_model", lambda name: done.append(name))
+    assert web.post("/api/voice/ready", headers=H).json() == {"ok": True}
+    assert web.post("/api/voice/model", json={"name": "large"}, headers=H).json()["stt"] == "auto" and done == ["ready", "large"]
+    assert web.post("/api/voice/model", json={"name": "large"}).status_code == 403  # another site's page can't start a download
     monkeypatch.setattr(voice, "live_session", lambda front="": {"key": "ek_1", "expires_at": 1, "model": "m", "front": front})
     r = web.post("/api/voice/live", json={"front_app": "Pages<script>"}, headers=H)
     assert r.headers["cache-control"] == "no-store" and r.json()["front"] == "Pagesscript"

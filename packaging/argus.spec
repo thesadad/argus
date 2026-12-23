@@ -78,8 +78,8 @@ if sys.platform == "darwin":
                     "LSApplicationCategoryType": "public.app-category.productivity",
                     "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0",
                     "NSUserNotificationAlertStyle": "banner",
-                    "NSMicrophoneUsageDescription": "Argus listens only while the mic button is lit, to turn what you "
-                                                    "say into text. Clips are never stored.",
+                    "NSMicrophoneUsageDescription": "Argus listens while the mic button is lit and, if you turn it on, for "
+                                                    "“Hey Argus”. It turns what you say into text and stores no recordings.",
                     "NSAppleEventsUsageDescription": "Argus presses keys and chooses menu items in the apps you allow in "
                                                      "Settings → Desktop apps. Anything that sends, buys, deletes or "
                                                      "publishes asks you first.",

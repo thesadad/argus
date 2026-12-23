@@ -20,7 +20,7 @@ def test_messages_point_at_the_real_setting():
     assert "Settings → Desktop apps" in desktopctl.OFF_MSG and "can't switch it on itself" in desktopctl.OFF_MSG
     assert "Settings → Desktop apps" in desktopctl.desktop_apps()  # off by default
     msg = desktopctl.perm_msg("accessibility")
-    assert "Accessibility" in msg and "Allow in macOS" in msg and desktopctl.host_app() in msg
+    assert "Accessibility" in msg and "Set up" in msg and desktopctl.host_app() in msg
     assert "Screen Recording" in desktopctl.perm_msg("screen")
 
 
@@ -49,7 +49,7 @@ def test_permissions_in_status_and_endpoint(web, desk, monkeypatch):  # noqa: F8
     assert ("accessibility",) in asked
     web.patch("/api/desktop", json={"screen": True}, headers=H)
     assert ("accessibility", "screen") in asked
-    # "Allow in macOS": ask, and open the System Settings page when it still isn't allowed.
+    # "Open settings" next to a permission: ask, and open the System Settings page when it still isn't allowed.
     r = web.post("/api/desktop/permission", json={"which": "screen"}, headers=H).json()
     assert r["permissions"]["screen"] is False and opened == ["screen"]
     r = web.post("/api/desktop/permission", json={"which": "accessibility"}, headers=H).json()

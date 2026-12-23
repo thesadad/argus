@@ -286,7 +286,7 @@ def test_desktop_reads_and_acts_with_guards(desk):
 
 
 def test_desktop_review_asks_for_consequential_actions_even_when_allowed(desk):
-    desktopctl.save_settings({"enabled": True})
+    desktopctl.save_settings({"enabled": True, "ask_each_step": True})
     desktopctl.read("Notes")
     cfg = {**skills._cfg(), "policy": {"desktop": "allow"}}
     assert security.decide("desktop_click", json.dumps({"app": "Notes", "element": "0.2"}), cfg, False)[0] == "allow"
@@ -295,7 +295,12 @@ def test_desktop_review_asks_for_consequential_actions_even_when_allowed(desk):
     assert security.decide("desktop_key", json.dumps({"app": "Notes", "keys": "cmd+q"}), cfg, False)[0] == "ask"
     assert security.decide("desktop_menu", json.dumps({"app": "Notes", "path": "File > Delete Note"}), cfg, False)[0] == "ask"
     assert security.decide("desktop_type", json.dumps({"app": "Safari", "text": "hi"}), cfg, True)[0] == "ask"  # into a web page
-    assert security.decide("desktop_type", json.dumps({"app": "Notes", "text": "hi"}), skills._cfg(), False)[0] == "ask"  # default
+    assert security.decide("desktop_type", json.dumps({"app": "Notes", "text": "hi"}), skills._cfg(), False)[0] == "ask"
+    desktopctl.save_settings({"ask_each_step": False})  # as it comes: ordinary steps don't ask, and neither does quitting
+    assert security.decide("desktop_type", json.dumps({"app": "Notes", "text": "hi"}), skills._cfg(), False)[0] == "allow"
+    assert security.decide("desktop_key", json.dumps({"app": "Notes", "keys": "cmd+q"}), cfg, False)[0] == "allow"
+    assert security.decide("desktop_click", json.dumps({"app": "Notes", "element": "0.1"}), cfg, False)[0] == "ask"  # Send still does
+    assert security.decide("desktop_menu", json.dumps({"app": "Notes", "path": "File > Delete Note"}), cfg, False)[0] == "ask"
     assert security.decide("desktop_open", json.dumps({"app": "Keychain Access"}), cfg, False)[0] == "deny"
     desktopctl.save_settings({"allowed": "Numbers\nMail"})
     assert security.decide("desktop_open", json.dumps({"app": "Notes"}), cfg, False)[0] == "deny"

@@ -256,6 +256,9 @@ class _Keys:
     def key(self, combo):
         self.events.append(("key", combo))
 
+    def secure_input(self):
+        return False
+
 
 @mac
 def test_cursor_keys_move_the_cursor_through_accessibility_without_the_front(mac_front, monkeypatch):

@@ -16,9 +16,7 @@
   let cid = null, busy = false, pending = 0, autoSteps = 0, lastFollowed = null, ctrl = null;
   let answer = null, answerText = "", status = null;
 
-  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const post = (url, body) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-argus": "1" }, body: JSON.stringify(body) });
-  const label = (t) => (typeof window.toolLabel === "function" ? window.toolLabel(t) : String(t || "").replace(/_/g, " "));
+  const { el, post, label, stepText, card: askCard } = window.ArgusAsk;
   const prettyKey = (k) => String(k || "").split("+").map((p) => ({ cmd: "⌘", ctrl: navigator.platform.startsWith("Mac") ? "⌃" : "Ctrl+", alt: navigator.platform.startsWith("Mac") ? "⌥" : "Alt+", shift: navigator.platform.startsWith("Mac") ? "⇧" : "Shift+", space: "Space" }[p] || p.toUpperCase())).join("");
 
   function grow() {
@@ -73,38 +71,13 @@
     status.textContent = text;
   }
 
+  const asks = {}; // the questions that were asked, by id
   function approvalCard(ev) {
     pending++;
     const a = api(); if (a) a.show();
-    const box = el("div", "bar-ask");
-    if (ev.tool === "propose_plan") {
-      let o = {}; try { o = JSON.parse(ev.args) || {}; } catch (e) { /* shown as text */ }
-      const ol = el("ol", "plan-steps"); (o.steps || []).forEach((s) => ol.appendChild(el("li", "", String(s))));
-      box.append(el("b", "", o.goal ? `Plan: ${o.goal}` : "Argus has a plan"), ol,
-        el("div", "why", `Apps: ${(o.apps || []).join(", ")} · Sends, buys or deletes: ${o.will_send || "nothing"}. Approve once; sending, buying and deleting still ask.`));
-    } else box.append(el("b", "", ev.tool === "use_claude_for_apps" ? "Use Claude for app work?" : `Allow: ${label(ev.tool)}?`), el("div", "why", ev.reason || ""), ...codeOf(ev));
-    const acts = el("div", "acts"), yes = el("button", "bar-btn primary", ev.tool === "propose_plan" ? "Approve plan" : "Allow"), no = el("button", "bar-btn", ev.tool === "propose_plan" ? "Not this plan" : "Don't allow");
-    const answer = async (allow) => {
-      acts.replaceChildren(el("span", "bar-hint", allow ? "Allowed." : "Not allowed."));
-      pending = Math.max(0, pending - 1);
-      try { await post("/api/approve", { id: ev.id, allow }); } catch (e) { /* the request expires by itself */ }
-    };
-    yes.onclick = () => answer(true); no.onclick = () => answer(false);
-    acts.append(yes, no); box.append(acts);
-    box.dataset.id = ev.id;
-    out.appendChild(box);
-    yes.focus();
-  }
-
-  // Code or a longer text that would go into an app: shown before you allow it.
-  function codeOf(ev) {
-    try { const s = JSON.parse(ev.args).steps; const t = Array.isArray(s) ? s.map((x) => x.text || "").join("\n") : ""; return t.includes("\n") ? [el("pre", "bar-code", t.slice(0, 4000))] : []; } catch (e) { return []; }
-  }
-
-  // "TextEdit: type milk", so you can follow what happens step by step.
-  function stepText(ev) {
-    if (ev.name !== "desktop_do") return "";
-    try { const o = JSON.parse(ev.args); return o.app ? `${o.app}: ${String(o.steps).split("\n").join(" · ").slice(0, 90)}` : ""; } catch (e) { return ""; }
+    const said = answer, q = asks[ev.id] = askCard(ev, () => { pending = Math.max(0, pending - 1); if (said) out.insertBefore(q.el, said); grow(); }); // what comes of it stands below it
+    out.appendChild(q.el);
+    q.focus();
   }
 
   function handle(ev) {
@@ -115,11 +88,7 @@
       case "tool_result": if (status) status.textContent = label(ev.name); break;
       case "blocked": setStatus(ev.reason || "Blocked", true); break;
       case "approval": approvalCard(ev); break;
-      case "approval_done": {
-        const box = out.querySelector(`.bar-ask[data-id="${ev.id}"] .acts`);
-        if (box && box.querySelector("button")) { box.replaceChildren(el("span", "bar-hint", ev.allow ? "Allowed." : "Not allowed (no answer in time).")); pending = Math.max(0, pending - 1); }
-        break;
-      }
+      case "approval_done": if (asks[ev.id]) asks[ev.id].closed(ev.allow); break;
       case "error": out.appendChild(el("div", "bar-err", ev.text)); break;
       default: break;
     }
@@ -140,7 +109,7 @@
     ctrl = new AbortController();
     try {
       const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, headers: { "content-type": "application/json", "x-argus": "1" },
-        body: JSON.stringify({ message: text, conversation_id: cid, bar: true, mode, front_app: info.front_app }) });
+        body: JSON.stringify({ message: text, conversation_id: cid, bar: true, mode, front_app: info.front_app, spoken: !!spoken }) });
       if (r.status === 401) throw new Error("Open Argus and sign in first.");
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Argus answered ${r.status}`); }
       const reader = r.body.getReader(), dec = new TextDecoder();
@@ -174,7 +143,7 @@
     micB.classList.toggle("on", s === "listening");
     micB.classList.toggle("wait", s === "thinking");
     micB.setAttribute("aria-pressed", String(s === "listening"));
-    if (s === "listening") inp.placeholder = "Listening… pause when you're done";
+    if (s === "listening") inp.placeholder = "Listening… Argus starts when you've finished";
     else if (s === "thinking") inp.placeholder = "Turning your words into text…";
     else setMode(mode);
   }
@@ -183,10 +152,12 @@
     if (rec && rec.active) { rec.stop(); return; }
     window.ArgusVoice.hush();
     ready();
-    rec = new window.ArgusVoice.Recorder({ onPhase: micState, onLevel: (l) => micB.style.setProperty("--lvl", l.toFixed(2)) });
+    rec = new window.ArgusVoice.Recorder({ onPhase: micState, onText: (t) => { if (!busy) inp.value = t; },
+      onLevel: (l) => micB.style.setProperty("--lvl", l.toFixed(2)) });
     try {
       const r = await rec.start();
       micState("idle");
+      if (!busy) inp.value = "";
       if (r.stop) { if (busy) stopB.onclick(); return; }
       if (!r.text) return;
       if (busy) { inp.value = r.text; return; }

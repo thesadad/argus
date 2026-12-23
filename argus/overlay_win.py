@@ -82,7 +82,7 @@ def render(state: dict, size: tuple[int, int], scale: float = 1.0) -> Image.Imag
         r = 16 * s
         d.ellipse((act["x"] - r, act["y"] - r, act["x"] + r, act["y"] + r), outline=TEAL + (255,), width=max(2, int(3 * s)))
         _bubble(d, act["x"] + 24 * s, act["y"] + 10 * s, act.get("caption", ""), font, (W, H), s)
-    pill = state.get("note") or (f"Argus is using {state['acting']} · move the mouse or press Esc twice to stop"
+    pill = state.get("note") or (f"Argus is using {state['acting']} · press Esc twice to stop"
                                  if state.get("acting") else "")
     if act and act.get("x") is None and state.get("acting"):
         pill = f"{act.get('caption', '')} · press Esc twice to stop"

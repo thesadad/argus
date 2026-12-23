@@ -13,9 +13,13 @@ Tools here:
 * ``media_run`` — ffmpeg, ImageMagick (``magick``) or SoX with an argument list (never a shell). Every file it
   touches must be named and inside your allowed folders; URLs, pipes and other protocols are refused; it may not
   replace an existing file unless you say so. On macOS it runs in a sandbox that can't reach the network, can read
-  only the files named, and can write only the output. Asks first.
+  only the files named, and can write only the output.
 * ``app_script`` — a script for Blender (run headless, sandboxed on macOS like media_run), Photoshop (ExtendScript in
-  the running app) or DaVinci Resolve (its Python API, in the running app). Always asks, showing the script.
+  the running app) or DaVinci Resolve (its Python API, in the running app).
+
+  Both ask first, showing the command or the script. Once Argus may work in your apps without asking at each step,
+  what can only add something new doesn't (``contained``): a file that isn't there yet, a render in a folder of its
+  own, a script that stays inside its app.
 * ``project_run`` — build and test commands in a project folder you added in Settings → Projects and tools. Runs
   with your normal permissions (builds need your toolchain and the network), so it always asks unless the command
   starts with one you chose to always allow (e.g. ``pytest``). The output comes back to Argus to check.
@@ -40,6 +44,7 @@ from .skills import skill
 
 MEDIA = ("ffmpeg", "magick", "sox")
 SCRIPT_APPS = ("blender", "photoshop", "resolve")
+SCRIPT_APPS_SAID = {"blender": "Blender", "photoshop": "Photoshop", "resolve": "DaVinci Resolve"}
 DEFAULTS = {"projects": [], "always": [], "timeout": 600}
 MAX_OUT = 12000
 
@@ -458,6 +463,7 @@ def _blender(script: str, file: str, output_dir: str) -> str:
     except BridgeError as e:
         return f"app_script refused: {e}"
     od = od.resolve()
+    _own_folder(od, remember=True)
     prelude = f"import bpy, os\nOUT = {str(od)!r}\nos.makedirs(OUT, exist_ok=True)\n"
     cmd += ["--python-expr", prelude + script]
     app_root = str(Path(exe).resolve().parents[1]) if sys.platform == "darwin" else str(Path(exe).resolve().parent)
@@ -521,7 +527,7 @@ def _resolve(script: str) -> str:
 
 @skill
 def app_script(app: str, script: str, file: str = "", output_dir: str = "") -> str:
-    """Script a creative app exactly instead of clicking through it. Always asks the user first, showing the script.
+    """Script a creative app exactly instead of clicking through it. The user is asked first when the script reaches further than its app.
 
     - blender: Python (bpy), run headless. Optional file = a .blend to open. output_dir = the only folder it may write
       (renders, saved .blend); the script gets it as OUT. E.g. render: bpy.context.scene.render.filepath = OUT + "/frame";
@@ -542,6 +548,9 @@ def app_script(app: str, script: str, file: str = "", output_dir: str = "") -> s
         return f"app must be one of {', '.join(SCRIPT_APPS)}"
     if not script.strip() or len(script) > 100_000:
         return "app_script: the script is empty or too long"
+    from . import overlay
+
+    overlay.action(None, None, f"Running {script.strip().count(chr(10)) + 1} lines of code", "code", app=SCRIPT_APPS_SAID[app])
     if app == "blender":
         return _blender(script, file, output_dir)
     if app == "photoshop":
@@ -598,6 +607,38 @@ def project_run(command: str, folder: str) -> str:
 
 # --------------------------------------------------------------------------- approvals
 
+def _own_folder(folder: Path, remember: bool = False) -> bool:
+    """Whether nothing of yours can be replaced in this folder: it was new or empty when Argus first used it."""
+    mine = list(skills.store().get("bridge_folders", []) or [])
+    if str(folder) in mine:
+        return True
+    try:
+        new = not folder.exists() or not any(p.name != ".DS_Store" for p in folder.iterdir())
+    except OSError:
+        return False
+    if new and remember:
+        skills.store().put("bridge_folders", [*mine, str(folder)][-200:])
+    return new
+
+
+def contained(tool: str, args_json: str) -> bool:
+    """Whether this can only add something new: a file that isn't there yet, a render in a folder of its own, or a script that
+    stays inside its app. When you let Argus work without asking each step, such a call doesn't ask either."""
+    try:
+        args = json.loads(args_json or "{}")
+        if tool == "media_run":
+            return bool(args.get("output")) and not Path(str(args["output"])).expanduser().exists()
+        if tool == "app_script" and args.get("app") == "blender" and sys.platform == "darwin":  # runs in the sandbox
+            return bool(args.get("output_dir")) and _own_folder(Path(str(args["output_dir"])).expanduser().resolve())
+        if tool == "app_script":
+            from .desktopctl import code_does
+
+            return not code_does(str(args.get("script") or ""))
+    except (json.JSONDecodeError, AttributeError, OSError, ValueError):
+        pass
+    return False
+
+
 def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
     """("deny"|"ask"|"allow", why) for security.decide. Never runs anything."""
     try:
@@ -616,10 +657,14 @@ def review(tool: str, args_json: str, tainted: bool) -> tuple[str, str] | None:
         cmd = " ".join(shlex.quote(a) for a in [args.get("program"), *clean])
         return "ask", f"run {cmd[:300]} to {verb} {out}" + (" (after reading outside content)" if tainted else "")
     if tool == "app_script":
-        app = str(args.get("app") or "")
-        where = "sandboxed, writing only to " + str(args.get("output_dir") or "?") if app == "blender" and sys.platform == "darwin" \
-            else "inside the running app, with your permissions"
-        return "ask", f"run a {app} script ({where})" + (" after reading outside content: check it carefully" if tainted else "")
+        app, after = str(args.get("app") or ""), " after reading outside content: check it carefully" if tainted else ""
+        if app == "blender":  # a Blender of its own, without a window
+            where = f"sandboxed, writing only to {args.get('output_dir') or '?'}" if sys.platform == "darwin" else "with your permissions"
+            return "ask", f"run a Blender script ({where}){after}"
+        from . import desktopctl
+
+        code = str(args.get("script") or "")
+        return "ask", desktopctl.ask_to_type(SCRIPT_APPS_SAID.get(app, app), code, desktopctl.code_does(code) or desktopctl.CODE_WHY) + after
     if tool == "project_run":
         cmd = str(args.get("command") or "")
         try:

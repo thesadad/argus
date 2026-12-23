@@ -5,8 +5,12 @@ screenshots and screen sharing, and it only ever draws what this module says:
 
   * marks the AI places when you ask to be shown how ("Show me"): a pointer with a short instruction, a ring, an
     arrow, a caption. They come from `desktop_show` and replace each other; nothing on screen is touched;
-  * where each pointer step of `desktop_do` lands and what it does ("Clicking "New Note""), while Argus acts;
-  * a soft glow at the screen's edge while Argus works from the bar, and a pill that says how to stop it.
+  * the work itself, while Argus is at it: a frame around the window it's using, Argus' own pointer where each step lands with what
+    it does ("Clicking "New Note""), and the keys it presses. (Windows, for now: a ring, a glow along the screen's edges and a line
+    that says how to stop it.)
+
+It also keeps account of the job Argus is doing in your apps, whoever gave it (the chat, the bar, "Hey Argus", Claude Code):
+the app, the last steps, what Argus says about it. On the Mac the island at the top of the screen shows it (island.py).
 
 When you click on (or right next to) the pointer Argus showed you, that step counts as done: the bar asks for the
 next one by itself, so "Show me" walks you through a task one click at a time.
@@ -15,6 +19,7 @@ State lives here, in the Argus process. The overlay page long-polls /api/overlay
 """
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import threading
@@ -29,6 +34,9 @@ ACTION_TTL = 1.8  # seconds the "Clicking …" ring of an action stays
 NOTE_TTL = 5
 MAX_MARKS = 8
 FOLLOW_PX = 36  # a click this close to a pointer mark counts as "done"
+STEPS = 6       # how many of the last steps of a job are kept
+ALONE = 20      # a job nobody says the end of is over after this many seconds without a step
+ACTS = 8        # how many of the last things to draw are kept, so that quick ones aren't missed
 
 # The hotkey that opens the bar from any app. macOS 15 refuses hotkeys whose only modifiers are Option (or
 # Option+Shift), so the defaults use Command or Control.
@@ -36,14 +44,14 @@ DEFAULT_HOTKEY = {"darwin": "cmd+shift+space", "win32": "ctrl+alt+space"}
 HOTKEY_KEYS = {"space", *"abcdefghijklmnopqrstuvwxyz0123456789", *(f"f{i}" for i in range(1, 13))}
 
 _cv = threading.Condition()
-S: dict = {"v": 0, "marks": [], "action": None, "working": False, "app": "", "acting": "", "note": "",
-           "note_at": 0.0, "followed": 0, "seen": 0.0, "watch": None}
+S: dict = {"v": 0, "marks": [], "action": None, "acts": [], "frame": None, "screen": None, "working": False, "app": "", "acting": "",
+           "note": "", "note_at": 0.0, "followed": 0, "seen": 0.0, "watch": None, "frames": None}
 
 
 # With Claude Code as the brain the tools run in Argus' MCP server, a process with no screen window of its own. What they
 # draw is passed on to the app (mcp_server.py sets RELAY, the approval bridge hands it to receive()).
 RELAY = None
-DRAWS = ("set_marks", "clear", "acting", "action", "note")
+DRAWS = ("set_marks", "clear", "acting", "action", "note", "looking", "writing")
 
 
 def _passed_on(what: str, *args) -> bool:
@@ -77,7 +85,8 @@ def snapshot() -> dict:
         act = S["action"] if S["action"] and S["action"]["until"] > now else None
         return {"v": S["v"], "now": now, "marks": marks, "action": act, "working": S["working"], "app": S["app"],
                 "acting": S["acting"], "note": S["note"] if now - S["note_at"] < NOTE_TTL else "",
-                "followed": S["followed"],
+                "followed": S["followed"], "acts": list(S["acts"]), "frame": S["frame"], "screen": S["screen"],
+                "job": {**{k: JOB[k] for k in ("id", "on", "app", "hands")}, "bad": bool((JOB["news"] or {}).get("bad"))},
                 "units": "pixels" if screenctl.sys.platform == "win32" else "points"}
 
 
@@ -103,6 +112,7 @@ def set_marks(marks: list[dict], app: str = "") -> None:
         S["marks"] = [{**m, "until": until} for m in marks[:MAX_MARKS]]
         S["app"] = app or S["app"]
         _bump()
+    _on_display(next(((m["x"], m["y"]) for m in marks if "x" in m), None))
     if any(m["kind"] == "point" for m in marks):
         _watch_follow()
 
@@ -125,23 +135,68 @@ def working(on: bool, app: str = "") -> None:
         _bump()
 
 
+ASIDE: list = []  # told when Argus begins (True) and stops (False) using the pointer, before it does
+
+
 def acting(app: str | None) -> None:
     """A desktop_do batch starts (app) or ends (None). The bar steps aside while the pointer moves."""
     if _passed_on("acting", app):
         return
+    for fn in ASIDE:
+        try:
+            fn(bool(app))
+        except Exception:  # noqa: BLE001 - a window's trouble must not stop the work
+            pass
+    if app:
+        begin(app=app)
     with _cv:
         S["acting"] = app or ""
         if app:
             S["marks"] = []  # Show-me marks would only be in the way now
+        JOB.update(hands=bool(app), at=time.time())
         _bump()
+    _tell()
 
 
-def action(x: float | None, y: float | None, caption: str) -> None:
-    if _passed_on("action", x, y, caption):
+def action(x: float | None, y: float | None, caption: str, kind: str = "click", keys: str = "", app: str = "", mouse: bool = False) -> None:
+    """The step Argus takes now: where on the screen (if it has a place), in words, what kind it is, and which keys it presses.
+    `mouse`: your own pointer goes there, so Argus' isn't drawn as well."""
+    if _passed_on("action", x, y, caption, kind, keys, app, mouse):
         return
+    one = {"id": next(_IDS), "x": x, "y": y, "caption": caption[:90], "kind": kind, "keys": caps(keys), "mouse": bool(mouse),
+           "until": time.time() + ACTION_TTL}
     with _cv:
-        S["action"] = {"x": x, "y": y, "caption": caption[:90], "until": time.time() + ACTION_TTL}
+        S["action"], S["acts"] = one, [*S["acts"][1 - ACTS:], one]
         _bump()
+    _step(app or S["acting"], kind, caption, x, y, keys)
+
+
+def looking(app: str, what: str = "") -> None:
+    """Argus reads the app's window. `what`: what it does there, when that says more than "Looking at Notes"."""
+    if desktopctl.blocked(app) or _passed_on("looking", app, what):  # the looking itself says that it isn't allowed
+        return
+    what = what or f"Looking at {app}"
+    with _cv:
+        S["acts"] = [*S["acts"][1 - ACTS:], {"id": next(_IDS), "x": None, "y": None, "caption": what, "kind": "look",
+                                              "keys": [], "mouse": False, "until": time.time() + ACTION_TTL}]
+        _bump()
+    _step(app, "look", what)
+
+
+def writing(app: str, lines: int, code: bool = False) -> None:
+    """The AI is writing something longer that will be typed into the app: how far it is, in one step that counts up."""
+    if desktopctl.blocked(app) or _passed_on("writing", app, lines, code):
+        return
+    text = f"{'Writing code' if code else 'Writing'} · {lines} lines"
+    with _cv:
+        last = JOB["steps"][-1] if JOB["on"] and JOB["steps"] else None
+        if last is not None and last["kind"] == "write":
+            JOB["steps"] = [*JOB["steps"][:-1], {**last, "text": text, "at": time.time()}]
+            JOB["at"] = time.time()
+    if last is not None and last["kind"] == "write":
+        _tell()
+    else:
+        _step(app, "write", text)
 
 
 def note(text: str) -> None:
@@ -150,6 +205,161 @@ def note(text: str) -> None:
     with _cv:
         S["note"], S["note_at"] = text[:140], time.time()
         _bump()
+    if JOB["on"]:
+        news(text)
+
+
+# --------------------------------------------------------------------------- the job Argus is doing in your apps
+
+JOB: dict = {"id": 0, "on": False, "chat": "", "via": "", "wish": "", "app": "", "since": 0.0, "at": 0.0, "hands": False, "steps": [],
+             "news": None}
+FEED: list = []  # told about every change of it (island.py)
+_IDS = itertools.count(1)
+_CAPS = {"cmd": "⌘", "ctrl": "⌃", "alt": "⌥", "shift": "⇧", "return": "↩", "enter": "↩", "delete": "⌫", "backspace": "⌫",
+         "forwarddelete": "⌦", "escape": "esc", "tab": "⇥", "space": "space", "left": "←", "right": "→", "up": "↑", "down": "↓",
+         "pageup": "⇞", "pagedown": "⇟", "home": "↖", "end": "↘"}
+
+
+def caps(keys: str) -> list[str]:
+    """"cmd+shift+s" -> what is printed on those keys."""
+    parts = [k for k in re.split(r"\+(?=.)", str(keys or "").strip()) if k]
+    return [_CAPS.get(k.lower(), k.upper() if len(k) == 1 else k.removeprefix("numpad")) if screenctl.sys.platform == "darwin"
+            else k.upper() if len(k) == 1 else k.capitalize() for k in parts][:6]
+
+
+def job() -> dict:
+    with _cv:
+        return {**JOB, "steps": list(JOB["steps"])}
+
+
+def _tell() -> None:
+    for fn in FEED:
+        try:
+            fn(job())
+        except Exception:  # noqa: BLE001 - showing the work must never stop it
+            pass
+
+
+def begin(chat: str = "", app: str = "", via: str = "", wish: str = "") -> None:
+    """Argus starts working in your apps, or goes on with it. `chat`: the conversation it does that for, if there is one, and
+    `via` where you asked ("voice", "bar" or "chat"); `wish`: what you asked for."""
+    now = time.time()
+    with _cv:
+        if not JOB["on"] or chat and JOB["chat"] not in ("", chat) or not JOB["chat"] and now - JOB["at"] > ALONE:
+            JOB.update(id=next(_IDS), on=True, chat=chat, via=via, wish="", app="", since=now, hands=False, steps=[], news=None)
+        JOB.update(chat=chat or JOB["chat"], via=via or JOB["via"], wish=" ".join(wish.split())[:300] or JOB["wish"], app=app or JOB["app"], at=now)
+    _watch_window()
+    _tell()
+
+
+def _step(app: str, kind: str, text: str, x: float | None = None, y: float | None = None, keys: str = "") -> None:
+    begin(app=app)
+    with _cv:
+        one = {"id": next(_IDS), "kind": kind, "text": " ".join(text.split())[:120], "app": app or JOB["app"], "x": x, "y": y,
+               "keys": caps(keys), "at": time.time()}
+        JOB["steps"] = [*JOB["steps"][1 - STEPS:], one]
+    _tell()
+
+
+def news(text: str) -> None:
+    """What Argus says about the job while it's at it."""
+    text = str(text or "").strip()
+    if not text or not JOB["on"]:
+        return
+    with _cv:
+        JOB.update(news={"id": next(_IDS), "text": text[:600], "bad": False}, at=time.time())
+    _tell()
+
+
+def end(chat: str = "", text: str = "", bad: bool = False) -> None:
+    """The job is done (or given up): `text` is what Argus says at the end. Only for the chat that has it."""
+    with _cv:
+        if not JOB["on"] or JOB["chat"] != chat:
+            return
+        JOB.update(on=False, hands=False, at=time.time(),
+                   news={"id": next(_IDS), "text": text.strip()[:1200], "bad": bad} if text.strip() and JOB["steps"] else None)
+        _bump()
+    _tell()
+
+
+# --------------------------------------------------------------------------- the window Argus is using
+
+DISPLAY: list = []  # told where on the screens something is drawn, so that the window for it is on the right one (companion.py)
+
+
+def _on_display(at: tuple[float, float] | None) -> None:
+    for fn in DISPLAY if at else ():
+        try:
+            fn(*at)
+        except Exception:  # noqa: BLE001 - then it stays on the display it's on
+            pass
+
+
+def on_screen(box: list[float] | None) -> None:
+    """The display the drawing window covers now: what's drawn is placed from its top left corner."""
+    with _cv:
+        if box != S["screen"]:
+            S["screen"] = box
+            _bump()
+
+
+def _at_work() -> bool:
+    return JOB["on"] and (bool(JOB["chat"]) or time.time() - JOB["at"] < ALONE)
+
+
+def _watch_window() -> None:
+    """While Argus works in an app, know where its window is, so that what's drawn around it stays with it."""
+    with _cv:
+        if S["frames"] is not None or not connected():
+            return
+        S["frames"] = threading.Thread(target=_window_loop, daemon=True, name="argus-frame")
+    S["frames"].start()
+
+
+def _window_loop() -> None:
+    plat, moved = screenctl.platform(), 0.0
+    while True:
+        with _cv:
+            if not (_at_work() and connected()):
+                S["frames"] = None
+                if S["frame"] is not None:
+                    S["frame"] = None
+                    _bump()
+                return
+        try:
+            box = plat.in_sight(JOB["app"]) if JOB["app"] else None
+        except Exception:  # noqa: BLE001 - no frame then; the work goes on
+            box = None
+        if box is not None and box != S["frame"]:
+            _on_display((box[0] + box[2] / 2, box[1] + box[3] / 2))
+        with _cv:
+            if box != S["frame"]:
+                S["frame"], moved = box, time.time()
+                _bump()
+        time.sleep(0.03 if time.time() - moved < 0.5 else 0.1)  # you're moving it: keep up
+
+
+def follow(events, chat: str, via: str = "chat", wish: str = ""):
+    """Pass on what happens in a chat, and keep account of the work in apps in it."""
+    said, bad = "", False
+    try:
+        for ev in events:
+            kind = ev["type"]
+            if kind == "tool_call" and str(ev["name"]).startswith("desktop_") and ev["name"] not in ("desktop_apps", "desktop_show"):
+                try:
+                    app = str(json.loads(ev["args"] or "{}").get("app") or "")
+                except (ValueError, AttributeError):
+                    app = ""
+                begin(chat, "" if desktopctl.blocked(app) else app, via, wish)
+            if kind == "tool_call" and said.strip() or kind == "text" and ev.get("say"):  # what it says on the way
+                if JOB["chat"] == chat:
+                    news(ev["text"] if kind == "text" else said)
+                said = ""
+            elif kind in ("text", "error"):
+                said, bad = said + ev["text"], bad or kind == "error"
+            yield ev
+    finally:
+        end(chat, said, bad)
 
 
 # --------------------------------------------------------------------------- settings: the bar's hotkey, the overlay
@@ -203,8 +413,15 @@ def save_settings(patch: dict) -> dict:
 HOOKS: list = []
 
 
-def bar_prompt(mode: str, app: str) -> str:
-    """What the AI is told when you ask from the bar."""
+def bar_prompt(mode: str, app: str, aloud: bool = False) -> str:
+    """What the AI is told when you ask from the bar, or out loud with "Hey Argus"."""
+    if app and desktopctl.blocked(app):  # a terminal, a password manager, …
+        return (f"The user {'said this to Argus' if aloud else 'opened the Argus bar'} while {app} was in front. Argus has to leave that app alone: "
+                "don't look at it or work in it. They want this done, not explained, with whatever else fits.")
+    if aloud:
+        return (f"The user said this to Argus while {f'{app} was' if app else 'another app was'} in front, and wants it done, not explained. "
+                f"If it's about what is on their screen, look at that app first (desktop_look{f'({app!r})' if app else ''}) and do it "
+                "there with desktop_do; otherwise leave that app alone and use what fits.")
     where = f"over {app}" if app else "from another app"
     if mode == "show":
         return (f"The user opened the Argus bar {where} and wants to be SHOWN how, not to have it done for them. "

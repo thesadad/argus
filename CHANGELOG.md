@@ -7,6 +7,26 @@ include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **"Hey Argus" (Mac app).** Say it in any app, and what you want: "Hey Argus, add milk to my list". A small pill opens at
+  the top of the screen, around the notch if your Mac has one, also over full-screen apps. It shows your words while you
+  speak, says what it's about to do, and goes away again when it's done; you never need Argus' own window. You can cut in
+  while it speaks, and "stop" stops it. One click switches this on. The microphone then stays on while Argus runs
+  (macOS shows its orange dot), the listening happens on this Mac, and no sound is kept or sent. Closing Argus' window
+  keeps it running. Settings → Voice.
+- **Watch Argus work.** Whenever it works in your apps, the pill shows the app's icon and what it's doing right now
+  ("Writing code · 25 lines"), with all steps when you point at it. The app itself gets a frame, a pointer that moves to
+  where the work is, and a short note on each step. With "Hey Argus" it also tells you how it's going (**Say how it's
+  going** switches that off). On Windows the simpler drawing from before stays.
+- **Argus understands you much better.** Speech is now turned into text by the best model that is quick on your computer:
+  on a Mac with Apple Silicon a large one that runs on the graphics chip (1.6 GB, downloaded only when you say so). On the
+  24 hardest of 48 test clips, all with synthetic voices, it got 7 in 100 words wrong. The small model used so far got
+  16 in 100 wrong on all 48. Argus also takes your computer's languages into account instead of guessing one for each
+  clip, and lets you finish: a short pause in the middle of a sentence no longer ends it.
+- **Drawing by hand.** A drag can go through many spots in one stroke, straight or as a smooth line, for drawing apps and
+  whatever has no scripting. The button is always let go of, also when you stop it halfway.
+- **Argus looks at what it made before it says "done".** After a drawing or a scene it compares the picture with your
+  request (is all of it in view, is each part where it belongs, is what it is about to say really there?), puts the worst
+  things right, and only then answers. It also tells you in a few words what comes next at each stage.
 - **Argus works in spreadsheets, long lists and Finder like you would.** It types a block of cells in one go ("Name, City,
   Budget" and three rows), selects a cell or several files by name, selects words in a text, right-clicks, and reads
   apps that say what's in them only to a screen reader (Numbers, browsers and many others; it switches that off again
@@ -26,8 +46,8 @@ include breaking changes.
   saw.
 - **Any app you have can be named** ("draw a tree in Krita"), not only common ones.
 - **Longer texts and code go in exactly as written**, also into editors that indent new lines by themselves.
-- **Creative work gets more care**: for a drawing, a scene or a page, the model thinks longer, builds in stages you can
-  watch, and judges its own pictures before it says it's done.
+- **Creative work gets more care**: a drawing, a scene or a page is built in stages you can watch, beginning within
+  seconds, and Argus judges its own pictures before it says it's done.
 - Number pad keys (`key numpad 0`), which 3D and sound tools use a lot.
 - **Work in your apps is now quick, and Argus does more of it by itself.** Ask in the chat, the bar or by voice: "In
   TextEdit, add a line that says eggs and save", "turn off notifications in that window", "what does this say?".
@@ -68,11 +88,10 @@ include breaking changes.
   macOS for everything Argus needs, in one go: Accessibility, Automation of System Events (keys and menus), Screen
   Recording, and your Documents, Desktop and Downloads folders. You answer each macOS question once, and System
   Settings opens at the first switch still off. The card shows each one with a green dot as you allow it, and checks
-  again every few seconds while you flip switches. Set up also turns off the new **Ask before each step** setting, so
-  ordinary clicks, keystrokes, menu choices and plans go ahead without waiting for you. A plan still shows its steps
-  in the chat. Anything that sends, buys, pays, deletes or publishes still asks, and so do risky keys and typing after
-  outside content. Team agents and your own per-tool settings are unaffected. Turn **Ask before each step** back on
-  any time.
+  again every few seconds while you flip switches. After that, ordinary clicks, keystrokes, menu choices and plans go
+  ahead without waiting for you. A plan still shows its steps in the chat. Anything that sends, buys, pays, deletes or
+  publishes still asks, and so does code that reaches further than its app. Team agents and your own per-tool settings
+  are unaffected. If you'd rather be asked each time, turn on **Ask before each step**.
 - **Argus works alongside you on your Mac.** If you're using another app, Argus opens apps behind it and reads, types
   and clicks through Accessibility there, without switching Spaces or taking your keyboard. A step that needs the app
   in front (key shortcuts, most menu commands) waits until you pause typing, brings it forward for a moment, then
@@ -92,8 +111,8 @@ include breaking changes.
   `desktop_do` call. A batch of keys, typing and menu items leaves the app behind yours, and takes no screenshot.
 - **Settings → Desktop apps → Check setup**: a live test with no AI. It opens a scratch file in TextEdit, types a line, saves it, reads it back from disk, then closes and deletes it, and says exactly what to fix if a step fails.
 - **Plan first, then do.** For a task with several steps in desktop apps or media edits, Argus first shows a numbered
-  plan: the goal, the steps, the apps, and anything it will send, buy or delete. Approve it once and the plan's ordinary
-  steps in those apps run without asking again. Anything that sends, buys, pays, deletes or publishes still asks, and so
+  plan: the goal, the steps, the apps, and anything it will send, buy or delete. With **Ask before each step** on, you
+  approve it once and the plan's ordinary steps in those apps run without asking again; otherwise Argus goes ahead. Anything that sends, buys, pays, deletes or publishes still asks, and so
   do typing after outside content, other apps, app scripts and project commands. A plan lasts for that message, at most
   30 minutes and 80 actions. Steps it covered show as "by plan" in the audit log.
 - **`argus bench desktop`**: a benchmark of real desktop tasks (video trim, image resize, audio extract, TextEdit,
@@ -104,11 +123,12 @@ include breaking changes.
   instead of clicking through them.
   - `media_run`: ffmpeg, ImageMagick or SoX with an argument list (never a shell). Every file must be named and in
     your allowed folders; URLs, pipes and other protocols are refused; it won't replace a file unless asked. On macOS
-    it runs in a sandbox with no network that reads only the named files and writes only the output. Asks first.
+    it runs in a sandbox with no network that reads only the named files and writes only the output.
     `media_info` describes a video, audio or image file. If ffmpeg lacks a filter (e.g. subtitles without libass),
     Argus says so and suggests a route that works.
   - `app_script`: Blender (headless, sandboxed on macOS, writes only to the folder you name), Photoshop
-    (ExtendScript in the running app) and DaVinci Resolve (its Python API). Always asks, showing the script.
+    (ExtendScript in the running app) and DaVinci Resolve (its Python API). Both tools ask first and show the command or
+    the script, except for what can only add something new when Argus may work in your apps without asking.
   - `project_run`: build and test commands in project folders you add. Asks first unless the command starts with
     one you chose to always allow; chained commands never count, and it asks again after outside content.
 - **Voice** (Settings → Voice). Press the mic in the chat or the Argus bar (or ⌘M / Ctrl+M) and speak; Argus listens
@@ -124,8 +144,8 @@ include breaking changes.
   scroll and type at positions in it, for apps whose controls it can't read (photo, video and sound editors, design
   tools, games). New tools `desktop_look` (controls first, a screenshot when they aren't enough), `desktop_do`
   (several steps per AI call) and `desktop_click_at`. Before every click Argus checks the spot belongs to the app you
-  approved and isn't a blocked app; send/buy/delete/publish buttons always ask, even inside a batch; moving the mouse
-  or pressing Esc twice stops it; it never types into password fields. Pointer speed: easy to follow, fast or
+  approved and isn't a blocked app; send/buy/delete/publish buttons always ask, even inside a batch; it waits while you use
+  the mouse, and pressing Esc twice stops it; it never types into password fields. Pointer speed: easy to follow, fast or
   instant. macOS, Windows, and Linux on X11.
 - **Ask from any app** (desktop app): ⌘⇧Space (Ctrl+Alt+Space on Windows) opens a small Argus bar over the app
   you're in. **Show me** draws a pointer, rings, arrows and a caption over the app and moves to the next step when you
@@ -142,19 +162,29 @@ include breaking changes.
   doesn't exist is said before anything is pressed. Hidden and system folders need your OK.
 
 ### Changed
+- **No question at every step.** Steps in your apps no longer ask by default; the setting **Ask before each step** brings
+  that back. Argus still asks before it sends, buys, deletes, publishes, installs or replaces a file.
+- **Use your mouse, and Argus waits.** Moving it used to end the job. Now Argus lets you, then goes on, and looks at
+  the window again first if you clicked or typed in it. Esc twice, "stop" and the stop button end it.
+- **The screen locks or you close the lid: Argus waits** until you unlock it, for up to ten minutes, looks at the app
+  again and goes on. After that it stops, so nothing moves by itself when you come back later. The display stays on
+  while it works.
+- **What Argus has read counts only where it matters.** Before, any window it had read made it ask before it typed code
+  or into web pages for the rest of the chat. Now only content from outside does (web pages, mail, chats, documents that
+  were downloaded or sent to you), and not for working on in that same place.
 - **Spreadsheet formulas that reach the internet or another file ask first**, and so does a single line of code typed into
   an app that runs it. Ordinary formulas don't.
 - **Opening a program from a Finder window asks first**, as opening it any other way does.
-- **Argus asks once per request before it types code into an app that may run it**, and shows you the code. Code that
-  names files, programs or the network asks every time.
+- **Code Argus types into an app that may run it** goes ahead as long as it stays inside that app. If it can reach your
+  files, other programs or the internet, or would close or empty what's open, Argus asks, says what it uses and shows it.
 - **Drawn buttons ask too.** In windows that draw their own buttons Argus reads what's under a click first, so Delete,
   Send or Buy ask there as well.
-- When your screen is locked, Argus says so at once instead of trying.
+- Asked for something while your screen is locked, Argus says so at once instead of trying.
 - **What asks first when Argus works on its own.** New: Return and line breaks in chat apps (they send), the send
   shortcuts of mail apps, any shortcut that the app's own menus call Send, Delete or the like, Return when it would press
   such a button in a dialog, "Replace" when a file would be overwritten, "Don't Save", and Return in a web page's text
   field. No longer: typing into an ordinary app after Argus read a window, which asked for nearly every task. Typing
-  still asks in browsers and in editors with a terminal once Argus has read outside content. The Format button in Pages,
+  still asks in browsers and in editors with a terminal once Argus has read outside content somewhere else. The Format button in Pages,
   Numbers and Keynote no longer counts as formatting a disk.
 - **Downloads include on-device speech-to-text, so voice works with nothing to install**, and they are bigger: about
   23 MB on Apple Silicon, 37 MB on Intel Macs, 40 MB on Windows and 60 MB on Linux more than 0.5.0's 325, 327, 221 and
@@ -164,12 +194,29 @@ include breaking changes.
   (`--no-voice` for a build without it on purpose). If it's ever missing, Settings → Voice says to download Argus
   again, not to run `pip install 'argus[voice]'`, which an app can't do and which, in a Python without Argus, installs
   an unrelated PyPI package also called argus. From source: `.venv/bin/pip install -r requirements-voice.lock`. The
-  speech model still downloads once, the first time you talk (Base is about 140 MB).
+  small speech model still downloads once, the first time you talk (about 140 MB).
 - **Settings is simpler.** Desktop apps, Models and Learning are plain rows: the name and one line on the left, the
   switch or menu on the right. Rarely used parts (which apps, what Argus sees) fold away. Dropdowns are drawn like the
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **"Blender is running but won't give me a window."** macOS hadn't allowed Argus to control apps yet, and Argus took the
+  empty answers for an app without a window. It now says what is missing, with a **Set up** button right there, and goes
+  on by itself once you've allowed it. Set up also explains the **+** under Apple's list, for when Argus isn't in it.
+- **Argus gave up on apps that are slow to start.** It waited five seconds. Now one that is still
+  starting gets up to a minute.
+- **Clicks got lost in Blender and other apps that draw their own window**, mostly right after the pointer had rested on
+  another button. Argus pressed the moment it arrived, before the app had noticed what was under the pointer; what came
+  next then went to the wrong place. It now rests on the button for a tenth of a second, as a hand does.
+- **Shortcuts didn't work in Blender and other apps that watch the keyboard themselves**: cmd+a typed an a. Argus now
+  presses the Command key itself, as a hand does.
+- **Code came out with doubled indentation** in editors that indent new lines on their own, when Argus wrote in stages.
+- **"Done." when nothing had been done.** If the connection to the model broke, for example because the Mac went to
+  sleep, the empty answer was reported as success. Argus now picks up where it was, or says that no answer came back.
+- **Answers with more than one line were cut to the first** when Argus worked in apps.
+- **Keys can't end up in a password field.** Argus keeps its hands still while an app asks for your password or while
+  the screen is locked, and goes on afterwards.
+- **An English request could be answered in German** when a name or the text in the window looked foreign.
 - **Shift or Command could stay "held down"** after Argus used a shortcut, so your next click or key did something else.
 - **"Saved" now means saved.** Argus looks at the file itself, and says so when an app asks a question first or didn't
   save. Before, it could report a save that hadn't happened. That goes for new files too: after Save in a dialog, it

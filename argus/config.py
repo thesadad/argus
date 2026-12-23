@@ -36,7 +36,7 @@ DEFAULTS: dict = {
     # Semantic memory (vectors.py). null = a local Ollama embedding model if installed, else Argus's built-in one.
     # A cloud embedding model sees what it embeds, so it's used only when you set it (never in "local only" mode).
     "embedding_model": None,
-    # Native desktop app control (desktopctl.py): off until you turn it on; every action asks you first.
+    # Native desktop app control (desktopctl.py): off until you turn it on; what sends, buys or deletes always asks first.
     "desktop_apps": {"enabled": False, "allowed": [], "blocked": []},
 
     # Image generation ("Imagine"). LiteLLM image model, e.g. "openai/gpt-image-1", "xai/grok-2-image".

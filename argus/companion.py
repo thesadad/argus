@@ -3,12 +3,14 @@
 * **The bar** is a small window near the top of the screen that you open from any app with a hotkey (⌘⇧Space on a
   Mac, Ctrl+Alt+Space on Windows; Settings → Desktop apps changes it). It remembers which app you were in, so "Show me how
   to export this" or "Do it" is about that app. It steps aside while Argus moves the pointer, and comes back after.
+* **The island** (macOS, island.py, island_mac.py) comes out of the camera notch when you say "Hey Argus" and while Argus works
+  in your apps. With "Hey Argus" turned on, closing the main window only hides it: Argus stays and listens until you quit it (⌘Q).
 * **The overlay** is a transparent window over the whole screen. Clicks go straight through it, and it is left out
-  of screenshots and screen sharing. It draws only what overlay.py says: pointers, rings, arrows, a caption, where
-  Argus is clicking, and a glow at the edge while Argus works.
+  of screenshots and screen sharing. It draws only what overlay.py says: a frame around the window Argus works in, its
+  pointer and the keys it presses, and rings, arrows and a caption when it shows you how something is done.
 
-macOS: both are web pages in native windows (WebKit), set click-through and screen-capture-proof with AppKit; the
-hotkey is a Carbon hot key, which needs no permission. Windows: the bar is a WebView2 window; the overlay is a
+macOS: all are web pages in native windows (WebKit), the island and the overlay in panels that show over full-screen apps too
+(island_mac.py); the hotkey is a Carbon hot key, which needs no permission. Windows: the bar is a WebView2 window; the overlay is a
 layered window drawn with Pillow (overlay_win.py); the hotkey is RegisterHotKey. Linux: the bar opens from the
 File menu; no overlay or global hotkey yet.
 """
@@ -20,7 +22,7 @@ import os
 import sys
 import threading
 
-from . import overlay, screenctl
+from . import ears, island, overlay, screenctl, voice
 
 BAR_W, BAR_H, BAR_MAX = 680, 84, 600
 MAC, WIN = sys.platform == "darwin", sys.platform == "win32"
@@ -67,44 +69,37 @@ class Companion:
         self.front_app, self.front_pid = "", 0
         self.visible = self.aside = False
         self.height = BAR_H
-        self.overlay_win = None  # macOS: a pywebview window; Windows: overlay_win.Layered
+        self.overlay_win = None  # macOS: island_mac.SheetWindow; Windows: overlay_win.Layered
         self._unbind = None
         self._hwnd = 0
         self.bar = webview.create_window("Argus bar", f"{self.base}/bar{'?t=1' if MAC else ''}", js_api=BarApi(self),
                                          width=BAR_W, height=BAR_H, frameless=True, on_top=True, hidden=True,
                                          resizable=False, transparent=MAC, easy_drag=False,
                                          background_color="#10131a")
-        if overlay.settings()["overlay"]:
+        if WIN and overlay.settings()["overlay"]:
             self._make_overlay()
         overlay.HOOKS.append(self.settings_changed)
+        self.quitting = False
+        if MAC:
+            _mac_delegate(self)
+            voice.HOOKS.append(self.voice_changed)
+            overlay.ASIDE.append(lambda on: island.window("through", on))
+            main.events.closing += self._closing
         main.events.closed += self._quit  # the app ends when its main window closes, not when the last one does
 
     # ------------------------------------------------------------------ windows
 
     def _make_overlay(self) -> None:
         if MAC:
-            sw, sh = screenctl.platform().screen_size()
-            self.overlay_win = self.wv.create_window("Argus overlay", f"{self.base}/overlay", x=0, y=0, width=int(sw),
-                                                     height=int(sh), frameless=True, transparent=True, on_top=True,
-                                                     focus=False, resizable=False, easy_drag=False)
-            self.overlay_win.events.loaded += lambda: _main_thread(self._mac_overlay)
+            from .island_mac import SheetWindow
+
+            self.overlay_win = SheetWindow(f"{self.base}/overlay", overlay.on_screen)
+            overlay.DISPLAY[:] = [self.overlay_win.to]
         elif WIN:
             from . import overlay_win
 
             self.overlay_win = overlay_win.Layered()
             self.overlay_win.start()
-
-    def _mac_overlay(self) -> None:
-        import AppKit
-
-        w = self.overlay_win.native
-        w.setIgnoresMouseEvents_(True)
-        w.setLevel_(AppKit.NSScreenSaverWindowLevel)  # screenctl's "what's under this spot" skips this level
-        w.setSharingType_(AppKit.NSWindowSharingNone)  # left out of screenshots and screen sharing
-        w.setCollectionBehavior_((1 << 0) | (1 << 4) | (1 << 6) | (1 << 8))  # all Spaces, stationary, no ⌘`, full screen
-        w.setHasShadow_(False)
-        w.setFrame_display_(AppKit.NSScreen.mainScreen().frame(), True)
-        w.orderFrontRegardless()
 
     def _mac_bar(self) -> None:
         import AppKit
@@ -128,9 +123,18 @@ class Companion:
         self.bar.events.loaded.wait(20)
         if MAC:
             _main_thread(self._mac_bar)
+            if overlay.settings()["overlay"]:
+                self._make_overlay()
+            self.voice_changed()
         elif WIN:
             self._win_invoke(self._win_bar)
         self.bind()
+
+    def _drop_overlay(self) -> None:
+        w, self.overlay_win = self.overlay_win, None
+        overlay.DISPLAY.clear()
+        if w is not None:
+            w.close() if MAC else w.stop()
 
     def _win_invoke(self, fn) -> None:
         try:
@@ -140,15 +144,36 @@ class Companion:
         except Exception:
             fn()
 
+    def _closing(self) -> bool:
+        """The main window's red button. While Argus listens for "Hey Argus" the window goes and Argus stays."""
+        if self.quitting or not (island.S["on"] or island.S["problem"] and voice.settings()["wake"]):
+            return True
+        self.main.hide()
+        island.goodbye()
+        return False
+
+    def voice_changed(self) -> None:
+        """"Hey Argus" was turned on or off."""
+        self._island(bool(voice.settings()["wake"]) and not ears.supported() or overlay.settings()["overlay"])
+        ears.sync()
+
+    def _island(self, on: bool) -> None:
+        if on and island.WINDOW is None:
+            from .island_mac import IslandWindow
+
+            island.WINDOW = IslandWindow(f"{self.base}/island", self.open_main)
+        elif not on and island.WINDOW is not None:
+            island.WINDOW.close()
+            island.WINDOW = None
+
     def _quit(self) -> None:
-        for w in (self.bar, self.overlay_win if MAC else None):
-            try:
-                if w is not None:
-                    w.destroy()
-            except Exception:
-                pass
-        if WIN and self.overlay_win is not None:
-            self.overlay_win.stop()
+        ears.stop()
+        self._island(False)
+        try:
+            self.bar.destroy()
+        except Exception:
+            pass
+        self._drop_overlay()
         if self._unbind:
             self._unbind()
 
@@ -243,12 +268,34 @@ class Companion:
         on = overlay.settings()["overlay"]
         if on and self.overlay_win is None:
             self._make_overlay()
-        elif not on and self.overlay_win is not None:
-            if MAC:
-                self.overlay_win.destroy()
-            else:
-                self.overlay_win.stop()
-            self.overlay_win = None
+        elif not on:
+            self._drop_overlay()
+        if MAC:
+            self.voice_changed()
+
+
+def _mac_delegate(comp: Companion) -> None:
+    """Tell ⌘Q (quit) from the red button (the window), and bring the window back when you click Argus in the Dock."""
+    import objc
+    from webview.platforms import cocoa
+
+    class ArgusAppDelegate(cocoa.BrowserView.AppDelegate):
+        def applicationShouldTerminate_(self, app):
+            comp.quitting = True
+            comp.quitting = bool(objc.super(ArgusAppDelegate, self).applicationShouldTerminate_(app))
+            return comp.quitting
+
+        def applicationWillTerminate_(self, note):
+            from . import updater
+
+            ears.stop()
+            updater.install_on_quit()
+
+        def applicationShouldHandleReopen_hasVisibleWindows_(self, app, visible):
+            comp.main.show()
+            return False
+
+    cocoa.BrowserView.AppDelegate = ArgusAppDelegate
 
 
 # --------------------------------------------------------------------------- which app you were in

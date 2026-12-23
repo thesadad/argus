@@ -28,7 +28,7 @@ from pathlib import Path
 
 from croniter import croniter
 
-from . import agentskills, business, connectors, learning, limits, reports, runtime, sandbox, security, skills
+from . import agentskills, business, connectors, learning, limits, overlay, reports, runtime, sandbox, security, skills
 from .agent import Agent
 from .config import load_config
 from .personas import BASE_RULES
@@ -870,7 +870,7 @@ def run_agent(agent_id: str, *, kind: str = "manual", task: dict | None = None, 
     deadline = time.monotonic() + st["run_timeout"]
     t0 = time.monotonic()
     text, narration, errors = [], [], []
-    events = bot.chat(prompt)
+    events = overlay.follow(bot.chat(prompt), "", "agent")
     try:
         for ev in events:
             t = ev["type"]

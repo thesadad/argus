@@ -6,7 +6,8 @@ signed in, with a real menu bar:
     File      New chat (Cmd/Ctrl+N)                       Go        Chat · Team · Board · Approvals · Leads
     You       Profile · Memory · Knowledge · Skills · Security       Help      Guide · Use cases · Report a problem
 
-Closing the window (or Cmd+Q) quits Argus. Teammates you started keep working in the background, as before.
+Closing the window (or Cmd+Q) quits Argus. With "Hey Argus" on (Settings > Voice, Mac), closing the window only hides it, and
+Cmd+Q quits. Teammates you started keep working in the background, as before.
 If no native window is possible (a Linux without GTK/Qt), Argus falls back to opening your browser.
 
 The same executable also stands in for the programs a normal install has (see runtime.py): `Argus team start`,

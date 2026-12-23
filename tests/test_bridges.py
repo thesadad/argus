@@ -55,7 +55,7 @@ def test_arguments_are_checked_before_anything_runs(area):
         bridges.check_args("ffmpeg", ["-i", a], "/tmp/out.mp4")
 
 
-def test_media_run_always_asks_and_refuses_bad_calls(area):
+def test_media_run_asks_and_refuses_bad_calls(area):
     cfg = skills._cfg()
     a = str(area / "a.mp4")
     d, why = security.decide("media_run", json.dumps({"program": "ffmpeg", "args": ["-i", a], "output": str(area / "b.mp4")}), cfg, False)
@@ -115,10 +115,49 @@ def test_project_commands(area, tmp_path):
     assert security.decide("project_run", json.dumps({"command": "ls", "folder": "/"}), cfg, False)[0] == "deny"
 
 
-def test_app_scripts_always_ask(area):
+def test_working_by_yourself_covers_what_can_only_add_something_new(area, monkeypatch):
+    """With desktop apps on, Argus makes a new video, or a render in a folder of its own, without a question. Replacing a file,
+    a script that reaches further than its app, and anything after outside content still ask."""
+    from argus import desktopctl
+
+    desktopctl.save_settings({"enabled": True})
+    monkeypatch.setattr(bridges.sys, "platform", "darwin")
+    cfg = skills._cfg()
+
+    def say(tool, tainted=False, **args):
+        return security.decide(tool, json.dumps(args), cfg, tainted)[0]
+
+    a, new = area / "a.mp4", area / "new.mp4"
+    cut = {"program": "ffmpeg", "args": ["-i", str(a)], "output": str(new)}
+    assert say("media_run", **cut) == "allow" and say("media_run", tainted=True, **cut) == "ask"
+    new.write_bytes(b"mine")
+    assert say("media_run", **{**cut, "overwrite": True}) == "ask" and say("media_run", **cut) == "deny"
+    render = {"app": "blender", "script": "bpy.ops.render.render(write_still=True)"}
+    assert say("app_script", **render, output_dir=str(area / "renders")) == "allow"
+    assert say("app_script", **render, output_dir=str(area)) == "ask"  # there are files of yours in it
+    bridges._own_folder(area / "renders", remember=True)
+    (area / "renders").mkdir()
+    (area / "renders" / "frame.png").write_bytes(b"x")
+    assert say("app_script", **render, output_dir=str(area / "renders")) == "allow"  # its own from the last time
+    assert say("app_script", app="photoshop", script="app.activeDocument.resizeImage(800)") == "allow"
+    assert say("app_script", app="photoshop", script="new File('~/x').remove()") == "ask"
+    assert say("app_script", app="resolve", script="import os; os.remove('x')") == "ask"
+    for app, script in (("photoshop", "app.activeDocument.close(SaveOptions.DONOTSAVECHANGES);"), ("photoshop", 'new ExternalObject("lib:x");'),
+                        ("photoshop", "var b = new BridgeTalk(); b.send();"), ("resolve", 'manager.DeleteProject("Wedding")'),
+                        ("resolve", "manager.CloseProject(project)"), ("resolve", "resolve.Quit()"), ("resolve", "pool.DeleteTimelines([t])")):
+        assert say("app_script", app=app, script=script) == "ask", script
+    assert say("app_script", app="resolve", script='timeline.AddMarker(10, "Blue", "Cut", "here", 1)') == "allow"
+    assert security.decide("media_run", json.dumps(cut | {"output": str(area / "n2.mp4")}), {**cfg, "team_agent": "closer"}, False)[0] == "ask"
+    desktopctl.save_settings({"ask_each_step": True})
+    assert say("media_run", **{**cut, "output": str(area / "n3.mp4")}) == "ask"
+
+
+def test_app_scripts_ask(area):
     cfg = skills._cfg()
     d, why = security.decide("app_script", json.dumps({"app": "photoshop", "script": "app.documents.length"}), cfg, False)
-    assert d == "ask" and "with your permissions" in why
+    assert d == "ask" and why.startswith("Argus wants to run this code in Photoshop (code in an app can do what you can do there")
+    d, why = security.decide("app_script", json.dumps({"app": "photoshop", "script": "app.activeDocument.close(SaveOptions.DONOTSAVECHANGES)"}), cfg, False)
+    assert d == "ask" and why == "Argus wants to run code in Photoshop that closes or empties what is open there (DONOTSAVECHANGES)"
     d, why = security.decide("app_script", json.dumps({"app": "resolve", "script": "x"}), cfg, True)
     assert d == "ask" and "outside content" in why
     assert "must be one of" in bridges.app_script("gimp", "x")

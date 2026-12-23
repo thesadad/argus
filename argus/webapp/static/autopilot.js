@@ -643,13 +643,13 @@ async function apApps(soft) {
   return h("div", {},
     apAccess(d),
     d.error ? h("div", { class: "ap-note warn" }, icon("alert", "sm"), h("span", { text: d.error })) : null,
-    apRow("Use desktop apps", "Argus reads app windows, then clicks, types, presses keys and chooses menu items. Ask in the chat, like \u201cadd milk to my Groceries note\u201d.",
+    apRow("Use desktop apps", "Argus works in your apps on its own: it reads their windows, clicks, types and uses their menus. It asks before anything that sends, buys, pays, deletes or publishes.",
       switchEl(on, (v) => save({ enabled: v }, v ? "Desktop apps are on" : "Desktop apps are off"))),
     on ? apRow("Ask before each step", d.ask_each_step === false
-        ? "Off: Argus works on its own. Anything that sends, buys, pays, deletes or publishes still asks."
-        : "Each click, keystroke and menu choice waits for your OK, unless it's part of a plan you approved.",
+        ? "Off: ordinary steps go ahead by themselves."
+        : "Argus waits for your OK before it works in an app, once for each request.",
       switchEl(d.ask_each_step !== false, (v) => save({ ask_each_step: v }, v ? "Argus asks before each step" : "Argus works without asking each step"))) : null,
-    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. The AI model gets pictures of the app's window. Move the mouse or press Esc twice to stop it.",
+    on ? apRow("See the screen and use the pointer", "For apps whose buttons can't be read, like photo, video and design tools. The AI model gets pictures of the app's window. When you use the mouse, Argus waits and then goes on. Press Esc twice to stop it.",
       switchEl(d.screen, (v) => save({ screen: v }, v ? "Argus can see the screen and use the pointer" : "Screen and pointer are off"))) : null,
     on && d.screen ? apRow("Pointer speed", null, apSelect([["watch", "Easy to follow"], ["fast", "Fast"], ["instant", "Instant"]], d.pointer_speed,
       (v, l) => save({ pointer_speed: v }, "Pointer speed: " + l.toLowerCase()))) : null,
@@ -761,8 +761,9 @@ function apBarSettings(d, save) {
   return [
     apRow("Shortcut", "Opens the Argus bar over any app. \u201cShow me\u201d points at what to click; \u201cDo it\u201d does the task.",
       apSelect(keys, d.hotkey, (v, label) => save({ hotkey: v }, v === "off" ? "The shortcut is off: open the bar from File \u2192 Ask from the bar" : "Shortcut: " + label))),
-    apRow("On-screen pointer", "Shows where Argus points and clicks. Your clicks pass through it, and screenshots leave it out.",
-      switchEl(d.overlay, (v) => save({ overlay: v }, v ? "Argus shows its pointer on screen" : "On-screen pointer is off")))];
+    apRow("Show the work on screen", mac ? "Brings the app it\u2019s using to the front, with a frame around the window, Argus\u2019 own pointer and the keys it presses. Off: it works in the background."
+      : "Shows where Argus points and clicks. Your clicks pass through it.",
+      switchEl(d.overlay, (v) => save({ overlay: v }, v ? "Argus shows its work on screen" : "Argus works without showing it")))];
 }
 
 window.renderAutopilot = renderAutopilot;

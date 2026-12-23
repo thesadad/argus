@@ -133,6 +133,9 @@ class Keys:
     def secure_input(self):
         return False
 
+    def locked(self):
+        return False
+
 
 @pytest.fixture
 def mac(monkeypatch):
@@ -452,20 +455,29 @@ def test_an_app_macos_quit_by_itself_is_found_again(monkeypatch):
     assert found.processIdentifier() == 412 and found.localizedName() == "Numbers"
 
 
-def test_shift_and_command_are_let_go_after_a_key(monkeypatch):
+def test_command_and_shift_are_pressed_like_keys_and_let_go_after_it(monkeypatch):
+    """An app that reads the keyboard itself, like Blender, waits for the Command key to go down: a letter that is only marked
+    "with Command" was a plain letter there, so cmd+a selected nothing and new code went after the old."""
     import Quartz as Q
 
-    sent = []
-    monkeypatch.setattr(Q, "CGEventPost", lambda where, ev: sent.append((Q.CGEventGetType(ev) == Q.kCGEventKeyDown, Q.CGEventGetFlags(ev))))
+    cmd, shift, sent = Q.kCGEventFlagMaskCommand, Q.kCGEventFlagMaskShift, []
+    held = cmd | shift | Q.kCGEventFlagMaskAlternate | Q.kCGEventFlagMaskControl
+    monkeypatch.setattr(Q, "CGEventPost", lambda where, ev: sent.append((
+        {Q.kCGEventKeyDown: "down", Q.kCGEventKeyUp: "up", Q.kCGEventFlagsChanged: "held"}[Q.CGEventGetType(ev)],
+        Q.CGEventGetIntegerValueField(ev, Q.kCGKeyboardEventKeycode), Q.CGEventGetFlags(ev) & held)))
     mac = screenctl.MacPlatform()
     monkeypatch.setattr(screenctl.MacPlatform, "_keys_arrive", staticmethod(lambda: True))
+    monkeypatch.setattr(screenctl, "_layout", lambda: {})
     mac.key("cmd+shift+n")
-    both = Q.kCGEventFlagMaskCommand | Q.kCGEventFlagMaskShift
-    assert [d for d, _ in sent] == [True, False] and sent[0][1] & both == both and not sent[1][1] & both
+    assert sent == [("held", 55, cmd), ("held", 56, cmd | shift), ("down", 45, cmd | shift), ("up", 45, cmd | shift), ("held", 56, cmd), ("held", 55, 0)]
     sent.clear()
     mac.type_text(")")
-    held = Q.kCGEventFlagMaskShift | Q.kCGEventFlagMaskCommand | Q.kCGEventFlagMaskAlternate | Q.kCGEventFlagMaskControl
-    assert sent and not [f for down, f in sent if not down and f & held]  # or the return after it would be a shift+return
+    assert sent and not [f for what, _, f in sent if what == "up" and f]  # or the return after it would be a shift+return
+    sent.clear()
+    monkeypatch.setattr(mac, "_post", lambda ev: (_ for _ in ()).throw(OSError("gone")) if Q.CGEventGetType(ev) == Q.kCGEventKeyDown else Q.CGEventPost(0, ev))
+    with pytest.raises(OSError):
+        mac.key("cmd+n")
+    assert sent[-1] == ("held", 55, 0)  # whatever happens, Command doesn't stay down
 
 
 GERMAN = {**{c: (k, False) for c, k in {"z": 16, "y": 6, "-": 44, "+": 30, "#": 42, "6": 22, "7": 26, "4": 21, "0": 29, "s": 1}.items()},
@@ -474,7 +486,7 @@ GERMAN = {**{c: (k, False) for c, k in {"z": 16, "y": 6, "-": 44, "+": 30, "#": 
 
 @pytest.fixture
 def pressed(monkeypatch):
-    """Every key that goes down: its number, the character it stands for and the modifiers held."""
+    """Every key that goes down, except the modifiers themselves: its number, the character it stands for and the modifiers held."""
     import Quartz as Q
 
     monkeypatch.setattr(screenctl.MacPlatform, "_keys_arrive", staticmethod(lambda: True))
@@ -483,11 +495,11 @@ def pressed(monkeypatch):
     def press(what, layout=None):
         sent, plat = [], screenctl.MacPlatform()
         monkeypatch.setattr(screenctl, "_layout", lambda: layout or {})
-        monkeypatch.setattr(plat, "_post", lambda ev: sent.append((
+        monkeypatch.setattr(plat, "_post", lambda ev: Q.CGEventGetType(ev) == Q.kCGEventKeyDown and sent.append((
             Q.CGEventGetIntegerValueField(ev, Q.kCGKeyboardEventKeycode), Q.CGEventKeyboardGetUnicodeString(ev, 4, None, None)[1],
             "+".join(m for m, f in held.items() if Q.CGEventGetFlags(ev) & f))))
         plat.key(what[4:]) if what.startswith("key ") else plat.type_text(what)
-        return sent[::2]
+        return sent
 
     return press
 
@@ -878,3 +890,141 @@ def test_programs_without_a_window_do_not_take_the_keyboard():
             "print(NSBundle.mainBundle().infoDictionary()['LSBackgroundOnly'], NSApplication.sharedApplication().activationPolicy())")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert out.stdout.split() == ["1", "2"], out.stderr[-400:]  # 2: a program that never comes to the front
+
+
+# --------------------------------------------------------------------------- the window as you see it, and pictures of it
+
+def _windows(monkeypatch, *shown):
+    """A Mac screen of 1000 × 600 with these windows, front to back: (app, process id, x, y, width, height[, layer])."""
+    from argus import macax
+
+    mac = object.__new__(screenctl.MacPlatform)
+    monkeypatch.setattr(screenctl.MacPlatform, "screen_size", lambda self: (1000.0, 600.0))
+    monkeypatch.setattr(screenctl.MacPlatform, "_windows", lambda self: [
+        {"kCGWindowOwnerName": app, "kCGWindowOwnerPID": pid, "kCGWindowLayer": layer[0] if layer else 0, "kCGWindowAlpha": 1, "kCGWindowNumber": n,
+         "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h}} for n, (app, pid, x, y, w, h, *layer) in enumerate(shown, 1)])
+    monkeypatch.setattr(macax, "running", lambda app: SimpleNamespace(processIdentifier=lambda: 200) if app == "Notes" else None)
+    return mac
+
+
+def test_the_frame_goes_around_the_window_with_its_dialogs_and_not_when_it_is_covered(monkeypatch):
+    note = ("Notes", 200, 100, 50, 400, 300)
+    assert _windows(monkeypatch, note).in_sight("Notes") == [100, 50, 400, 300]
+    assert _windows(monkeypatch, ("Notes", 200, 150, 80, 200, 100), note).in_sight("Notes") == [100, 50, 400, 300]  # a dialog in front of it
+    assert _windows(monkeypatch, ("Chrome", 7, 600, 50, 300, 300), note).in_sight("Notes") == [100, 50, 400, 300]  # next to it
+    assert _windows(monkeypatch, ("Chrome", 7, 300, 50, 300, 300), note).in_sight("Notes") is None  # over a part of it
+    assert _windows(monkeypatch, note, ("Chrome", 7, 0, 0, 1000, 600)).in_sight("Notes") == [100, 50, 400, 300]  # behind it
+    assert _windows(monkeypatch, ("Chrome", 7, 0, 0, 1000, 600)).in_sight("Notes") is None  # no window, or on another Space
+
+
+def test_what_covers_nothing_is_not_in_the_way_of_the_frame(monkeypatch):
+    note = ("Notes", 200, 100, 50, 400, 300)
+    for other in (("Dock", 5, 0, 0, 1000, 600), ("Window Server", 6, 0, 0, 1000, 600, 25), ("Clock", 8, 100, 50, 30, 20),
+                  ("Open and Save Panel Service (SavePanel)", 9, 150, 80, 200, 200)):
+        assert _windows(monkeypatch, other, note).in_sight("Notes") == [100, 50, 400, 300], other
+
+
+def test_a_full_screen_window_in_pieces_is_one(monkeypatch):
+    """Its toolbar and its page are windows of their own then."""
+    assert _windows(monkeypatch, ("Notes", 200, 0, 0, 1000, 80), ("Notes", 200, 0, 80, 1000, 520)).in_sight("Notes") == [0, 0, 1000, 600]
+    apart = _windows(monkeypatch, ("Notes", 200, 0, 0, 300, 200), ("Notes", 200, 600, 300, 300, 200))
+    assert apart.in_sight("Notes") == [0, 0, 300, 200]  # two windows: the one in front
+
+
+def test_the_quick_picture_is_used_only_when_it_shows_the_same(monkeypatch):
+    from PIL import Image
+
+    mac, made = object.__new__(screenctl.MacPlatform), []
+    right, empty = Image.new("RGB", (40, 40), "white"), Image.new("RGB", (40, 40), "black")
+    quick = [right]
+    monkeypatch.setattr(screenctl.MacPlatform, "_quick_grab", lambda self, *a: made.append("quick") or quick[0])
+    monkeypatch.setattr(screenctl.MacPlatform, "_slow_grab", lambda self, *a: made.append("slow") or right)
+    monkeypatch.setattr(screenctl.MacPlatform, "_quick", None)
+    for _ in range(3):
+        assert mac.grab(0, 0, 20, 20) is right
+    assert made == ["quick", "slow", "quick", "quick"] and screenctl.MacPlatform._quick is True  # compared once, then trusted
+    made.clear()
+    quick[0], screenctl.MacPlatform._quick = empty, None  # an empty desktop: macOS' own tool from then on
+    for _ in range(3):
+        assert mac.grab(0, 0, 20, 20) is right
+    assert made == ["quick", "slow", "slow", "slow"] and screenctl.MacPlatform._quick is False
+    made.clear()
+    quick[0], screenctl.MacPlatform._quick = None, None  # not possible just now: nothing is settled by that
+    mac.grab(0, 0, 20, 20)
+    assert made == ["quick", "slow"] and screenctl.MacPlatform._quick is None
+
+
+def test_two_pictures_of_the_same_window_a_blink_apart_are_alike():
+    from PIL import Image, ImageDraw
+
+    a = Image.new("RGB", (480, 480), "white")
+    ImageDraw.Draw(a).rectangle((40, 40, 300, 200), fill="navy")
+    b = a.copy()
+    ImageDraw.Draw(b).rectangle((400, 400, 404, 430), fill="black")  # the cursor blinked
+    assert screenctl._alike(a, b) and not screenctl._alike(a, Image.new("RGB", (480, 480), "navy"))
+
+
+def test_windows_of_menu_bar_apps_count_but_not_the_systems_own(monkeypatch):
+    import AppKit
+    import Quartz
+
+    from argus import macax
+
+    def app(name, pid, path, policy=1):
+        return SimpleNamespace(localizedName=lambda: name, processIdentifier=lambda: pid, activationPolicy=lambda: policy,
+                               bundleURL=lambda: SimpleNamespace(path=lambda: path), bundleIdentifier=lambda: f"test.{name.lower()}")
+
+    apps = [app("Memo", 1, "/Applications/Memo.app"), app("Tray", 2, "/Applications/Tray.app"), app("Quiet", 3, "/Applications/Quiet.app"),
+            app("SecurityAgent", 4, "/System/Library/Frameworks/SecurityAgent.bundle"), app("Dockapp", 5, "/Applications/Dockapp.app", 0)]
+    monkeypatch.setattr(AppKit, "NSWorkspace", SimpleNamespace(sharedWorkspace=lambda: SimpleNamespace(runningApplications=lambda: apps)))
+    monkeypatch.setattr(Quartz, "CGWindowListCopyWindowInfo", lambda *a: [
+        {"kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowBounds": {"Width": w, "Height": h}}
+        for pid, layer, w, h in ((1, 0, 400, 300), (2, 25, 400, 300), (3, 0, 30, 20), (4, 0, 400, 300), (5, 0, 400, 300))])
+    assert [a.localizedName() for a in macax.from_menu_bar()] == ["Memo"]
+
+
+# --------------------------------------------------------------------------- where a document is from
+
+def _marked(path, name, value: bytes):
+    import ctypes
+
+    put = ctypes.CDLL(None, use_errno=True).setxattr
+    put.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+    if put(os.fsencode(path), name.encode(), value, len(value), 0, 0):
+        pytest.skip("this disk keeps no marks on files")
+
+
+def test_a_file_that_was_downloaded_or_sent_is_known_by_its_mark(tmp_path):
+    from argus import macax
+
+    def marked(value):
+        f = tmp_path / f"{len(list(tmp_path.iterdir()))} ü.txt"
+        f.write_text("x")
+        if value:
+            _marked(f, "com.apple.quarantine", value)
+        return str(f)
+
+    for value in (b"", b"0082;65a1;TextEdit;", b"0086;65a1;Numbers;", b"0002;65a1;Preview;"):  # apps in a sandbox mark what they save
+        assert not macax.from_elsewhere(marked(value)), value
+    for value in (b"0083;65a1;Safari;AB-C", b"0081;65a1;Chrome;AB-C", b"0181;65a1;Google\\x20Chrome;", b"0001;65a1;sharingd;", b"0001",
+                  b"0082;65a1;WhatsApp;", b"0082;65a1;Microsoft\\x20Outlook;", b"zz;"):
+        assert macax.from_elsewhere(marked(value)), value
+    mine = marked(b"")
+    _marked(mine, "com.apple.metadata:kMDItemWhereFroms", b"bplist00")
+    assert macax.from_elsewhere(mine) and not macax.from_elsewhere(str(tmp_path / "gone.txt"))
+
+
+def test_a_locked_screen_gets_no_keys_without_accessibility_either(monkeypatch):
+    """macOS' script tool would type into the sign-in window."""
+    ran = []
+    monkeypatch.setattr(desktopctl, "_macax", lambda: None)
+    monkeypatch.setattr(desktopctl, "_run", lambda cmd, **k: ran.append(cmd) or "{}")
+    monkeypatch.setattr(desktopctl, "locked", lambda: True)
+    mac = desktopctl.MacBackend()
+    for op, more in (("type", {"text": "secret"}), ("key", {"keys": "return"})):
+        with pytest.raises(desktopctl.DesktopError, match="locked"):
+            mac.call(op, app="Memo", **more)
+    assert ran == []
+    monkeypatch.setattr(desktopctl, "locked", lambda: False)
+    mac.call("type", app="Memo", text="hello")
+    assert len(ran) == 1

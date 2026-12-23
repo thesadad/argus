@@ -261,14 +261,15 @@ TOOL_RISK = {
     "browser_click_xy": "browse", "browser_close": "read", "browser_observe": "net", "browser_session": "browse",
     # time awareness (briefing.py): calendar and alerts are outside text
     "briefing": "net", "meeting_prep": "net",
-    # native desktop apps (desktopctl.py): reading a window is "net"; acting is "desktop", which always asks by default
-    # and desktopctl.review() refuses blocked apps and makes consequential buttons ask even if you allowed the class
+    # native desktop apps (desktopctl.py): reading a window is "net"; acting is "desktop". Ordinary steps run without a
+    # question once you turned app control on; desktopctl.review() refuses blocked apps and makes what sends, buys or deletes ask
     "desktop_apps": "net", "desktop_read": "net", "desktop_screenshot": "net",
     "desktop_click": "desktop", "desktop_type": "desktop", "desktop_key": "desktop", "desktop_menu": "desktop",
     "desktop_open": "desktop", "desktop_look": "net", "desktop_do": "desktop", "desktop_click_at": "desktop",
-    # app bridges (bridges.py): media tools, creative-app scripts and project commands ask first ("apps")
+    # app bridges (bridges.py): media tools, creative-app scripts and project commands ("apps") ask first, except what
+    # the sandbox holds (bridges.contained) once Argus works in your apps without asking each step
     "media_info": "net", "media_run": "apps", "app_script": "apps", "project_run": "apps",
-    "propose_plan": "plan",  # plans.py: one OK for a task's steps; always asks
+    "propose_plan": "plan",  # plans.py: shows a task's steps; one OK for all of them if you want to be asked at each step
     "desktop_show": "read",  # draws on Argus's own overlay; touches nothing
 }
 # record = writes to shared team records (CRM, delegated tasks). Safe after taint because every read-back of
@@ -305,6 +306,67 @@ def _works_alone(tool: str, cfg: dict) -> bool:
     from . import desktopctl
 
     return desktopctl.works_alone()
+
+
+def _app_in(args_json: str) -> str:
+    try:
+        return str(json.loads(args_json or "{}").get("app") or "an app")[:60]
+    except (json.JSONDecodeError, AttributeError):
+        return "an app"
+
+
+def _file_in(args_json: str) -> str:
+    try:
+        return str(json.loads(args_json or "{}").get("file") or "")
+    except (json.JSONDecodeError, AttributeError):
+        return ""
+
+
+def only_each_step(tool: str, reason: str) -> bool:
+    """Whether you're asked about this only because you want to be asked before each step in apps: then the question comes
+    with a way to stop that (never for what sends, buys, deletes or publishes)."""
+    from . import desktopctl
+
+    if desktopctl.works_alone():
+        return False  # that isn't why
+    return tool == "propose_plan" or TOOL_RISK.get(tool) == "desktop" and reason.endswith((desktopctl.EACH_STEP, f"({desktopctl.CODE_WHY})"))
+
+
+_WINDOWS = {"desktop_read", "desktop_look", "desktop_screenshot"}
+
+
+class Outside:
+    """Outside content in a conversation, and where it came from: web pages, mail, chats, data from other services. It makes Argus ask before a
+    step it could have been talked into. An ordinary app's window shows your own work, so that isn't outside content; and what a page says
+    doesn't count against working in that same page."""
+
+    def __init__(self, before: bool = False, places=()):
+        """`before`: there was some already, and nobody noted where it was from (then it counts everywhere)."""
+        self.before, self.places = bool(before) and not places, set(places or ())
+
+    def __bool__(self) -> bool:
+        return self.before or bool(self.places)
+
+    def read(self, tool: str, args_json: str = "") -> None:
+        """Remember what this tool has brought back, if others wrote it."""
+        if TOOL_RISK.get(tool) not in UNTRUSTED_OUTPUT or tool == "desktop_apps":
+            return
+        if tool in _WINDOWS:
+            from . import desktopctl
+
+            app = _app_in(args_json)
+            if desktopctl.outside(app, _file_in(args_json)):
+                self.places.add(desktopctl.place(app))
+        else:
+            self.places.add(tool)
+
+    def matters(self, tool: str, args_json: str) -> bool:
+        """Whether it counts for this step."""
+        if self.before or not self.places or TOOL_RISK.get(tool) != "desktop":
+            return bool(self)
+        from . import desktopctl
+
+        return bool(self.places - {desktopctl.place(_app_in(args_json))})
 
 
 def decide(tool: str, args_json: str, cfg: dict, tainted: bool, seen: dict | None = None) -> tuple[str, str]:
@@ -344,6 +406,8 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool, seen: dict | Non
             return extra[0], f"Argus wants to {extra[1]}" if extra[0] == "ask" else extra[1]
         if decision == "ask" and _works_alone(tool, cfg):
             return "allow", "an ordinary step in an app: you let Argus work without asking each step"
+        if decision == "ask" and desktopctl.settings().get("ask_each_step"):
+            return "ask", f"Argus wants to work in {_app_in(args_json)}: {desktopctl.EACH_STEP}"
     if risk == "plan":
         from . import plans
 
@@ -360,6 +424,8 @@ def decide(tool: str, args_json: str, cfg: dict, tainted: bool, seen: dict | Non
             return "allow", extra[1]
         if extra and decision == "allow" and not tainted:  # you set this tool to run without asking
             return "allow", extra[1]
+        if extra and not tainted and _works_alone(tool, cfg) and bridges.contained(tool, args_json):
+            return "allow", f"{extra[1]}: it can't touch anything else, and you let Argus work without asking each step"
         if extra:
             return "ask", f"Argus wants to {extra[1]}"
     if tool == "save_file" and decision == "allow" and tainted and cfg.get("taint_escalation", True):

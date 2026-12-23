@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Argus island</title>
+<link rel="stylesheet" href="/static/island.css?v=__V__">
+<script src="/static/toollabels.js?v=__V__" defer></script>
+<script src="/static/voice.js?v=__V__" defer></script>
+<script src="/static/asks.js?v=__V__" defer></script>
+<script src="/static/owl.js?v=__V__" defer></script>
+<script src="/static/islandview.js?v=__V__" defer></script>
+<script src="/static/island.js?v=__V__" defer></script>
+</head>
+<body data-look="none" data-form="pill" data-tone="rest" data-lane="" data-row="">
+  <div id="glow" aria-hidden="true"><i class="shade"></i><i class="tint"></i></div>
+  <main id="island">
+    <div id="word"></div>
+    <div id="time"></div>
+    <button type="button" id="x" aria-label="Close" title="Close"></button>
+    <div id="line"></div>
+    <section id="panel">
+      <div id="lane"><canvas id="trace" aria-hidden="true"></canvas><p id="request"></p></div>
+      <p id="before" hidden></p>
+      <p id="wait" class="shimmer" hidden></p>
+      <div id="main" role="status" aria-live="polite" hidden></div>
+      <div id="room"></div>
+      <div id="asks" hidden></div>
+      <ol id="steps" hidden></ol>
+      <p id="next" hidden></p>
+      <footer id="foot" hidden><span id="hint"></span><button type="button" id="open">Open in Argus</button><button type="button" id="stop">Stop</button></footer>
+    </section>
+    <div id="app" aria-hidden="true"><svg id="ring" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21"/><circle class="turn" cx="24" cy="24" r="21" pathLength="100"/></svg><img id="face" alt="" hidden><i id="glyph"></i><canvas id="bars" hidden></canvas></div>
+    <div id="owl"></div>
+  </main>
+  <svg id="edge" viewBox="0 0 680 620" aria-hidden="true">
+    <defs><linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="120" y1="0" x2="560" y2="0">
+      <stop offset="0" stop-color="#2dd4bf"/><stop offset=".55" stop-color="#8f80ff"/><stop offset="1" stop-color="#c084fc"/></linearGradient>
+      <radialGradient id="shine"><stop offset="0" stop-color="#b9b0ff" stop-opacity=".85"/><stop offset=".3" stop-color="#8f80ff" stop-opacity=".34"/><stop offset="1" stop-color="#8f80ff" stop-opacity="0"/></radialGradient></defs>
+    <path id="hair"/><path id="rim"/>
+    <g id="comet"><path pathLength="100"/><path pathLength="100"/><path pathLength="100"/><path pathLength="100"/><circle id="spark" r="17"/></g>
+  </svg>
+</body>
+</html>

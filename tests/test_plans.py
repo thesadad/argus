@@ -163,7 +163,7 @@ def test_desktop_do_never_types_into_the_wrong_app(monkeypatch):
     assert plat.sent == []
 
     Plat.up = True
-    calls = iter([True, False])
+    calls = iter([True, True, False])  # it's looked at again right before each key
     monkeypatch.setattr(Plat, "front_is", lambda self, app: next(calls, False))
     with pytest.raises(desktopctl.DesktopError, match="isn't in front"):
         screenctl.run("TextEdit", screenctl.parse("key cmd+down\ntype hello"))
@@ -205,7 +205,7 @@ def test_setup_check_says_what_to_fix(monkeypatch):
     monkeypatch.setattr(desktopctl, "mac_permissions", lambda ask=(): {"accessibility": False, "screen": False})
     r = desktopctl.self_test()
     assert r["ok"] is False and any("Turn on" in s["detail"] for s in r["steps"])
-    assert any("Allow in macOS" in s["detail"] for s in r["steps"])
+    assert any("Set up" in s["detail"] for s in r["steps"])
     assert not any(s["name"].startswith("Open") for s in r["steps"])  # no live test until the basics are right
 
     monkeypatch.setattr(desktopctl.sys, "platform", "linux")

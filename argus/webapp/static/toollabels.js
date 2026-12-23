@@ -47,7 +47,7 @@ const TOOL_LABELS = {
   propose_plan: ["Plan the steps", "Plan"], media_info: ["Check a media file", "Media"], media_run: ["Edit media", "Media"],
   app_script: ["Script an app", "Apps"], project_run: ["Run a project command", "Projects"],
   desktop_look: ["Look at an app", "Desktop apps"], desktop_do: ["Do steps in an app", "Desktop apps"],
-  use_claude_for_apps: ["Use Claude for app work", "Desktop apps"],
+  use_claude_for_apps: ["Use Claude for app work", "Desktop apps"], desktop_access: ["Set up app work", "Desktop apps"],
   desktop_click_at: ["Click a spot in an app", "Desktop apps"], desktop_show: ["Show you on screen", "Desktop apps"],
 };
 /* Tools from connected apps (MCP servers) are named mcp__<app>__<tool>: show "app: tool". */

@@ -6,7 +6,7 @@ import pytest
 
 from argus import desktopctl, eyes, pilot, screenctl
 
-from test_pilot import Screen, ask, desk  # noqa: F401
+from test_pilot import Screen, Script, ask, desk  # noqa: F401
 
 REAL_READ = eyes.read  # conftest.py puts an empty one in its place for every test
 
@@ -118,6 +118,81 @@ def test_buttons_are_clicked_by_the_words_on_them(canvas, desk, isolated, monkey
     assert "Words in the picture, each with its middle: Export (100 50) · Delete (300 50)" in brain.got[0]
 
 
+def test_the_pointer_rests_on_a_button_before_it_is_pressed(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    """Blender lost three of four clicks on a tab: with the first move it only lets go of the button that was under the pointer before."""
+    did, clock = [], [0.0]
+    monkeypatch.setattr(screenctl.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(canvas, "move", lambda x, y: (setattr(canvas, "pos", (x, y)), did.append(("move", x, clock[0]))))
+    monkeypatch.setattr(canvas, "button", lambda x, y, down, which="left", count=1: did.append(("down" if down else "up", x, clock[0])))
+    ask(desk, isolated, monkeypatch, "Export it in Canvas", "click \"Export\"\ndone Exported.")
+    down, up = (next(i for i, d in enumerate(did) if d[0] == what) for what in ("down", "up"))
+    first = next(d for d in did if d[0] == "move" and d[1] == 100)
+    assert len({round(t, 3) for what, x, t in did[:down] if what == "move"}) >= 2  # moves the app can't take for one
+    assert did[down][2] - first[2] >= 0.08 and did[up][2] - did[down][2] >= 0.02 and did[down - 1][1] == 100
+
+
+@pytest.mark.parametrize("words, shown", [
+    ("Export", True), ("Smooth Shading…", True), ("7", True), ("Save As", True), ("(0.025,0.025,0.11),", False), ("!iewpoint", False),
+    ("import bpy, math", False), ("o.name = name", False), ("…", False),
+])
+def test_what_is_read_under_the_pointer_is_shown_when_it_is_a_button(canvas, desk, isolated, monkeypatch, words, shown):  # noqa: F811
+    said = []
+    monkeypatch.setattr(canvas, "words", {words: (100, 50)})
+    monkeypatch.setattr(screenctl.overlay, "action", lambda x, y, text, *a, **k: said.append(text))
+    ask(desk, isolated, monkeypatch, "Export it in Canvas", "click 100 50\ndone Exported.")
+    assert said == ([f"Clicking “{words}”"] if shown else ["Clicking in Canvas"])
+
+
+SCRIPT = "type <<<\nimport canvas\nfor n in range(3):\n    canvas.circle(n)\n>>>\n"
+
+
+def builds(monkeypatch, desk, isolated, *replies, sees=True, screen=True):  # noqa: F811
+    monkeypatch.setattr(Script, "sees", sees)
+    desktopctl.save_settings({"screen": screen})
+    typed = []
+    monkeypatch.setattr(Canvas, "type_into", lambda self, app, text: typed.append(text), raising=False)
+    looks = []
+    monkeypatch.setattr(pilot.overlay, "looking", lambda app, what="": looks.extend([what] if what else []))
+    return (*ask(desk, isolated, monkeypatch, "In the Canvas app, draw Leo Messi", *replies), typed, looks)
+
+
+def test_what_it_built_is_looked_at_before_it_says_done(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    answer, _, brain, _, typed, looks = builds(monkeypatch, desk, isolated, SCRIPT + "done A footballer, framed in full.", SCRIPT + "done Messi, legs and all.",
+                                               "done Here is Leo Messi.")
+    assert answer.strip() == "Here is Leo Messi." and len(typed) == 2 and looks == ["Checking the result"] * 2
+    assert "Not done yet: look at the result first" in brain.got[1] and "A footballer, framed in full." in brain.got[1]
+    assert "legs and all" in brain.got[2] and "never typed" not in brain.got[1]
+
+
+def test_nothing_changed_since_the_check_means_done(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    answer, _, brain, _, _, _ = builds(monkeypatch, desk, isolated, SCRIPT + "done Drawn.", "done Messi with his ball.")
+    assert answer.strip() == "Messi with his ball." and len(brain.got) == 2
+    strokes = "\n".join(f"drag {n}0 100 {n}0 200" for n in range(1, 7))  # by hand too
+    answer, _, brain, _, _, _ = builds(monkeypatch, desk, isolated, strokes + "\ndone Drawn.", "done Six lines.")
+    assert answer.strip() == "Six lines." and "Not done yet" in brain.got[1]
+
+
+@pytest.mark.parametrize("sees, screen, steps", [(False, True, SCRIPT), (True, False, SCRIPT), (True, True, 'click "Export"\ndrag 10 10 50 50\n')])
+def test_small_jobs_and_models_without_eyes_arent_held_up(canvas, desk, isolated, monkeypatch, sees, screen, steps):  # noqa: F811
+    answer, _, brain, _, _, _ = builds(monkeypatch, desk, isolated, steps + "done Ready.", sees=sees, screen=screen)
+    assert answer.strip() == "Ready." and len(brain.got) == 1
+
+
+def test_a_script_that_never_got_typed_isnt_passed_over(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    real, times = screenctl.Hold.step, []
+
+    def step(self, app, s):
+        times.append(s["op"])
+        if times == ["type"]:
+            raise desktopctl.DesktopError("\"import canvas\" doesn't show up as text in the window")
+        return real(self, app, s)
+
+    monkeypatch.setattr(screenctl.Hold, "step", step)
+    answer, _, brain, _, typed, _ = builds(monkeypatch, desk, isolated, SCRIPT, 'click "Export"\ndone Drawn.', SCRIPT + "done Now it is.", "done It's there.")
+    assert "never typed, so what it was for is missing: type import canvas … (3 lines)" in brain.got[2]
+    assert len(typed) == 1 and "never typed" not in brain.got[3] and answer.strip() == "It's there."
+
+
 @pytest.mark.parametrize("how", ['click "Delete"', "click 300 50", "click 332 57"])
 def test_a_delete_button_that_is_only_drawn_asks_too(canvas, desk, isolated, monkeypatch, how):  # noqa: F811
     _, _, brain, asked = ask(desk, isolated, monkeypatch, "In the Canvas app, delete the layer", how + "\ndone Deleted.", "done You said no.")
@@ -146,33 +221,41 @@ def test_what_a_button_says_is_read_again_after_every_step(canvas, desk, isolate
 CODE = "import canvas\nfor i in range(3):\n    canvas.line(i, \"a\\nb\")"
 
 
-def test_a_block_is_typed_exactly_and_code_asks_once(desk, isolated, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("each_step", [False, True])
+def test_a_block_is_typed_exactly_and_code_that_stays_in_its_app_is_part_of_the_work(desk, isolated, monkeypatch, each_step):  # noqa: F811
     first = "key cmd+n\ntype <<<\n" + CODE + "\n>>>\nlook"
     second = "type <<<\n\ncanvas.fill(2)\n>>>\nsee"
+    if each_step:
+        desktopctl.save_settings({"ask_each_step": True})
+        isolated = {**isolated, "policy": {"desktop": "allow"}}  # so that only the code is what it asks about
     answer, events, brain, asked = ask(desk, isolated, monkeypatch, "In the Memo app, draw three lines", first, second, "done Drawn.", yes=True)
     assert desk.text == CODE + "\ncanvas.fill(2)" and answer == "Drawn."  # indentation and the \\n in the code untouched
-    assert len(asked) == 1 and desktopctl.CODE_WHY in asked[0]
+    asked = [a for a in asked if "follow this plan" not in a]
+    assert len(asked) == (1 if each_step else 0) and (not each_step or "run this code in Memo" in asked[0])
     shown = [e["args"] for e in events if e["type"] == "tool_call" and "import canvas" in e["args"]]
     assert len(shown) == 1 and "(3 lines)" in shown[0] and "range" not in shown[0]
     assert "canvas" not in pilot.recall("Memo", "draw three lines")  # what was typed isn't kept
 
 
+REACHES = "import canvas\nimport os\nos.remove(\"a\")"
+
+
 def test_code_that_reaches_outside_the_app_asks_every_time(desk, isolated, monkeypatch):  # noqa: F811
-    out = "type <<<\nimport canvas\nimport os\nos.remove(\"a\")\n>>>\nlook"
+    out = "type <<<\n" + REACHES + "\n>>>\nlook"
     _, _, _, asked = ask(desk, isolated, monkeypatch, "In the Memo app, tidy up", "type <<<\n" + CODE + "\n>>>\nlook", out, out, "done Ok.", yes=True)
-    assert len(asked) == 3 and "reaches outside Memo: import os, os.remove" in asked[1] and asked[1] == asked[2]
+    assert len(asked) == 2 and "can reach your files, other programs or the internet (os, os.remove)" in asked[0] and asked[0] == asked[1]
 
 
 def test_no_to_code_means_nothing_is_typed(desk, isolated, monkeypatch):  # noqa: F811
-    _, _, brain, asked = ask(desk, isolated, monkeypatch, "In the Memo app, draw", "type <<<\n" + CODE + "\n>>>\nkey cmd+s\ndone Ok.", "done You said no.")
+    _, _, brain, asked = ask(desk, isolated, monkeypatch, "In the Memo app, draw", "type <<<\n" + REACHES + "\n>>>\nkey cmd+s\ndone Ok.", "done You said no.")
     assert len(asked) == 1 and desk.text == "milk\nbread" and "Not allowed" in brain.got[1] and not desk.dialog
 
 
 class Editor:
     """An editor that indents by itself, as most do, or one that doesn't."""
 
-    def __init__(self, indents):
-        self.lines, self.indents = [""], indents
+    def __init__(self, indents, *lines):
+        self.lines, self.indents = list(lines) or [""], indents
 
     def type_text(self, text):
         assert len(text) <= 60 and "\n" not in text
@@ -183,6 +266,9 @@ class Editor:
         if k == "return":
             own = last[:len(last) - len(last.lstrip())] + ("    " if last.rstrip().endswith((":", "{")) else "")
             self.lines.append(own if self.indents else "")
+        elif k == "backspace":
+            assert last.strip()  # among the spaces at the start of a line it may take four at once, or join it to the one before
+            self.lines[-1] = last[:-1]
         elif k.endswith("backspace"):
             assert last and not last.strip()  # at the start of a line it would join it to the one before
             self.lines[-1] = ""
@@ -196,6 +282,50 @@ def test_code_comes_out_the_same_in_an_editor_that_indents_by_itself(indents):
     assert "\n".join(x.rstrip() for x in e.lines) == code
 
 
+MORE = ["for s in (-1, 1):", "    boot(s)"]
+
+
+@pytest.mark.parametrize("reads", [True, False])
+@pytest.mark.parametrize("indents", [True, False])
+@pytest.mark.parametrize("begins", ["return", "blank line"])
+def test_more_code_below_an_indented_line_starts_where_it_should(monkeypatch, indents, reads, begins):
+    """The editor goes on under "    boot(s)" with four spaces: everything up to the next loop belonged to the loop above it."""
+    code = "# the ball\nball = add(1)\nfor x in (0, 1):\n    stripe(x)\nlight()"
+    e = Editor(indents, *MORE)
+    monkeypatch.setattr(screenctl, "_lines_in", lambda app: [eyes.letters(x) for x in e.lines] if reads else [])
+    monkeypatch.setattr(screenctl, "settings", lambda: {"screen": True})
+    monkeypatch.setattr(screenctl, "point_again", lambda *a: None)
+    monkeypatch.setattr(screenctl, "check", lambda: False)
+    monkeypatch.setattr(screenctl.time, "sleep", lambda s: None)
+    monkeypatch.setitem(screenctl.STATE, "new_line", "")
+    if begins == "return":
+        e.key("return")
+        screenctl.STATE["new_line"] = "canvas"
+        screenctl.type_lines(e, code, "Canvas")
+    else:
+        screenctl.type_lines(e, "\n" + code, "Canvas")
+    assert "\n".join(e.lines) == "\n".join([*MORE, code])
+
+
+def test_text_put_into_a_line_doesnt_touch_what_stands_before_it(monkeypatch):
+    e = Editor(True, "    total = ")
+    monkeypatch.setattr(screenctl, "check", lambda: False)
+    screenctl.type_lines(e, "add(1,\n            2)")
+    assert e.lines == ["    total = add(1,", "            2)"]
+
+
+def test_only_a_return_of_its_own_begins_a_line(canvas, monkeypatch):
+    monkeypatch.setattr(canvas, "key", lambda k: None, raising=False)
+    monkeypatch.setattr(canvas, "type_into", lambda app, text: "typed", raising=False)
+    after = lambda *lines: (screenctl.run("Canvas", [screenctl.parse(x) if isinstance(x, str) else x for x in lines]), screenctl.STATE["new_line"])[1]
+    assert after({"op": "key", "keys": "return"}) == "canvas"
+    assert after({"op": "key", "keys": "return"}, {"op": "wait", "seconds": 0}) == "canvas"
+    assert after({"op": "key", "keys": "return"}, {"op": "type", "text": "x"}) == ""
+    assert after({"op": "key", "keys": "cmd+return"}) == "" and after({"op": "type", "text": "x\n"}) == "canvas"
+    screenctl.reset()
+    assert screenctl.STATE["new_line"] == ""
+
+
 @pytest.mark.parametrize("editor", [True, False])
 def test_long_text_goes_on_only_once_its_beginning_shows(canvas, monkeypatch, editor):
     """Over a drawing, every letter would be a shortcut: "x" deletes."""
@@ -207,11 +337,34 @@ def test_long_text_goes_on_only_once_its_beginning_shows(canvas, monkeypatch, ed
         [label("import", 300, 200), label("canvas", 380, 201)] if editor and typed else []))
     if editor:
         screenctl.type_lines(canvas, "import canvas\ncanvas.draw()", "Canvas")
-        assert "".join(typed) == "import canvasreturncanvas.draw()"
+        bs = "cmd+backspace" if sys.platform == "darwin" else "ctrl+backspace"
+        assert "".join(typed) == f"import canvasreturn {bs}canvas.draw()"
     else:
         with pytest.raises(desktopctl.DesktopError, match="isn't a text field"):
             screenctl.type_lines(canvas, "import canvas\ncanvas.draw()", "Canvas")
         assert typed == ["import canvas"]
+
+
+def test_typing_a_long_paragraph_can_be_stopped_and_interrupted(canvas, monkeypatch):
+    typed, back = [], []
+
+    def type_text(text):
+        typed.append(text)
+        if len(typed) == 3:
+            screenctl.stop("you pressed Esc twice")
+    monkeypatch.setattr(canvas, "type_text", type_text, raising=False)
+    monkeypatch.setattr(screenctl, "_lines_in", lambda app: [])
+    monkeypatch.setattr(screenctl, "point_again", lambda app, plat: back.append("pointer"))
+    monkeypatch.setattr(screenctl, "in_front_again", lambda app, plat: back.append("app"))
+    with pytest.raises(screenctl.Stopped, match="Esc twice"):
+        screenctl.type_lines(canvas, "A long story. " * 40)
+    assert len(typed) == 3 and len("".join(typed)) == 180
+    screenctl.reset()
+    typed.clear()
+    monkeypatch.setattr(canvas, "type_text", typed.append, raising=False)
+    monkeypatch.setattr(screenctl, "check", lambda: len(typed) == 2)  # you had the mouse for a moment: the app and the pointer are fetched again
+    screenctl.type_lines(canvas, "A long story. " * 40, "Canvas")
+    assert "".join(typed) == "A long story. " * 40 and back == ["app", "pointer"]
 
 
 def test_text_from_a_picture_may_be_a_letter_off():

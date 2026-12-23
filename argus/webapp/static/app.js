@@ -146,6 +146,7 @@ const TOOLS = {
   desktop_do: ["monitor", "Worked in an app", "Working in an app"], desktop_look: ["monitor", "Looked at an app", "Looking at an app"],
   desktop_open: ["monitor", "Opened an app", "Opening an app"], desktop_read: ["monitor", "Read an app's window", "Reading an app's window"],
   use_claude_for_apps: ["monitor", "Use Claude for app work", "Use Claude for app work"],
+  desktop_access: ["monitor", "Set up app work", "Setting up app work"],
   web_search: ["globe", "Searched the web", "Searching the web"], news_search: ["news", "Checked the news", "Checking the news"],
   x_search: ["x2", "Searched X", "Searching X"], image_search: ["image", "Found images", "Finding images"],
   fetch_url: ["book", "Read a page", "Reading a page"], read_file: ["book", "Read a file", "Reading a file"],
@@ -339,6 +340,28 @@ function renderWelcome() {
   $("suggestions").replaceChildren(...sug.map(([ic, t, sub, prompt]) => h("button", { class: "suggestion", onclick: () => {
     if (prompt.startsWith("__deep__")) { setDeep(true); prompt = prompt.slice(8); } $("input").value = prompt; autosize(); send(); } },
     icon(ic), h("div", {}, h("b", { text: t }), h("span", { text: sub })))));
+  if (S.state.desktop && !guest) wakeCard();
+}
+// The Mac app, until you've decided: "Hey Argus" with one click.
+async function wakeCard() {
+  const d = await api("/api/voice"); $("wakeCard")?.remove();
+  if (d.error || d.wake !== null || d.wake_cant) return;
+  const says = h("span", { text: "Say “Hey Argus” and what you want. A small window shows and says how it’s going, so you don’t need this one. The microphone stays on for that, and the listening happens on this Mac." });
+  const set = async (wake) => { const r = await api("/api/voice", { method: "PATCH", body: { wake } }); if (r.error) toast(r.error, true); return !r.error; };
+  const no = h("button", { class: "btn", onclick: async () => { if (await set(false)) card.remove(); } }, "No, thanks");
+  const yes = h("button", { class: "btn primary", onclick: async () => {
+    yes.disabled = no.disabled = true;
+    if (!await set(true)) { yes.disabled = no.disabled = false; return; }
+    says.textContent = "Starting… macOS may ask whether Argus may use the microphone.";
+    for (let i = 0; i < 90 && card.isConnected; i++) {
+      const v = await api("/api/voice");
+      if (v.wake_on) { says.textContent = "It’s on. Try it now: “Hey Argus, what can you do?”"; yes.remove(); no.remove(); return; }
+      if (v.wake_problem) says.textContent = v.wake_problem;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  } }, "Turn on");
+  const card = h("div", { class: "wake-card", id: "wakeCard" }, icon("mic"), h("div", { class: "grow" }, h("b", { text: "Talk to Argus from any app" }), says), yes, no);
+  $("suggestions").after(card);
 }
 function showWelcome(on) { $("welcome").classList.toggle("hidden", !on); }
 
@@ -451,6 +474,7 @@ function approvalCard(ev) {
   const [ic, done] = toolInfo(ev.tool); let pretty = ev.args;
   try { const o = JSON.parse(ev.args); pretty = o.code || o.command || o.script || JSON.stringify(o, null, 2); } catch (_) {}
   if (ev.tool === "propose_plan") return planCard(ev);
+  if (ev.tool === "desktop_access") return accessCard(ev);
   if (ev.tool === "use_claude_for_apps") pretty = "";
   let runs = ""; // the app that would run the code shown here
   if (ev.tool === "desktop_do") try { // one step: the line above says it, unless it's text or code to look at first
@@ -460,40 +484,73 @@ function approvalCard(ev) {
   const card = h("div", { class: "approval", id: "ap-" + ev.id });
   let yes = whole ? "Allow for this request" : "Allow once", no = "Deny"; // a choice for good says so
   if (ev.tool === "use_claude_for_apps") { yes = "Use Claude"; try { no = "Stay with " + (JSON.parse(ev.args).instead_of || "this model"); } catch (_) {} }
-  const decide = async (allow) => {
-    card.querySelectorAll("button").forEach(b => b.disabled = true);
-    const r = await api("/api/approve", { method: "POST", body: { id: ev.id, allow } });
-    if (r.error) toast(r.error, true);
-  };
+  const decide = decider(ev, card);
   card.append(h("div", { class: "approval-head" }, icon("alert"), h("span", { text: runs ? `Allow Argus to run code in ${runs}?` : `Allow Argus to ${VERB[ev.tool] || "use " + ev.tool}?` })),
     h("p", { text: ev.reason.replace(/ \(policy: \w+\)/, "").replace(/^(\w+) is an? (\w+) tool$/, "This step needs your OK before it runs.") }), ...(pretty ? [h("pre", { text: pretty })] : []),
-    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), yes),
+    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), yes), alwaysBtn(ev, decide),
       h("button", { class: "btn", onclick: () => decide(false) }, no),
       h("span", { class: "sandbox-note" }, icon("shield", "sm"), ev.tool.startsWith("run_") ? "Runs in the sandbox" : "Logged to audit")));
   return card;
 }
+/* macOS hasn't let Argus into your apps yet. The question stays open while you turn the switches on, and Argus goes on by
+   itself once they are (server.py: _wait_for_macos). */
+function accessCard(ev) {
+  let o = {}; try { o = JSON.parse(ev.args) || {}; } catch (_) {}
+  const card = h("div", { class: "approval access", id: "ap-" + ev.id }), decide = decider(ev, card);
+  const row = (name, what) => { const dot = h("span", { class: "ap-dot" }), says = h("small", { class: "muted", text: "" });
+    return { set: (on) => { dot.className = "ap-dot " + (on ? "ok" : "no"); says.textContent = on ? "On" : "Off"; },
+      el: h("div", { class: "ap-access-row" }, dot, h("div", { class: "grow" }, h("b", { text: name }), h("small", { class: "muted", text: what })), says) }; };
+  const rows = { accessibility: row("Accessibility", "Click, type and read in your apps"), screen: row("Screen Recording", "See apps that draw their own buttons") };
+  const go = h("button", { class: "btn primary" }, icon("check", "sm"), "Set up"), no = h("button", { class: "btn", onclick: () => decide(false) }, "Not now");
+  const hint = h("small", { class: "muted access-hint", text: "" });
+  go.onclick = async () => {
+    go.disabled = true;
+    hint.textContent = "Answer macOS’s questions, then turn on Argus in System Settings. I’ll go on by myself.";
+    const r = await api("/api/desktop/setup", { method: "POST", body: {} });
+    go.disabled = false; go.replaceChildren("Open System Settings again");
+    if (r.error) toast(r.error, true);
+    else hint.textContent = "Turn on Argus in System Settings and I’ll go on by myself. Not in the list? Press + and choose Argus. Is it on already? Then remove it from the list with –, and press the button again.";
+  };
+  const look = async () => {
+    if (!card.isConnected || card.classList.contains("decided")) return;
+    const { access: a = {} } = await api("/api/desktop/access");
+    for (const k in rows) rows[k].set(a[k] !== false);
+    if (a.accessibility !== false && a.screen === false) no.textContent = "Go on without seeing";
+    setTimeout(look, 2000);
+  };
+  setTimeout(look, 50);
+  card.append(h("div", { class: "approval-head" }, icon("monitor"), h("span", { text: o.need === "screen" ? `Let Argus see ${o.app || "your apps"}` : "Let Argus work in your apps" })),
+    h("p", { text: ev.reason }), rows.accessibility.el, rows.screen.el, hint, h("div", { class: "approval-actions" }, go, no));
+  return card;
+}
+function decider(ev, card) {
+  return async (allow, always = false) => {
+    card.querySelectorAll("button").forEach(b => b.disabled = true);
+    const r = await api("/api/approve", { method: "POST", body: { id: ev.id, allow, always } });
+    if (r.error) toast(r.error, true);
+    else if (always) toast("Argus now works in your apps on its own. It still asks before it sends, buys or deletes.");
+  };
+}
+// You're asked only because "Ask before each step" is on (Settings → Desktop apps): the way out is right here.
+const alwaysBtn = (ev, decide) => ev.each_step ? h("button", { class: "btn", onclick: () => decide(true, true) }, "Allow, and don't ask again") : "";
 // A plan: one OK for a whole task. Shows the steps, the apps, and what it will send, buy or delete.
 function planCard(ev) {
   let o = {}; try { o = JSON.parse(ev.args) || {}; } catch (_) {}
-  const card = h("div", { class: "approval plan", id: "ap-" + ev.id });
-  const decide = async (allow) => {
-    card.querySelectorAll("button").forEach(b => b.disabled = true);
-    const r = await api("/api/approve", { method: "POST", body: { id: ev.id, allow } });
-    if (r.error) toast(r.error, true);
-  };
+  const card = h("div", { class: "approval plan", id: "ap-" + ev.id }), decide = decider(ev, card);
   const steps = (o.steps || []).map(String);
   card.append(h("div", { class: "approval-head" }, icon("layers"), h("span", { text: o.goal ? `Plan: ${o.goal}` : "Argus has a plan" })),
     h("ol", { class: "plan-steps" }, ...steps.map((s) => h("li", { text: s }))),
     h("p", { class: "muted small", text: `Apps: ${(o.apps || []).join(", ") || "none"} · Sends, buys or deletes: ${o.will_send || "nothing"}` }),
     h("p", { class: "muted small", text: "Approve once and Argus does these steps without asking again. Anything that sends, buys or deletes still asks." }),
-    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), "Approve plan"),
+    h("div", { class: "approval-actions" }, h("button", { class: "btn primary", onclick: () => decide(true) }, icon("check", "sm"), "Approve plan"), alwaysBtn(ev, decide),
       h("button", { class: "btn", onclick: () => decide(false) }, "Not this plan"),
       h("span", { class: "sandbox-note" }, icon("shield", "sm"), "Logged to audit")));
   return card;
 }
 function settleApproval(id, allow) {
   const card = $("ap-" + id); if (!card) return; card.classList.add("decided");
-  card.querySelector(".approval-actions").replaceChildren(h("span", { class: "verdict " + (allow ? "yes" : "no"), text: allow ? "✓ Allowed" : "✕ Denied" }));
+  const no = card.classList.contains("access") ? "Not now" : "✕ Denied";
+  card.querySelector(".approval-actions").replaceChildren(h("span", { class: "verdict " + (allow ? "yes" : "no"), text: allow ? "✓ Allowed" : no }));
 }
 async function feedback(good, text, btn) {
   let note = "";
@@ -519,7 +576,7 @@ async function send(spoken) {
   try {
     const r = await fetch("/api/chat", { method: "POST", signal: ctrl.signal, credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-Argus": "1" },
-      body: JSON.stringify({ message: text, conversation_id: S.conv, model: S.brain, persona: S.persona, think: S.think, deep: S.deep, purpose: S.conv ? undefined : S.purpose, attachments: files.map(f => f.path) }) });
+      body: JSON.stringify({ message: text, conversation_id: S.conv, model: S.brain, persona: S.persona, think: S.think, deep: S.deep, spoken: spoken === true, purpose: S.conv ? undefined : S.purpose, attachments: files.map(f => f.path) }) });
     if (r.status === 401) { location.href = "/login"; return; }
     if (!r.ok) { m.error((await r.json().catch(() => ({}))).error || "Request failed"); m.finish(); return; }
     const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
@@ -560,16 +617,17 @@ async function talk() {
   if (micRec && micRec.active) { micRec.stop(); return; }
   window.ArgusVoice.hush();
   api("/api/desktop/ready", { method: "POST", body: {} }).catch(() => {}); // by the time you've said it, the model is ready
-  const b = $("micBtn"), inp = $("input"), ph = inp.placeholder;
+  const b = $("micBtn"), inp = $("input"), ph = inp.placeholder, typed = inp.value.trim();
+  const show = (text) => { inp.value = (typed ? typed + " " : "") + text; autosize(); };
   micRec = new window.ArgusVoice.Recorder({
     onPhase: (p) => { b.classList.toggle("on", p === "listening"); b.classList.toggle("wait", p === "thinking");
-      inp.placeholder = p === "listening" ? "Listening… pause when you're done" : "Turning your words into text…"; },
-    onLevel: (l) => b.style.setProperty("--lvl", l.toFixed(2)) });
+      inp.placeholder = p === "listening" ? "Listening… Argus starts when you've finished" : "Turning your words into text…"; },
+    onText: show, onLevel: (l) => b.style.setProperty("--lvl", l.toFixed(2)) });
   try {
     const r = await micRec.start();
-    if (r.stop) { if (S.streaming) stopRun(); toast("Stopped"); return; }
-    if (!r.text) return;
-    inp.value = (inp.value.trim() ? inp.value.trim() + " " : "") + r.text; autosize();
+    if (r.stop) { show(""); if (S.streaming) stopRun(); toast("Stopped"); return; }
+    if (!r.text) { toast("I didn't hear anything. Try again?"); return; }
+    show(r.text);
     if (!S.streaming) send(true);
   } catch (e) { toast(e.message || String(e)); }
   finally { b.classList.remove("on", "wait"); inp.placeholder = ph; }
@@ -933,6 +991,8 @@ window.updateBar = updateBar;
   else if (mate && window.openMate) { showWelcome(true); openMate(mate[1]); }
   else if (v && window.showView) { showWelcome(true); showView(v[1]); if (v[2]) window.afterSignIn?.(new URLSearchParams(v[2].slice(1))); }
   else showWelcome(true);
+  const was = S.state.desktop ? await api("/api/resume", { method: "POST" }) : {}; // macOS closed Argus to give it a permission
+  if (was.text) { if (was.conversation_id) await openConv(was.conversation_id); toast("macOS allows it now. Going on with your request"); $("input").value = was.text; send(); }
   const needBrain = () => { if (!S.brain || !S.state.brain_chosen) openOnboarding(); };
   let skipped = false; try { skipped = sessionStorage.getItem("argus-skip-pw") === "1"; } catch (_) {}
   const owner = (S.state.me || { role: "owner" }).role === "owner";  // people the owner invited use the owner's brain and password setup

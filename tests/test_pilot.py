@@ -94,7 +94,7 @@ class Screen(screenctl.Platform):
 
 class Script:
     """The model, played from a script: one list of pieces per reply. Notes what it was sent, and when it had said what."""
-    sees, turns = False, 0
+    sees, turns, model = False, 0, "claude-code/opus"
 
     def __init__(self, desk, *replies):
         self.desk, self.replies, self.got, self.pace = desk, list(replies), [], []
@@ -216,7 +216,7 @@ def test_what_is_not_app_work_goes_to_the_chats_own_model(desk, isolated, monkey
 
 def test_a_model_that_cannot_be_reached_leaves_it_to_the_usual_way(desk, isolated, monkeypatch):
     assert ask(desk, isolated, monkeypatch, "In the Memo app add eggs", pilot.BrainError("no network"))[0] == "(the chat's own model)"
-    answer, *_ = ask(desk, isolated, monkeypatch, "In the Memo app add eggs", "key cmd+down\nlook", pilot.BrainError("no network"))
+    answer, *_ = ask(desk, isolated, monkeypatch, "In the Memo app add eggs", "key cmd+down\nlook", *[pilot.BrainError("no network")] * 3)
     assert answer.startswith("I stopped halfway: no network. Done so far: key cmd+down")  # half done: never twice
     limit = "You've hit your usage limit · resets 3pm"
     monkeypatch.setattr(limits, "is_limit", lambda t: t == limit)
@@ -231,16 +231,45 @@ def test_a_locked_screen_is_said_at_once(desk, isolated, monkeypatch):
     assert ask(desk, isolated, monkeypatch, "what is a haiku?")[0] == "(the chat's own model)"  # only work in apps needs the screen
 
 
-def test_moving_the_mouse_stops_it(desk, isolated, monkeypatch):
+def test_esc_stops_it_and_nothing_more_is_done(desk, isolated, monkeypatch):
     real = screenctl.Hold.step
 
     def step(self, app, s):
-        screenctl.stop("you moved the mouse, so control went back to you")
+        screenctl.stop("you pressed Esc twice")
         return real(self, app, s)
 
     monkeypatch.setattr(screenctl.Hold, "step", step)
     answer, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app add eggs", "key cmd+down\ntype eggs\ndone Added.")
-    assert answer.startswith("Stopped: you moved the mouse") and desk.text == "milk\nbread" and len(brain.got) == 1
+    assert answer.startswith("Stopped: you pressed Esc twice") and desk.text == "milk\nbread" and len(brain.got) == 1
+
+
+def test_the_answer_comes_in_the_language_of_the_request(desk, isolated, monkeypatch):
+    """Names and texts in the window had English requests answered in German, until the language was named."""
+    _, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app, write down Leo Messi", "done Written.")
+    assert 'The request is in English: write "say", "ask" and "done" in English.' in brain.got[0]
+    _, _, brain, _ = ask(desk, isolated, monkeypatch, "Memo: Milch und Eier", "done Fertig.")
+    assert "The request is in" not in brain.got[0]  # not sure which: then the model goes by the request itself
+    _, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app, add eggs", "done Added.", spoken=True, spoken_in="bn", aloud=True)
+    assert 'The request is in Bangla' in brain.got[0] and "speech-to-text" in brain.got[0]  # what it heard counts
+
+
+def test_a_window_that_says_what_it_has_needs_no_picture(desk, isolated, monkeypatch):
+    """macOS' question about seeing the screen comes only when a picture is the only way."""
+    asked = []
+    brain = type("B", (), {"sees": True})()
+    desktopctl.save_settings({"screen": True})
+    monkeypatch.setattr(desktopctl, "may_see_apps", lambda: False)
+    text, shot = pilot._look("Memo", brain, False, may_see=lambda: asked.append(1))
+    assert "Bold" in text and shot is None and asked == []
+    pilot._look("Memo", brain, True, may_see=lambda: asked.append(1))  # the model wants to see it
+    assert asked == [1]
+    boxes = [{"id": "0", "role": "AXWindow", "name": "Paint"}, {"id": "0.1", "role": "AXGroup", "name": "canvas"},
+             {"id": "0.2", "role": "AXButton", "subrole": "AXCloseButton", "description": "close button"}]
+    assert pilot._only_seen(boxes) and not pilot._only_seen([*boxes, {"id": "0.3", "role": "AXTextField"}])
+    assert not pilot._only_seen([*boxes, {"id": "0.3", "role": "AXButton", "name": "Bold"}])
+    monkeypatch.setattr(desktopctl, "read", lambda app: {"title": "Paint", "items": boxes})
+    pilot._look("Memo", brain, False, may_see=lambda: asked.append(2))
+    assert asked == [1, 2]
 
 
 @pytest.mark.parametrize("text, app", [
@@ -409,7 +438,10 @@ def test_keys_that_send_or_delete_ask(desk, monkeypatch):
     risk = lambda app, keys: bool(desktopctl.key_risk(app, keys))
     assert risk("Slack", "return") and not risk("Memo", "return")  # Return sends in a chat app
     assert risk("Mail", "shift+cmd+d") and risk("Slack", "cmd+return") and not risk("Memo", "cmd+return")
-    assert risk("Finder", "alt+shift+cmd+delete") and risk("Memo", "cmd+alt+w") and not risk("Memo", "cmd+s")
+    assert risk("Finder", "alt+shift+cmd+delete") and not risk("Memo", "cmd+s")
+    assert not risk("Memo", "cmd+alt+w")  # closing asks by itself when something isn't saved
+    desktopctl.save_settings({"ask_each_step": True})
+    assert risk("Memo", "cmd+alt+w")
     assert risk("Postbox", "cmd+alt+j")  # nobody listed this one: Postbox's own menu says it's Message > Send
     desk.dialog = "delete"
     assert risk("Memo", "return") and "presses \"Delete\"" in desktopctl.key_risk("Memo", "return")

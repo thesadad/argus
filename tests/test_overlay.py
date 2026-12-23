@@ -95,7 +95,7 @@ def test_actions_show_where_argus_clicks_and_the_bar_steps_aside(screen):
     screenctl.capture("Notes")
     seen = []
     orig = overlay.action
-    overlay.action = lambda x, y, c: (seen.append((x, y, c, overlay.S["acting"])), orig(x, y, c))[1]
+    overlay.action = lambda x, y, c, *a, **k: (seen.append((x, y, c, overlay.S["acting"])), orig(x, y, c, *a, **k))[1]
     try:
         x, y = pic(300, 150)
         screenctl.desktop_do("Notes", f"click {x:g} {y:g}\ntype hi", look_after=False)
@@ -106,6 +106,170 @@ def test_actions_show_where_argus_clicks_and_the_bar_steps_aside(screen):
     assert overlay.snapshot()["acting"] == ""  # done: the bar comes back
     screenctl.stop("you pressed Esc twice")
     assert overlay.snapshot()["note"] == "Stopped: you pressed Esc twice"
+
+
+def _until(what, seconds=2.0):
+    end = time.time() + seconds
+    while time.time() < end and not what():
+        time.sleep(0.01)
+    return what()
+
+
+def test_quick_steps_are_all_drawn_not_only_the_last_one(screen):
+    for n in range(12):
+        overlay.action(10.0 * n, 20.0, f"Step {n}", app="Notes", keys="cmd+s" if n == 11 else "")
+    acts = overlay.snapshot()["acts"]
+    assert [a["caption"] for a in acts] == [f"Step {n}" for n in range(12 - overlay.ACTS, 12)]
+    assert len({a["id"] for a in acts}) == overlay.ACTS and len(acts[-1]["keys"]) == 2
+    assert [s["text"] for s in overlay.job()["steps"]] == [f"Step {n}" for n in range(12 - overlay.STEPS, 12)]
+
+
+def test_the_frame_stays_with_the_window_while_argus_works_in_it(screen, monkeypatch):
+    at, middles = [[100.0, 50.0, 800.0, 400.0]], []
+    monkeypatch.setattr(screen, "in_sight", lambda app: at[0] if app == "Notes" else None, raising=False)
+    monkeypatch.setattr(overlay, "DISPLAY", [lambda x, y: middles.append((x, y)), lambda x, y: 1 / 0])  # one that breaks changes nothing
+    overlay.begin("c1", "Notes", "chat")
+    time.sleep(0.05)
+    assert overlay.S["frames"] is None  # nobody is drawing: no need to know
+    overlay.S["seen"] = time.time()
+    overlay.begin("c1", "Notes")
+    assert _until(lambda: overlay.snapshot()["frame"] == at[0]) and middles == [(500.0, 250.0)]
+    at[0] = [120.0, 60.0, 800.0, 400.0]  # you move it
+    assert _until(lambda: overlay.snapshot()["frame"] == at[0], 0.5) and middles[-1] == (520.0, 260.0)
+    at[0] = None  # another window covers it
+    assert _until(lambda: overlay.snapshot()["frame"] is None)
+    at[0] = [120.0, 60.0, 800.0, 400.0]
+    assert _until(lambda: overlay.snapshot()["frame"] == at[0])
+    overlay.end("c1", "Done.")
+    assert _until(lambda: overlay.S["frames"] is None) and overlay.snapshot()["frame"] is None
+
+
+def test_each_chat_has_its_own_job_and_ends_only_that(screen, monkeypatch):
+    told = []
+    monkeypatch.setattr(overlay, "FEED", [lambda job: told.append(job["on"]), lambda job: 1 / 0])
+    overlay.begin("c1", "Notes", "voice", "  add\n eggs  " + "x" * 400)
+    first = overlay.job()
+    assert first["on"] and first["via"] == "voice" and first["wish"].startswith("add eggs x") and len(first["wish"]) == 300
+    overlay.action(None, None, "Typing", "type", app="Notes")
+    overlay.begin("c1", "Postbox")
+    assert overlay.job()["id"] == first["id"] and overlay.job()["wish"] == first["wish"] and overlay.job()["app"] == "Postbox"
+    overlay.news("Half way")
+    assert overlay.job()["news"]["text"] == "Half way"
+    overlay.end("c2", "not this one")
+    assert overlay.job()["on"]
+    overlay.begin("c2", "Notes")  # another chat goes to work
+    assert overlay.job()["id"] != first["id"] and overlay.job()["steps"] == [] and overlay.job()["wish"] == ""
+    overlay.end("c2", "It didn't work.", bad=True)
+    assert not overlay.job()["on"] and overlay.job()["news"] is None  # nothing was done, so there's nothing to say here
+    overlay.news("too late")
+    assert overlay.job()["news"] is None and told[-1] is False
+
+
+def test_a_job_nobody_ends_is_over_after_a_while(screen):
+    overlay.action(1.0, 1.0, "Clicking", app="Notes")  # by Claude Code, say: no chat of Argus' own
+    first = overlay.job()["id"]
+    overlay.action(1.0, 1.0, "Clicking", app="Notes")
+    assert overlay.job()["id"] == first and overlay._at_work()
+    overlay.JOB["at"] -= overlay.ALONE + 1
+    assert not overlay._at_work()
+    overlay.action(1.0, 1.0, "Clicking", app="Notes")
+    assert overlay.job()["id"] != first and len(overlay.job()["steps"]) == 1
+
+
+def test_a_long_text_is_one_step_that_counts_up(screen):
+    overlay.begin("c1", "Notes")
+    for n in (5, 20, 60):
+        overlay.writing("Notes", n, code=True)
+    assert [(s["kind"], s["text"]) for s in overlay.job()["steps"]] == [("write", "Writing code · 60 lines")]
+    overlay.looking("Notes")
+    overlay.writing("Notes", 3)
+    assert [s["text"] for s in overlay.job()["steps"]] == ["Writing code · 60 lines", "Looking at Notes", "Writing · 3 lines"]
+
+
+def test_an_app_argus_leaves_alone_is_never_shown_as_being_worked_in(screen):
+    overlay.looking("Terminal")
+    overlay.writing("Terminal", 40)
+    assert not overlay.job()["on"] and overlay.snapshot()["acts"] == []
+    call = {"type": "tool_call", "name": "desktop_look", "args": json.dumps({"app": "Terminal"})}
+    list(overlay.follow(iter([call]), "c1"))
+    assert overlay.job()["app"] == ""
+    prompt = overlay.bar_prompt("do", "Terminal")
+    assert "leave that app alone" in prompt and "desktop_look" not in prompt
+    assert "said this to Argus" in overlay.bar_prompt("do", "Terminal", aloud=True)
+    out_loud = overlay.bar_prompt("do", "Preview", aloud=True)
+    assert "desktop_look('Preview')" in out_loud and "leave that app alone and use what fits" in out_loud
+
+
+def test_what_a_chat_does_in_your_apps_is_told_until_its_answer(screen):
+    def do(app, name="desktop_do"):
+        return {"type": "tool_call", "name": name, "args": json.dumps({"app": app})}
+
+    events = iter([{"type": "text", "text": "I'll open the note."}, do("Notes"), {"type": "text", "text": "Now the list.", "say": True},
+                   do("Notes"), {"type": "tool_call", "name": "desktop_apps", "args": "{}"}, {"type": "text", "text": "Added."}, {"type": "text", "text": " Anything else?"}])
+    said = []
+    for ev in overlay.follow(events, "c1", "voice", "add eggs"):
+        said.append((ev["type"], (overlay.job()["news"] or {}).get("text"), overlay.job()["on"]))
+        if ev["type"] == "tool_call" and ev["name"] == "desktop_do":
+            overlay.action(None, None, "Typing", "type", app="Notes")
+    assert said[0] == ("text", None, False) and said[1] == ("tool_call", "I'll open the note.", True) and said[2][1] == "Now the list."
+    end = overlay.job()
+    assert not end["on"] and end["news"]["text"] == "Added. Anything else?" and not end["news"]["bad"] and end["via"] == "voice"
+    list(overlay.follow(iter([do("Notes"), {"type": "error", "text": "The model didn't answer."}]), "c2"))
+    assert not overlay.job()["on"]
+    with pytest.raises(ValueError):  # it breaks: the job doesn't stay open
+        def broken():
+            yield do("Notes")
+            raise ValueError("no more")
+        list(overlay.follow(broken(), "c3"))
+    assert not overlay.job()["on"]
+
+
+def test_drawings_of_the_helper_process_reach_the_app(screen, monkeypatch):
+    sent = []
+    monkeypatch.setattr(overlay, "RELAY", lambda what, args: sent.append((what, args)) or True)
+    overlay.action(1.0, 2.0, "Clicking", "click", "", "Notes", True)
+    overlay.writing("Notes", 12, True)
+    overlay.looking("Notes")
+    overlay.note("hello")
+    overlay.acting("Notes")
+    assert [w for w, _ in sent] == ["action", "writing", "looking", "note", "acting"] and overlay.snapshot()["acts"] == []
+    assert overlay.connected()  # the app has a window open
+    monkeypatch.setattr(overlay, "RELAY", None)
+    for what, args in sent:
+        assert what in overlay.DRAWS
+        overlay.receive(what, json.loads(json.dumps(args)))
+    assert [s["kind"] for s in overlay.job()["steps"]] == ["click", "write", "look"] and overlay.snapshot()["acting"] == "Notes"
+    overlay.receive("save_settings", [{"overlay": False}])  # only what draws
+    assert overlay.settings()["overlay"] is True
+
+    def gone(what, args):
+        raise OSError("the app is closed")
+    monkeypatch.setattr(overlay, "RELAY", gone)
+    overlay.action(1.0, 2.0, "Clicking")  # a drawing that doesn't arrive never stops the step
+
+
+def test_the_app_comes_to_the_front_once_for_what_you_asked(screen, monkeypatch):
+    shown = []
+    monkeypatch.setattr(screen, "show", lambda app: shown.append(app), raising=False)
+    monkeypatch.setitem(screenctl.STATE, "shown", "")
+    screenctl.in_view("Notes")
+    screenctl.in_view("Notes")  # you went elsewhere meanwhile: that's where you want to be
+    screenctl.in_view("Postbox")
+    assert shown == ["Notes", "Postbox"]
+    overlay.JOB["via"] = "agent"  # nobody is waiting for this one
+    screenctl.in_view("Notes")
+    overlay.JOB["via"] = ""
+    overlay.save_settings({"overlay": False})
+    screenctl.in_view("Postbox")
+    assert shown == ["Notes", "Postbox"]
+
+
+def test_keys_are_named_as_they_are_printed_on_the_keyboard(monkeypatch):
+    monkeypatch.setattr(screenctl.sys, "platform", "darwin")
+    assert overlay.caps("cmd+shift+s") == ["⌘", "⇧", "S"] and overlay.caps("numpad1") == ["1"] and overlay.caps("cmd++") == ["⌘", "+"]
+    assert overlay.caps("") == [] and overlay.caps("return") == ["↩"] and overlay.caps("f5") == ["f5"]
+    monkeypatch.setattr(screenctl.sys, "platform", "win32")
+    assert overlay.caps("ctrl+s") == ["Ctrl", "S"]
 
 
 def test_hotkeys():
@@ -153,7 +317,7 @@ def test_windows_overlay_picture():
 
 
 def test_overlay_and_bar_pages_are_public_but_their_data_is_not(web):
-    for p in ("/overlay", "/bar", "/static/overlay.js", "/static/bar.js", "/static/bar.css"):
+    for p in ("/overlay", "/bar", "/static/overlay.js", "/static/overlay.css", "/static/bar.js", "/static/bar.css", "/static/owl.js"):
         assert web.get(p).status_code == 200, p
     assert web.get("/api/overlay").status_code == 401
     assert web.post("/api/overlay/clear", headers=H).status_code == 401

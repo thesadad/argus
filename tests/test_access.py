@@ -21,11 +21,59 @@ def _say(tool, args, tainted=False, cfg=None):
     return security.decide(tool, json.dumps(args), cfg or skills._cfg(), tainted)[0]
 
 
-def test_each_step_asks_until_you_set_it_up(desk):  # noqa: F811
+def test_argus_works_by_itself_once_desktop_apps_are_on(desk):  # noqa: F811
+    assert not desktopctl.works_alone() and _say("desktop_type", {"app": "Notes", "text": "hi"}) == "deny"  # off until you turn it on
     desktopctl.save_settings({"enabled": True})
-    assert desktopctl.settings()["ask_each_step"] is True and not desktopctl.works_alone()
-    assert _say("desktop_type", {"app": "Notes", "text": "hi"}) == "ask"
-    assert _say("propose_plan", PLAN) == "ask"
+    assert desktopctl.settings()["ask_each_step"] is False and desktopctl.works_alone()
+    assert _say("desktop_type", {"app": "Notes", "text": "hi"}) == "allow" and _say("propose_plan", PLAN) == "allow"
+    assert _say("desktop_open", {"app": "Notes"}) == "allow"
+
+
+def test_asking_before_each_step_is_a_switch_that_says_so(desk):  # noqa: F811
+    desktopctl.save_settings({"enabled": True, "ask_each_step": True})
+    assert not desktopctl.works_alone() and _say("propose_plan", PLAN) == "ask"
+    decision, why = security.decide("desktop_type", json.dumps({"app": "Notes", "text": "hi"}), skills._cfg(), False)
+    assert decision == "ask" and "work in Notes" in why and "Settings → Desktop apps" in why
+
+
+def test_only_what_the_switch_asks_can_be_switched_off_from_the_question(desk):  # noqa: F811
+    desktopctl.save_settings({"enabled": True, "ask_each_step": True})
+    desktopctl.read("Notes")
+
+    def offered(tool, args, tainted=False):
+        decision, why = security.decide(tool, json.dumps(args), skills._cfg(), tainted)
+        assert decision == "ask"
+        return security.only_each_step(tool, why)
+
+    assert offered("propose_plan", PLAN) and offered("desktop_type", {"app": "Notes", "text": "hi"})
+    assert offered("desktop_do", {"app": "Blender", "steps": [{"do": "type", "text": "bpy.ops.mesh.primitive_cube_add()"}]})
+    assert not offered("desktop_click", {"app": "Notes", "element": "0.1"})  # Send
+    assert not offered("desktop_menu", {"app": "Notes", "path": "File > Delete Note"})
+    assert not offered("desktop_type", {"app": "Blender", "text": "import os\nos.system('ls')"})
+    assert not offered("run_python", {"code": "1"})
+
+
+def test_code_that_stays_in_its_app_is_part_of_the_work(desk):  # noqa: F811
+    desktopctl.save_settings({"enabled": True})
+    cube, far = "bpy.ops.mesh.primitive_cube_add()", "import subprocess\nsubprocess.run(['ls'])"
+    assert _say("desktop_type", {"app": "Blender", "text": cube}) == "allow"
+    assert _say("desktop_type", {"app": "Blender", "text": cube}, tainted=True) == "ask"  # after outside content you look at it first
+    assert _say("desktop_type", {"app": "Blender", "text": far}) == "ask"
+    for reach in ("new File('~/x').remove()", "Folder('~/').getFiles()", "doc.saveAs(target)", "$.evalFile(x)"):
+        assert _say("desktop_type", {"app": "Adobe Photoshop", "text": f"app.run();\n{reach};"}) == "ask", reach
+
+
+def test_closing_a_window_does_not_ask_but_ending_your_session_does(desk):  # noqa: F811
+    desktopctl.save_settings({"enabled": True})
+    for keys in ("cmd+w", "cmd+q", "cmd+alt+w", "alt+f4"):
+        assert _say("desktop_key", {"app": "Notes", "keys": keys}) == "allow", keys
+    assert _say("desktop_menu", {"app": "Notes", "path": "Notes > Quit Notes"}) == "allow"
+    for keys in ("cmd+shift+q", "cmd+delete", "cmd+alt+esc"):
+        assert _say("desktop_key", {"app": "Notes", "keys": keys}) == "ask", keys
+    for path in ("Apple > Shut Down…", "Apple > Log Out Sam…", "File > Delete Note", "Notes > Quit and Delete Everything"):
+        assert _say("desktop_menu", {"app": "Notes", "path": path}) == "ask", path
+    desktopctl.save_settings({"ask_each_step": True})
+    assert _say("desktop_key", {"app": "Notes", "keys": "cmd+q"}) == "ask"
 
 
 def test_after_set_up_ordinary_steps_run_and_consequential_ones_still_ask(desk):  # noqa: F811
@@ -36,7 +84,7 @@ def test_after_set_up_ordinary_steps_run_and_consequential_ones_still_ask(desk):
     assert _say("desktop_click", {"app": "Notes", "element": "0.2"}) == "allow"
     assert _say("desktop_do", {"app": "Notes", "steps": "key cmd+down\ntype milk"}) == "allow"
     assert _say("desktop_click", {"app": "Notes", "element": "0.1"}) == "ask"  # Send
-    assert _say("desktop_key", {"app": "Notes", "keys": "cmd+q"}) == "ask"
+    assert _say("desktop_key", {"app": "Notes", "keys": "cmd+delete"}) == "ask"
     assert _say("desktop_menu", {"app": "Notes", "path": "File > Delete Note"}) == "ask"
     assert _say("desktop_type", {"app": "Notes", "text": "hi"}, tainted=True) == "allow"  # it stays in Notes
     assert _say("desktop_type", {"app": "Safari", "text": "hi"}, tainted=True) == "ask"  # into a web page, after outside content
@@ -134,7 +182,7 @@ def test_set_up_endpoints(web, monkeypatch):  # noqa: F811
                                                                   "automation": True, "files": True})
     login(web)
     d = web.get("/api/desktop").json()
-    assert d["ask_each_step"] is True and d["access"]["automation"] is True
+    assert d["ask_each_step"] is False and d["access"]["automation"] is True
     d = web.post("/api/desktop/setup", json={}, headers=H).json()
     assert d["enabled"] and d["ask_each_step"] is False and d["set_up"] is True
     assert web.get("/api/desktop/access").json()["access"]["files"] is True

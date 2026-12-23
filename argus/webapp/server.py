@@ -137,7 +137,8 @@ def _set_cookie(resp, token: str):
 
 # The OAuth callback is reached from the provider's site, so the SameSite=Strict session cookie isn't sent with it.
 # It is safe without one: it only accepts a single-use state that a signed-in session created minutes earlier.
-PUBLIC = {"/overlay", "/bar", "/static/overlay.js", "/static/bar.js", "/static/bar.css", "/static/voice.js",  # no data: they ask the API
+PUBLIC = {"/overlay", "/bar", "/island", "/static/overlay.js", "/static/overlay.css", "/static/bar.js", "/static/bar.css", "/static/voice.js",  # no data: they ask the API
+          "/static/island.js", "/static/islandview.js", "/static/island.css", "/static/owl.js", "/static/asks.js", "/static/toollabels.js",
           "/login", "/invite", "/api/invite/info", "/api/invite/accept", "/api/login", "/api/login/info", "/api/login/reveal", "/api/login/link", "/auth/magic", "/favicon.svg", "/api/oauth/reddit/callback",
           "/api/oauth/mcp/callback"}
 
@@ -212,6 +213,11 @@ def overlay_page():
 @app.get("/bar")
 def bar_page():
     return _page("bar.html")
+
+
+@app.get("/island")
+def island_page():
+    return _page("island.html")
 
 
 @app.get("/favicon.svg")
@@ -845,6 +851,44 @@ def _sources(result: str) -> list[str]:
     return seen[:12]
 
 
+def _wait_for_macos(answered: threading.Event, item: dict, need: str, request: dict) -> None:
+    """macOS hasn't let Argus into your apps (or see them) yet, and the chat shows the question. Goes on by itself once you've
+    turned it on, and opens the next page of System Settings when there's another switch to turn on. macOS may close Argus for
+    that: then the request is done when it's open again (resume)."""
+    from argus import desktopctl
+
+    run, t0, opened, since = RUNS.get(item["conv"]) or {}, time.time(), False, 0.0
+    run["resume"] = True
+    st().put("resume", {**request, "need": need, "at": t0})
+    while time.time() - t0 < 900 and not run.get("stop") and not answered.wait(1.0):
+        works, sees = desktopctl.may_use_apps(), desktopctl.may_see_apps()
+        since = (since or time.time()) if works else 0.0
+        # Seeing can wait until an app needs it, so what doesn't need it isn't kept waiting for the second switch.
+        if works and (sees or need != "screen" and time.time() - since > 60):
+            item["allow"] = True
+            return
+        if works and not opened and item.get("set_up"):  # the first switch is on: straight to the second
+            opened = True
+            desktopctl.open_privacy_pane("screen")
+
+
+@app.post("/api/resume")
+def resume(request: Request):
+    """What you asked for just before macOS closed Argus to give it a permission: handed out once, to go on with it."""
+    from argus import desktopctl
+
+    if _mine(request) != "owner":
+        return {}
+    was = st().get("resume", {}) or {}
+    if not was or RUNS.get(was.get("conv")):
+        return {}
+    st().put("resume", {})
+    allowed = desktopctl.may_see_apps() if was.get("need") == "screen" else desktopctl.may_use_apps()
+    if time.time() - was.get("at", 0) > 900 or not allowed or not was.get("text"):
+        return {}
+    return {"conversation_id": was["conv"] if _load_conv(was["conv"]) else "", "text": was["text"]}
+
+
 @app.post("/api/chat")
 async def chat(request: Request):
     body = await request.json()
@@ -861,6 +905,8 @@ async def chat(request: Request):
         p = Path(str(a)).resolve()
         if UPLOADS.resolve() in p.parents and p.is_file():
             attachments.append(str(p))
+    from argus import island, overlay, pilot
+
     me = _me(request)
     cid = body.get("conversation_id")
     conv = _load_conv(cid) if cid else None
@@ -881,21 +927,41 @@ async def chat(request: Request):
     front_app = re.sub(r"[^\w .&'()+-]", "", str(body.get("front_app") or ""))[:60].strip()
     if body.get("deep"):
         text = f"Use deep_search to research this thoroughly, then give a well-structured, cited answer:\n\n{text}"
+    via = "chat" if not bar else "voice" if body.get("aloud") else "bar"
     q: queue.Queue = queue.Queue()
     run = RUNS[conv["id"]] = {"stop": False}
 
     def approver(tool: str, args: str, reason: str) -> bool:
+        if tool == pilot.ACCESS and me.get("id", "owner") != "owner":  # only the owner can answer macOS
+            return False
         if not me.get("can_approve"):  # a member who can't approve: the action is refused, never silently allowed
             q.put({"type": "blocked", "reason": f"{tool} needs approval, and your role can't approve. Ask the owner or an admin."})
             return False
         rid = uuid.uuid4().hex
         ev = threading.Event()
-        PENDING[rid] = {"event": ev, "allow": False, "conv": conv["id"], "user": me.get("id", "owner")}
-        q.put({"type": "approval", "id": rid, "tool": tool, "args": security.redact(args)[:4000], "reason": reason})
-        ev.wait(300)
+        each_step = me.get("id", "owner") == "owner" and security.only_each_step(tool, reason)
+        by_hand = bool(_BY_HAND.search(reason))
+        PENDING[rid] = {"event": ev, "allow": False, "conv": conv["id"], "user": me.get("id", "owner"), "each_step": each_step,
+                        "by_hand": by_hand}
+        question = {"type": "approval", "id": rid, "tool": tool, "args": security.redact(args)[:4000], "reason": reason,
+                    "each_step": each_step, "by_hand": by_hand}
+        q.put(question)
+        if on_island(tool):
+            island.ask({**question, "chat": conv["id"], "via": via})
+        if tool == pilot.ACCESS:
+            _wait_for_macos(ev, PENDING[rid], json.loads(args).get("need", ""), {"conv": conv["id"], "text": str(body.get("message", ""))})
+        else:
+            ev.wait(300)
         item = PENDING.pop(rid, {})
         q.put({"type": "approval_done", "id": rid, "allow": bool(item.get("allow"))})
+        island.answered(rid)
         return bool(item.get("allow"))
+
+    def on_island(tool: str) -> bool:
+        """Work in your apps covers this chat, and "Hey Argus" has only the island: the question is asked there too. (The bar
+        shows its own.)"""
+        return me.get("id", "owner") == "owner" and via != "bar" and (via == "voice" or getattr(run.get("agent"), "in_apps", False)
+                                                                      or security.TOOL_RISK.get(tool) == "desktop")
 
     def worker():
         effort = (st().get("prefs", {}) or {}).get("effort", "")
@@ -903,11 +969,12 @@ async def chat(request: Request):
         cfg = {**CFG, "model": model, "persona": persona, "think": bool(body.get("think")), "effort": effort, "purpose": purpose}
         cfg.update(team.authority_cfg(business.authority(), cfg))  # the owner's "how much may Argus do alone" setting
         cfg["chat_id"] = conv["id"]  # work in apps keeps its model ready for the next message of this chat (pilot.py)
+        cfg["spoken"] = bool(body.get("spoken"))  # you said it out loud: a name may have been misheard
+        cfg["spoken_in"] = str(body.get("language") or "")[:3]  # … in this language, as speech-to-text heard it
+        cfg["aloud"] = bool(body.get("aloud")) and bar  # … with "Hey Argus": you hear the answer and how it's going
         if bar:
-            from argus import overlay
-
             cfg["bar"] = {"mode": bar_mode, "app": front_app}
-            cfg["purpose"] = (purpose + "\n\n" if purpose else "") + overlay.bar_prompt(bar_mode, front_app)
+            cfg["purpose"] = (purpose + "\n\n" if purpose else "") + overlay.bar_prompt(bar_mode, front_app, cfg["aloud"])
             if bar_mode == "show":  # "Show me": Argus may look and point, never click or type
                 cfg["only_tools"] = [t for t in (cfg.get("only_tools") or skills.enabled_skills(cfg))
                                      if security.TOOL_RISK.get(t) != "desktop"]
@@ -918,9 +985,9 @@ async def chat(request: Request):
 
             cfg.update(only_tools=people.chat_tools(list(skills.enabled_skills(cfg))), auto_memory=False,
                        save_sessions=False, guest_name=me.get("name") or "a teammate")
-        agent = Agent(cfg, approver=approver)
+        agent = run["agent"] = Agent(cfg, approver=approver)
         agent.messages = conv.get("messages", [])
-        agent.tainted = bool(conv.get("tainted"))
+        agent.outside = security.Outside(bool(conv.get("tainted")), conv.get("outside"))
         agent.claude_session = conv.get("claude_session")
         agent.claude_seen = conv.get("claude_seen", len(agent.messages) if agent.claude_session else 0)
         agent.app_work = conv.get("app_work") or {}
@@ -929,7 +996,8 @@ async def chat(request: Request):
         turn = {"role": "assistant", "content": "", "steps": [], "images": [], "model": model}
         q.put({"type": "conversation", "id": conv["id"], "title": conv["title"]})
         try:
-            for ev in agent.chat(text, attachments):
+            events = agent.chat(text, attachments)
+            for ev in overlay.follow(events, conv["id"], via, user_turn["content"]) if me.get("id", "owner") == "owner" else events:
                 if run["stop"]:
                     q.put({"type": "error", "text": "Stopped."})
                     break
@@ -975,11 +1043,12 @@ async def chat(request: Request):
             q.put({"type": "error", "text": turn["error"]})
         finally:
             if bar:
-                from argus import overlay
-
                 overlay.working(False)
+            if run.pop("resume", None):
+                st().put("resume", {})
             conv["messages"] = agent.messages
             conv["tainted"] = agent.tainted
+            conv["outside"] = [] if agent.outside.before else sorted(agent.outside.places)
             conv["claude_session"] = agent.claude_session
             conv["claude_seen"], conv["app_work"] = agent.claude_seen, agent.app_work
             conv["model"] = model
@@ -1000,6 +1069,10 @@ async def chat(request: Request):
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
+# Saying "yes" isn't enough for these: somebody else in the room, or a video, could say it.
+_BY_HAND = re.compile(r"\b(pay|buy|purchase|order|check ?out|transfer|donate|subscribe|bid)\b", re.I)
+
+
 def brain_name(model: str) -> str:
     return {"claude-code": "Claude", "chatgpt": "ChatGPT"}.get(model.split("/", 1)[0], model)
 
@@ -1010,18 +1083,33 @@ async def approve(request: Request):
     item = PENDING.get(str(body.get("id", "")))
     if not item or item.get("user", "owner") != _mine(request):
         return {"error": "That request already expired."}
+    if body.get("allow") and body.get("spoken") and item.get("by_hand"):
+        return {"error": "Paying needs your click: press Allow if it's right."}
     item["allow"] = bool(body.get("allow"))
+    if item["allow"] and body.get("always") and item.get("each_step"):  # "Allow, and don't ask again"
+        from argus import desktopctl
+
+        desktopctl.save_settings({"ask_each_step": False})
     item["event"].set()
     return {"ok": True}
 
 
 @app.post("/api/stop")
 async def stop(request: Request):
-    cid = str((await request.json()).get("conversation_id", ""))
-    if cid in RUNS:
-        RUNS[cid]["stop"] = True
+    """Stop a chat's work. {"apps": true} stops what works in your apps, wherever you asked for it ("Hey Argus, stop")."""
+    body = await request.json()
+    ids = [str(body.get("conversation_id", ""))]
+    if body.get("apps") and _mine(request) == "owner":
+        ids += [c for c, r in list(RUNS.items()) if getattr(r.get("agent"), "in_apps", False)]
+    for cid in ids:
+        if cid in RUNS:
+            RUNS[cid]["stop"] = True
+            if getattr(RUNS[cid].get("agent"), "in_apps", False):  # don't finish the step, or the wait for a slow app, first
+                from argus import screenctl
+
+                screenctl.stop("you pressed Stop")
     for item in PENDING.values():
-        if item["conv"] == cid:
+        if item["conv"] in ids:
             item["event"].set()
     return {"ok": True}
 
@@ -2332,6 +2420,8 @@ async def desktop_setup(request: Request):
 
     if _mine(request) != "owner":
         return JSONResponse({"error": "only the owner can set this up"}, status_code=403)
+    for item in PENDING.values():  # the question in the chat: it opens the next page by itself
+        item["set_up"] = True
     try:
         await asyncio.to_thread(desktopctl.setup_access)
     except desktopctl.DesktopError as e:
@@ -2378,7 +2468,7 @@ async def desktop_set(request: Request):
 
 @app.post("/api/desktop/permission")
 async def desktop_permission(request: Request):
-    """Settings → Desktop apps → 'Allow in macOS': ask macOS (which lists Argus) and open that System Settings page."""
+    """Settings → Desktop apps → 'Open settings' next to a permission: ask macOS (which lists Argus) and open that System Settings page."""
     from argus import desktopctl
 
     if _mine(request) != "owner":
@@ -2467,11 +2557,71 @@ async def voice_transcribe(request: Request):
         return JSONResponse({"error": "only the owner can talk to Argus by voice"}, status_code=403)
     body = await request.body()
     try:
-        return await asyncio.to_thread(voice.transcribe, body, request.headers.get("content-type", "audio/webm"))
+        return await asyncio.to_thread(voice.transcribe, body, request.headers.get("content-type", "audio/webm"),
+                                       request.headers.get("x-argus-clip", "")[:40])
     except voice.VoiceError as e:
         return _err(e)
     except Exception as e:  # a broken clip or a provider error: say so, don't crash the page
         return _err(RuntimeError(f"couldn't turn that into text ({type(e).__name__})"))
+
+
+@app.post("/api/voice/ready")
+async def voice_ready(request: Request):
+    """You pressed the microphone: load the speech model while you speak."""
+    from argus import voice
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can talk to Argus by voice"}, status_code=403)
+    await asyncio.to_thread(voice.ready)
+    return {"ok": True}
+
+
+@app.post("/api/voice/model")
+async def voice_model(request: Request):
+    """Download a better speech model, because the owner asked for it. GET /api/voice says how far it is."""
+    from argus import voice
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can change voice settings"}, status_code=403)
+    try:
+        await asyncio.to_thread(voice.get_model, str((await request.json()).get("name") or ""))
+    except (voice.VoiceError, ValueError) as e:
+        return _err(e)
+    return voice.status()
+
+
+@app.get("/api/island")
+async def island_get(request: Request, since: int = -1, done: int = 0):
+    """What the island at the top of the screen shows. Long poll: answers when something changed after version `since`."""
+    from argus import island
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner's screen has an island"}, status_code=403)
+    return await asyncio.to_thread(island.wait, since, done, 20 if since >= 0 else 0)
+
+
+@app.post("/api/island")
+async def island_do(request: Request):
+    """What the island wants: say something, be shown or closed, or have "stop" work without "Hey Argus"."""
+    from argus import island
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner's screen has an island"}, status_code=403)
+    try:
+        return {"ok": True, **await asyncio.to_thread(island.do, await request.json())}
+    except (ValueError, TypeError) as e:
+        return _err(e)
+
+
+@app.get("/api/app-icon")
+async def app_icon(request: Request, name: str = ""):
+    from argus import island
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner's apps"}, status_code=403)
+    png = await asyncio.to_thread(island.icon, name[:80])
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"}) if png else JSONResponse(
+        {"error": "no icon"}, status_code=404)
 
 
 @app.post("/api/voice/live")

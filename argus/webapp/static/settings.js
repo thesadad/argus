@@ -47,6 +47,17 @@ window.renderSettings = renderSettings;
 const setRow = (title, text, ...right) => h("div", { class: "set-row" }, h("div", { class: "set-row-t" }, h("b", { text: title }), text ? h("small", { class: "muted", text }) : null), h("div", { class: "set-row-r" }, ...right));
 const setBtn = (label, ic, fn, primary) => h("button", { class: "btn small " + (primary ? "primary" : "ghost"), onclick: fn }, ic ? icon(ic, "sm") : null, label);
 
+const mb = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)} GB` : `${n} MB`);
+// Which model turns your voice into text now, and whether a better one is there for the taking.
+function speechModel(d) {
+  const name = (n) => (n ? n[0].toUpperCase() + n.slice(1) : "");
+  const g = d.getting, now = `In use: ${name(d.model)}, an open Whisper model that runs on this computer.`;
+  if (g && g.error) return `${now} The download of ${name(g.name)} stopped: ${g.error}`;
+  if (g) return `${now} Getting ${name(g.name)}: ${g.mb} of ${g.of} MB…`;
+  if (d.better) return `${now} ${name(d.better)} makes fewer than half as many mistakes and is still quick on this computer.`;
+  return `${now} Bigger ones understand names, accents and noise better, but are slower without a fast graphics chip.`;
+}
+
 const SET_FN = {
   async general() {
     const theme = document.documentElement.dataset.theme;
@@ -116,7 +127,7 @@ const SET_FN = {
       return h("div", { style: "display:flex;gap:8px;margin:6px 0 14px" }, i, setBtn("Add", "plus", add, true));
     };
     return h("div", {},
-      h("p", { class: "muted", text: "Argus edits media and scripts creative apps with their own tools instead of clicking through them: one exact command instead of dozens of clicks. It always asks before running one." + (d.sandbox ? " Media tools and Blender run in a sandbox with no network that can read only the files named and write only the output." : "") }),
+      h("p", { class: "muted", text: "Argus edits media and scripts creative apps with their own tools instead of clicking through them: one exact command instead of dozens of clicks. It asks before running one. If it may work in your apps without asking (Desktop apps), it asks only when a file would be replaced or a script could reach outside its app." + (d.sandbox ? " Media tools and Blender run in a sandbox with no network that can read only the files named and write only the output." : "") }),
       h("h3", { class: "set-sub", text: "Tools on this computer" }),
       ...d.tools.map((t) => setRow(t.name, t.found ? null : "Install: " + t.install, h("span", { class: "small", style: "font-weight:600;color:var(" + (t.found ? "--ok" : "--muted") + ")", text: t.found ? "✓ Found" : "Missing" }))),
       h("h3", { class: "set-sub", text: "Project folders" }),
@@ -133,8 +144,9 @@ const SET_FN = {
     const save = async (patch) => { const r = await api("/api/voice", { method: "PATCH", body: patch }); toast(r.error || "Saved", !!r.error); if (window.ArgusVoice) window.ArgusVoice.settings(true); renderSettings(true); };
     const sel = (opts, value, key) => { const e = h("select", { class: "input ap-time" }, ...opts.map(([v, t]) => h("option", { value: v, text: t }))); e.value = value; e.onchange = () => save({ [key]: e.value }); return e; };
     const stt = sel([["auto", "Automatic"], ["local", "On this computer"], ["cloud", "Your AI provider"]], d.stt, "stt");
-    const where = d.local ? "On-device speech-to-text is installed: your voice never leaves this computer. The speech model downloads once, the first time you talk (Base is about 140 MB)."
+    const where = d.local ? "Your voice never leaves this computer."
       : (d.local_missing || "On-device speech-to-text isn't available.") + (d.cloud ? ` Until then Argus uses your ${d.cloud} key.` : "");
+    if (d.getting && !d.getting.error || d.wake && !d.wake_cant && !d.wake_on) setTimeout(() => { if (SET.sec === "voice" && T.view === "settings") renderSettings(true); }, 2000);
     const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
     if (window.speechSynthesis && !voices.length) speechSynthesis.addEventListener("voiceschanged", () => { if (SET.sec === "voice" && T.view === "settings") renderSettings(true); }, { once: true });
     const vsel = h("select", { class: "input ap-time" }, h("option", { value: "", text: "System default" }),
@@ -143,10 +155,16 @@ const SET_FN = {
     const lang = h("input", { class: "input ap-time", value: d.language || "", placeholder: "auto", maxlength: 3, style: "width:70px" });
     lang.onchange = () => save({ language: lang.value.trim() });
     return h("div", {},
-      h("p", { class: "muted", text: "Press the mic (or ⌘M / Ctrl+M) in the chat or the Argus bar and speak; Argus listens until you pause. Say “stop” to stop whatever Argus is doing." }),
+      h("p", { class: "muted", text: "Press the mic (or ⌘M / Ctrl+M) in the chat or the Argus bar and speak. Argus starts when you've finished your sentence. Say “stop” to stop whatever it's doing." }),
+      setRow("“Hey Argus”", d.wake_cant || "Say it in any app, and what you want. A small window shows what Argus does, tells you how it's going, and goes away again. The microphone stays on for this (macOS shows an orange dot); the listening happens on this Mac. Closing Argus' window then keeps it running.",
+        d.wake_cant ? null : switchEl(!!d.wake, (v) => save({ wake: v }))),
+      d.wake && !d.wake_cant && !d.wake_on ? h("p", { class: d.wake_problem ? "small wake-bad" : "small muted", text: d.wake_problem || "“Hey Argus” is starting…" }) : null,
+      d.wake_cant ? null : setRow("Say how it's going", "After “Hey Argus”, Argus also says what it's working on. Off: it only shows it, and says the answer.", switchEl(!!d.updates, (v) => save({ updates: v }))),
       setRow("Speech to text", where, stt),
-      setRow("Model size", "Bigger understands more accents and noise but is slower. Small is about 460 MB.", sel([["tiny", "Tiny (fastest)"], ["base", "Base"], ["small", "Small (most accurate)"]], d.local_model, "local_model")),
-      setRow("Language", "A code like en, bn or de, or empty to detect it each time.", lang),
+      d.local ? setRow("Speech model", speechModel(d), sel([["auto", "Best for this computer"], ...["large", "small", "base", "tiny"].map((n) => [n, `${n[0].toUpperCase()}${n.slice(1)} (${mb(d.models[n].mb)}${d.models[n].here ? "" : ", not downloaded"})`])], d.local_model, "local_model")) : null,
+      d.better && !(d.getting && !d.getting.error) ? h("div", { class: "row gap" }, setBtn(`Get the better model (${mb(d.models[d.better].mb)})`, "download", async () => {
+        const r = await api("/api/voice/model", { method: "POST", body: { name: d.better } }); if (r.error) toast(r.error, true); renderSettings(true); })) : null,
+      setRow("Language", "A code like en, bn or de. Empty: Argus finds out, starting with the languages this computer is set to.", lang),
       setRow("Speak answers", "Read answers aloud after you talk to Argus, with your computer's own voices (nothing leaves it).", switchEl(!!d.speak, (v) => save({ speak: v }))),
       setRow("Voice", null, vsel, setBtn("Try", "play", () => window.ArgusVoice && window.ArgusVoice.speak("Hi, I'm Argus. This is how I sound.", true))),
       setRow("Live conversation", d.live

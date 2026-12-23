@@ -90,7 +90,8 @@ def test_no_hand_over_without_an_approved_plan_or_once_the_main_model_acted(monk
 
 def test_a_step_approved_in_the_same_message_as_the_plan_counts_as_acted(monkeypatch):
     # propose_plan and desktop_type sent together: the stream shows both before the approval, the bridge sees the order
-    monkeypatch.setattr(desktopctl, "settings", lambda: {"enabled": True, "allowed": [], "blocked": [], "fast_steps": True})
+    monkeypatch.setattr(desktopctl, "settings", lambda: {"enabled": True, "allowed": [], "blocked": [], "fast_steps": True,
+                                                         "ask_each_step": True})
     agent = Agent(model="claude-code/opus", approver=lambda *a: True)
     plan = {"goal": "add a line", "steps": ["Open note.txt", "Add the line", "Save"], "apps": ["TextEdit"]}
     assert agent._bridge_decide("mcp__argus__propose_plan", plan) is True

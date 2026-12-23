@@ -111,7 +111,7 @@ def test_open_in_follows_the_desktop_rules(isolated, tmp_path, monkeypatch, apps
     monkeypatch.setattr(desktopctl, "act", lambda verb, app, **kw: opened.append((verb, app, kw.get("file"))) or "ok")
     slides = "# One\n- a\n- b"
     assert "working in apps is off" in _deck(tmp_path, monkeypatch, title="A", slides=slides, open_in="Keynote")
-    desktopctl.save_settings({"enabled": True})  # on, but you OK each step: it says how to open it, and asks then
+    desktopctl.save_settings({"enabled": True, "ask_each_step": True})  # you OK each step: it says how to open it, and asks then
     out = _deck(tmp_path, monkeypatch, title="B", slides=slides, open_in="Keynote")
     assert "Not opened in Keynote yet" in out and "desktop_open" in out and opened == []
     desktopctl.save_settings({"enabled": True, "ask_each_step": False})
@@ -172,6 +172,30 @@ def test_a_second_empty_reply_is_reported(isolated, monkeypatch):
     monkeypatch.setattr(litellm, "stream_chunk_builder", lambda chunks, messages=None: final["full"])
     events = list(Agent({**isolated, "model": "ollama_chat/qwen3:4b"}, approver=None).chat("hello"))
     assert script == [] and any(e["type"] == "error" and "empty answer" in e["text"] for e in events)
+
+
+def test_apps_that_are_open_count_wherever_they_are(monkeypatch):
+    asked = []
+    monkeypatch.setattr(desktopctl.sys, "platform", "darwin")
+    monkeypatch.setattr(desktopctl, "_in_folders", lambda: ["TextEdit"])
+    monkeypatch.setattr(desktopctl, "backend", lambda: type("B", (), {"call": lambda me, op, **a: asked.append(op) or {
+        "apps": [{"name": "Homemade"}, {"name": "TextEdit"}]}})())
+    monkeypatch.setitem(desktopctl._INSTALLED, "open_at", 0.0)
+    assert desktopctl.installed_apps() == ["Homemade", "TextEdit"] == desktopctl.installed_apps()
+    assert asked == ["list"]  # not again within a few seconds
+    assert desktopctl.named_apps("draw a tree in Homemade") == ["Homemade"]
+
+    def broken():
+        raise desktopctl.DesktopError("no answer")
+    monkeypatch.setattr(desktopctl, "backend", broken)
+    monkeypatch.setitem(desktopctl._INSTALLED, "open_at", 0.0)
+    assert desktopctl.installed_apps() == ["TextEdit"]
+
+
+def test_an_app_is_named_once_by_the_name_it_has_here(monkeypatch):
+    monkeypatch.setattr(desktopctl, "installed_apps", lambda: ["Adobe Photoshop 2026", "TextEdit", "Google Chrome"])
+    assert desktopctl.named_apps("make the sky darker in Photoshop") == ["Adobe Photoshop 2026"]
+    assert desktopctl.named_apps("copy the title from Chrome into TextEdit") == ["TextEdit", "Google Chrome"]  # where it's put comes first
 
 
 @pytest.mark.parametrize("text, apps", [

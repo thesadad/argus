@@ -1,6 +1,9 @@
 """Seeing the screen and using the pointer (screenctl.py), with a fake screen: no real mouse moves in tests."""
 
 import json
+import math
+import threading
+import time
 
 import pytest
 
@@ -155,17 +158,138 @@ def test_send_buttons_need_your_ok_even_when_desktop_is_allowed(screen):
     assert screenctl.desktop_click_at("Notes", x, y).startswith('Done in Notes: click "Send"')
 
 
-def test_you_take_over_by_moving_the_mouse(screen):
+@pytest.fixture
+def hand(screen, monkeypatch):
+    """You, with a hand on the mouse. Waiting for it to rest takes a moment instead of a second."""
+    monkeypatch.setattr(screenctl, "REST", 0.1)
+    monkeypatch.setattr(screenctl, "REST_CLICK", 0.1)
+    monkeypatch.setattr(screen, "touched", lambda app, since: False, raising=False)
+    screenctl.reset()
+    screen.said = []
+    monkeypatch.setattr(screenctl.overlay, "action", lambda *a, **k: screen.said.append(a[2]))
+    return screen
+
+
+def _grab(screen, monkeypatch, at=(1.0, 1.0), after=3, then=lambda: None):
+    """After so many events you push the mouse away, once."""
+    real, seen = screen._ev, []
+
+    def ev(*e):
+        real(*e)
+        seen.append(e)
+        if len(seen) == after:
+            screen.pos = at
+            then()
+    monkeypatch.setattr(screen, "_ev", ev)
+
+
+def test_while_you_use_the_mouse_argus_waits_and_then_goes_on(hand, monkeypatch):
     screenctl.capture("Notes")
     a, b = pic(300, 150), pic(400, 200)
-    screen.user_moves_after = 3  # you grab the mouse during the first click
+    monkeypatch.setattr(screenctl, "REST", 0.3)
+    screenctl.reset()
+    _grab(hand, monkeypatch)  # you push the mouse away during the first click
+    out = screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}\nclick {b[0]:g} {b[1]:g}\ntype Hello", look_after=False)
+    assert out.startswith("Done"), out
+    assert [e[1:3] for e in hand.events if e[0] == "down"] == [(300, 150), (400, 200)] and ("type", "Hello") in hand.events
+    assert any("Waiting while you use the mouse" in s for s in hand.said)  # and it says why nothing happens
+    assert not screenctl.STATE["stop"]
+
+
+def test_a_nudge_isnt_worth_a_word(hand, monkeypatch):
+    screenctl.capture("Notes")
+    _grab(hand, monkeypatch)
+    a = pic(300, 150)
+    assert screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}\nkey tab", look_after=False).startswith("Done")
+    assert not any("Waiting" in s for s in hand.said)
+
+
+def test_the_mouse_is_yours_until_argus_needs_it_again(hand):
+    screenctl.capture("Notes")
+    a = pic(300, 150)
+    assert screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}", look_after=False).startswith("Done")
+    for at in ((10.0, 20.0), (900.0, 400.0), (400.0, 90.0)):  # reading, answering its question, looking around
+        hand.pos = at
+        t0 = time.time()
+        assert screenctl.desktop_do("Notes", "key tab", look_after=False).startswith("Done")
+        assert time.time() - t0 < 1.0
+
+
+@pytest.mark.parametrize("now, clicked", [((110.0, 90.0, 800.0, 400.0), [(310, 190)]), ((110.0, 90.0, 640.0, 400.0), [])])
+def test_a_spot_is_found_again_after_you_moved_the_window(hand, monkeypatch, now, clicked):
+    box = [(100.0, 50.0, 800.0, 400.0)]
+    monkeypatch.setattr(hand, "window_id", lambda app: 7)
+    monkeypatch.setattr(hand, "window_box", lambda win: box[-1] if win == 7 else None)
+    monkeypatch.setattr(hand, "at", lambda x, y: {"app": "Notes", "role": "AXTextArea", "label": "", "secure": False})
+    screenctl.capture("Notes")
+    a = pic(300, 150)
+    _grab(hand, monkeypatch, after=2, then=lambda: box.append(now))  # while Argus is on its way there you drag the window elsewhere
+    out = screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}", look_after=False)
+    assert [e[1:3] for e in hand.events if e[0] == "down"] == clicked  # never where it was
+    assert out.startswith("Done") if clicked else "another size" in out and "look at it again" in out
+
+
+def test_the_mouse_isnt_pulled_out_of_your_hand_before_a_click(hand, monkeypatch):
+    """You take the mouse while the pointer rests on the button: nothing is pressed until it's back there."""
+    screenctl.capture("Notes")
+    a = pic(300, 150)
+    for n in (1, 2, 3):  # after the first, second and third of its moves to the button
+        hand.events.clear()
+        screenctl.reset()
+        with monkeypatch.context() as m:
+            _grab(hand, m, at=(700.0, 500.0), after=n + 1)  # the app came to the front before
+            assert screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}", look_after=False).startswith("Done")
+        moves = [e[1:3] for e in hand.events[:[e[0] for e in hand.events].index("down")] if e[0] == "move"]
+        assert len(moves) == n + 3 and moves[-1] == (300, 150), moves  # it came back and rested there again
+        assert [e[1:3] for e in hand.events if e[0] == "down"] == [(300, 150)]
+
+
+def test_after_you_clicked_in_the_app_it_looks_again_first(hand, monkeypatch):
+    screenctl.capture("Notes")
+    monkeypatch.setattr(hand, "touched", lambda app, since: True)
+    a, b = pic(300, 150), pic(400, 200)
+    _grab(hand, monkeypatch, after=5)  # right after the first click
     out = screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}\nclick {b[0]:g} {b[1]:g}", look_after=False)
-    assert "you moved the mouse" in out
-    assert sum(1 for e in screen.events if e[0] == "down") == 1
-    screen.user_moves_after = None
+    assert "clicked or typed in Notes meanwhile" in out and "look at it again" in out
+    assert sum(1 for e in hand.events if e[0] == "down") == 1
+    assert screenctl.desktop_do("Notes", "key tab", look_after=False).startswith("Done")  # it may go on, that wasn't a stop
+
+
+def test_it_doesnt_wait_for_you_forever(hand, monkeypatch):
+    screenctl.capture("Notes")
+    monkeypatch.setattr(screenctl, "PATIENCE", 0.4)
+    a, n = pic(300, 150), iter(range(100000))
+    _grab(hand, monkeypatch, then=lambda: monkeypatch.setattr(hand, "cursor", lambda: (next(n) * 5.0, 3.0)))  # you're drawing something
+    out = screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}\nkey tab", look_after=False)
+    assert "you were using the mouse, so I left it to you" in out and ("key", "tab") not in hand.events
+    monkeypatch.setattr(hand, "cursor", lambda: hand.pos)
     assert "won't touch the screen" in screenctl.desktop_do("Notes", "key tab")  # stays stopped
     screenctl.reset()  # your next message
     assert screenctl.desktop_do("Notes", "key tab", look_after=False).startswith("Done")
+
+
+def test_stop_works_while_it_waits_for_you(hand, monkeypatch):
+    screenctl.capture("Notes")
+    a = pic(300, 150)
+    monkeypatch.setattr(screenctl, "REST", 5.0)
+    screenctl.reset()
+    _grab(hand, monkeypatch, then=lambda: threading.Timer(0.2, screenctl.stop, ("you pressed Esc twice",)).start())
+    t0 = time.time()
+    out = screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}\nkey tab", look_after=False)
+    assert "you pressed Esc twice" in out and time.time() - t0 < 2 and ("key", "tab") not in hand.events
+
+
+def test_keys_go_where_argus_clicked_in_apps_that_draw_their_own_window(hand, monkeypatch):
+    """A 3D or video editor gives keys to the part under the pointer: after you moved it away, they'd do something else."""
+    screenctl.capture("Notes")
+    a = pic(300, 150)
+    for knows, back in ((True, []), (False, [("move", 300, 150)])):
+        monkeypatch.setattr(hand, "knows_cursor", lambda app, knows=knows: knows)
+        assert screenctl.desktop_do("Notes", f"click {a[0]:g} {a[1]:g}", look_after=False).startswith("Done")
+        hand.pos = (900.0, 300.0)
+        hand.events.clear()
+        assert screenctl.desktop_do("Notes", "key cmd+a", look_after=False).startswith("Done")
+        assert [e for e in hand.events if e[0] in ("move", "key")] == [*back, ("key", "cmd+a")]
 
 
 def test_esc_twice_stops(screen):
@@ -185,7 +309,7 @@ def test_typing_after_outside_content_asks_where_it_can_leave(screen):
     cfg = {**skills._cfg(), "policy": {"desktop": "allow"}}
     assert security.decide("desktop_do", json.dumps({"app": "Safari", "steps": "type hi"}), cfg, True)[0] == "ask"
     assert security.decide("desktop_do", json.dumps({"app": "Notes", "steps": "type hi"}), cfg, True)[0] == "allow"
-    assert security.decide("desktop_do", json.dumps({"app": "Notes", "steps": "key cmd+q"}), cfg, False)[0] == "ask"
+    assert security.decide("desktop_do", json.dumps({"app": "Notes", "steps": "key cmd+delete"}), cfg, False)[0] == "ask"
 
 
 def test_drag_scroll_and_element_steps(screen):
@@ -249,5 +373,77 @@ def test_a_pointer_that_arrives_late_is_not_your_hand(screen, monkeypatch):
     assert screenctl.desktop_do("Notes", f"click {x:g} {y:g}\nkey cmd+s", look_after=False).startswith("Done")
     screenctl.reset()
     monkeypatch.setattr(screen, "cursor", lambda: (moves[-1][0] + 40, moves[-1][1] + 90))  # and this is your hand
+    monkeypatch.setattr(screenctl, "REST", 0.05)
+    screenctl.reset()
     out = screenctl.desktop_do("Notes", f"click {x:g} {y:g}\nkey cmd+s", look_after=False)
-    assert "you moved the mouse" in out
+    assert "look at it again" in out and not screenctl.STATE["stop"]
+
+
+# ---- strokes: drawing by hand
+
+def _strokes(events):
+    """What the button did: (from, [through], to) for each press."""
+    out = []
+    for e in events:
+        if e[0] == "down":
+            out.append([(e[1], e[2])])
+        elif e[0] in ("drag", "up") and out:
+            out[-1].append((e[1], e[2]))
+    return out
+
+
+def test_a_drag_through_more_spots_is_one_stroke(screen):
+    screenctl.capture("Notes")
+    spots = [(200, 100), (400, 100), (400, 300), (200, 300)]
+    line = " ".join(f"{c:g}" for p in spots for c in pic(*p))
+    out = screenctl.desktop_do("Notes", f"drag {line}", look_after=False)
+    way, = _strokes(screen.events)
+    assert out.startswith("Done in Notes: draw a line") and way[0] == spots[0] and way[-1] == spots[-1]
+    assert all(p in way for p in spots) and all(x in (200, 400) or y in (100, 300) for x, y in way)  # straight from one to the next
+    assert max(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(way, way[1:])) <= 8  # small moves, as a hand makes them
+
+
+def test_a_curve_is_round_and_closes_where_it_began():
+    ring = [(100 + 50 * math.cos(math.radians(a)), 100 + 50 * math.sin(math.radians(a))) for a in range(0, 361, 45)]
+    far = [math.dist(p, (100, 100)) for p in screenctl._stroke(ring, smooth=True)]
+    assert 49 < min(far) and max(far) < 51  # eight spots are enough for a circle
+    straight = [math.dist(p, (100, 100)) for p in screenctl._stroke(ring)]
+    assert min(straight) < 47
+    corner = screenctl._stroke([(0, 0), (100, 0), (100, 0), (100, 100)], smooth=True)  # the same spot twice
+    assert (100, 0) in [(round(x), round(y)) for x, y in corner] and max(x for x, _ in corner) <= 100.01 and min(y for _, y in corner) >= -0.01
+    uneven = screenctl._stroke([(0, 0), (10, 0), (200, 0), (200, 50)], smooth=True)  # no loops where spots lie close together
+    assert max(x for x, _ in uneven) < 212 and min(y for _, y in uneven) > -12
+    assert screenctl._stroke([(5, 5), (5, 5)]) == []
+
+
+def test_strokes_as_they_are_written():
+    one, two, three = screenctl.parse("curve 1 2 3 4 5 6\ndrag 1 2 3 4\ndrag 1 2, 3 4, 5 6")
+    assert one == {"op": "drag", "x": 1.0, "y": 2.0, "x2": 5.0, "y2": 6.0, "via": [(3.0, 4.0)], "smooth": True}
+    assert two == {"op": "drag", "x": 1.0, "y": 2.0, "x2": 3.0, "y2": 4.0} and three == {**one, "smooth": False}
+    assert screenctl.parse('[{"do": "curve", "points": [[1, 2], [3, 4], [5, 6]]}]') == [one]
+    assert screenctl.parse('[{"do": "drag", "x": 1, "y": 2, "x2": 3, "y2": 4}]') == [two]
+    with pytest.raises(desktopctl.DesktopError, match="needs x1 y1 x2 y2"):
+        screenctl.parse("curve 10 20")
+    with pytest.raises(desktopctl.DesktopError, match="make several"):
+        screenctl.parse("curve " + " ".join(["1 2"] * 201))
+
+
+def test_a_stroke_outside_the_window_never_begins(screen):
+    screenctl.capture("Notes")
+    out = screenctl.desktop_do("Notes", "curve 100 100 5000 100 200 200", look_after=False)
+    assert "Done before it: nothing" in out and not [e for e in screen.events if e[0] == "down"]
+
+
+def test_the_button_is_let_go_when_you_stop_a_stroke(screen):
+    screenctl.capture("Notes")
+    real = screen.drag_to
+
+    def drag_to(x, y):
+        real(x, y)
+        if len([e for e in screen.events if e[0] == "drag"]) == 5:
+            screenctl.stop("you pressed Esc twice")
+
+    screen.drag_to = drag_to
+    out = screenctl.desktop_do("Notes", "curve 100 100 600 100 600 400 100 400", look_after=False)
+    pointer = [e[0] for e in screen.events if e[0] in ("down", "drag", "up")]
+    assert "you pressed Esc twice" in out and pointer == ["down", *["drag"] * 5, "up"]

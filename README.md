@@ -637,27 +637,35 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   tune each watch.
 - **Apps.** Argus can operate native desktop apps the way it operates the browser: read a window's controls, click,
   type, press keys, pick menu items and take screenshots (macOS and Windows; basic Linux). It's off until you turn it
-  on, and each action asks you first. On a Mac, **Set up** in Settings → Desktop apps asks macOS for everything Argus
-  needs (Accessibility, Automation, Screen Recording, your Documents, Desktop and Downloads) in one go. After that,
-  ordinary steps run without asking. Anything that sends, buys, pays, deletes or publishes still asks. Terminals,
-  system settings, password managers and Argus itself are always blocked.
+  on. On a Mac, **Set up** in Settings → Desktop apps asks macOS for everything Argus needs (Accessibility, Automation,
+  Screen Recording, your Documents, Desktop and Downloads) in one go. After that it works on its own: steps in your
+  apps don't ask. Anything that sends, buys, pays, deletes or publishes still does, and so does a script that can reach
+  your files, other programs or the internet. If you'd rather be asked each time, turn on **Ask before each step**.
+  Terminals, system settings, password managers and Argus itself are always blocked.
 - **Quick.** Argus sends the window along with your request and runs each step as the model writes it, so a small job
   takes seconds. It reads the app's own menus and shortcuts, so it can work in apps nobody taught it, and in apps that
   draw their own window (3D, photo, video, games) it reads the words in a picture of it, on your computer. "Scroll down",
   "next tab" or "open Safari" need no model at all. This works best with Claude; pick the model in Settings → Desktop
   apps. Small local models such as qwen3:4b are too slow for it. To see it, run `argus bench apps`: eight everyday jobs
   in Calculator, Finder, TextEdit, Numbers, Preview and a web page, timed and checked, on invented files (macOS).
+- **Hey Argus** (Mac app). Say "Hey Argus" and what you want, in any app, even a full-screen one. A small pill opens at
+  the top of the screen, around the notch if your Mac has one. It shows your words while you speak, then the app Argus
+  works in and each step, and it tells you how it's going. The app itself gets a frame, a pointer and a short note on
+  what is happening, so you can watch the work. Point at the pill for the details. To end it, say "stop", press Esc
+  twice or use the pill's stop button. You switch this on with one click. The microphone then stays on while Argus runs
+  (macOS shows its orange dot); the listening happens on this Mac, and no sound is kept or sent. **Say how it's going**
+  in Settings → Voice switches the spoken updates off.
 - **Screen and pointer.** For apps that draw their own interface (photo, video and sound editors, design tools,
-  games), Argus can also look at the window and click, drag, scroll and type at positions in it, several steps per AI
-  call. It reads controls first and looks only when that isn't enough. Move the mouse or press Esc twice and it stops
-  at once; buttons that send, buy, delete or publish always ask, even inside a batch; before each click it checks
-  that the spot belongs to the app you approved. The model you chat with gets the pictures, so it has to be one that
+  games), Argus can also look at the window and click, drag, draw, scroll and type at positions in it, several steps per
+  AI call. It reads controls first and looks only when that isn't enough. Use your mouse and it waits, then goes on; if
+  the screen locks, it waits until you unlock it; press Esc twice and it stops. Buttons that send, buy, delete or publish
+  always ask, even inside a batch; before each click it checks that the spot belongs to the app you approved. The model you chat with gets the pictures, so it has to be one that
   can see: Claude, or an API model with vision. Off by default, separately from app control (Settings → Desktop apps).
 - **Ask from any app.** In the desktop app, press ⌘⇧Space (Ctrl+Alt+Space on Windows) over any app and a small Argus
   bar opens on top of it. **Show me** points at what to click, one step at a time, with a pointer, rings, arrows and
   a caption drawn over the app; click where it points and the next step appears. It never touches anything. **Do it**
-  does the task with the screen and pointer tools, and you see a ring where each click lands. Approvals appear in the
-  bar, Stop is one click away, and the bar steps aside while Argus works. The drawing layer lets your clicks through
+  does the task and shows you each step as it works. Approvals appear in the bar, Stop is one click away, and the bar
+  steps aside while Argus works. The drawing layer lets your clicks through
   and is left out of screenshots. Change the shortcut or turn the drawing off in Settings → Desktop apps.
 
 Agents can use this too: `start_goal`, `goal_status`, `watch_create`, `watch_alerts`, `evidence_for`, `check_claims`,
@@ -1140,6 +1148,17 @@ argus/
   vectors.py        semantic memory: the vector index and hybrid search over everything
   briefing.py       daily and weekly briefing, meeting prep, free time and deadlines
   desktopctl.py     operating native desktop apps (Accessibility / UI Automation), with its guards
+  macax.py          the Mac side of it: windows, menus, fields, files and saving through Accessibility
+  screenctl.py      seeing a window, and the pointer and keyboard: clicks, strokes, typing, waiting while you're busy
+  pilot.py          quick work in apps: the window goes with your request, each step runs as it's written
+  eyes.py           reads the words in a picture of a window, on this computer
+  overlay.py        what you see of the work: the frame, the pointer, the steps
+  companion.py      the desktop app's bar, drawing windows and shortcut
+  island.py         the pill at the top of the screen (island_mac.py: its window, at the notch)
+  voice.py          speech to text, and which model does it
+  ears.py           "Hey Argus": listening on this Mac, speaking, and hearing you while it speaks
+  bridges.py        media tools, creative-app scripts and project commands
+  plans.py          a plan before longer work in apps
   drive.py          Drive: one index over reports, documents and attachments
   keyagent.py       shares the unlocked data key with Argus's own processes (one keychain prompt per launch)
   mcp_server.py     MCP server for Claude Code
@@ -1157,7 +1176,7 @@ docs/               architecture guide, remote access guide, logo, screenshots
 .github/            CI (tests on macOS, Linux and Windows), desktop app releases, issue and PR templates
 packaging/          desktop app build: PyInstaller recipe, Windows installer, icons, smoke test
 llms.txt            a short summary of Argus for AI assistants and search tools
-tests/              325 security, behaviour and web tests
+tests/              1,200 security, behaviour and web tests
 ```
 
 ---
