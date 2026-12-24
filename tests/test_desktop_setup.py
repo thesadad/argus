@@ -1,10 +1,16 @@
 """Getting desktop control set up: the right place to switch it on, macOS permissions, opening files, the build."""
 
 import importlib.util
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
 from argus import desktopctl, screenctl
+from argus.webapp import server
 
 from test_outcomes import FakeDesk, desk  # noqa: F401  (fixture)
 from test_webapp import H, login, web  # noqa: F401  (fixture)
@@ -153,3 +159,19 @@ def test_mac_menus_match_loosely_and_list_what_exists(monkeypatch):
         raise AssertionError("should not find Print")
     except macax.AXFail as e:
         assert "Open…" in str(e) and "the File menu" in str(e)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+@pytest.mark.parametrize("app, set_up, allowed, button", [
+    (True, False, False, True), (True, True, False, True), (True, True, True, False),  # the Mac app: until everything is allowed
+    (False, False, False, True), (False, True, False, False)])  # in a browser: once, then each switch by itself
+def test_set_up_stays_within_reach_until_everything_is_allowed(app, set_up, allowed, button):
+    page = (Path(server.__file__).parent / "static" / "autopilot.js").read_text(encoding="utf-8")
+    card = page[page.index("const AP_ACCESS"):page.index("/* Check setup")]
+    data = {"platform": "macos", "set_up": set_up, "host_app": "Argus", "access": dict.fromkeys(("accessibility", "automation", "screen", "files"), allowed)}
+    out = subprocess.run(["node", "-e", f"""
+        const S = {{ state: {{ desktop: {json.dumps(app)} }} }}, texts = [], window = {{ openSetup() {{}} }}, setTimeout = () => {{}};
+        const h = (tag, attrs, ...kids) => {{ if (tag === "button") texts.push(kids.join("")); return {{ dataset: {{}}, append() {{}} }}; }};
+        {card}
+        apAccess({json.dumps(data)}); console.log(JSON.stringify(texts));"""], capture_output=True, text=True, timeout=20)
+    assert ("Set up" in json.loads(out.stdout)) is button, out.stderr

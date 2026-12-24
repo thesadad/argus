@@ -721,7 +721,7 @@ function apAccess(d) {
       h("div", { class: "grow" }, h("b", { text: d.set_up ? "Almost set up" : "Set up once" }),
         h("small", { class: "muted", text: d.set_up ? `Turn on ${d.host_app} for the ones below in System Settings. If it isn't listed, press + and add it.`
           : "Argus asks macOS for everything it needs in one go. Answer each question once, and Argus works in your apps without asking each step." })),
-      d.set_up ? null : h("button", { class: "btn primary", onclick: (e) => setup(e.currentTarget) }, "Set up")),
+      d.set_up && !S.state.desktop ? null : h("button", { class: "btn primary", onclick: (e) => setup(e.currentTarget) }, "Set up")), // the Mac app's set-up goes on where it's needed
     ...AP_ACCESS.map(([k, name, why]) => h("div", { class: "ap-access-row" },
       h("span", { class: "ap-dot " + (a[k] === true ? "ok" : a[k] === false ? "no" : "") }),
       h("div", { class: "grow" }, h("b", { text: name }), h("small", { class: "muted", text: why })),
