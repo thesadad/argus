@@ -6,6 +6,9 @@ notices that somebody speaks; only then the small speech model on this computer 
 If it didn't, the sound is forgotten a few seconds later. If it did, the best speech model on this computer writes down
 what follows. Nothing is stored, and no sound leaves this computer. macOS shows its orange dot while this is on.
 
+It learns how you say it, if you like (Lesson): three times "Hey Argus" and one sentence, and from then on it knows how well your
+voice fits. Two numbers and how the models write your "Argus" are kept, never the sound.
+
 Without "Hey Argus" it only understands: your answer when Argus has just asked you something, and "stop" while it works or
 speaks. While Argus speaks, its own voice is taken out of what the microphone hears (Echo), so you can always cut in.
 
@@ -50,7 +53,10 @@ _NO = re.compile(r"^\W*(?:no|nope|don'?t|do not|not now|never ?mind|cancel|wait)
 
 
 _cv = threading.Condition()
-_ON: dict = {"mic": None, "ear": None, "thread": None, "busy": False, "awake": None, "now": lambda: 0}
+_ON: dict = {"mic": None, "ear": None, "thread": None, "busy": False, "awake": None, "now": lambda: 0, "lesson": False}
+# What it has learned about how you say "Hey Argus" (Lesson): how well it must fit at least, and how the models write it. `close`: the
+# small model doesn't get your voice, so the best one listens as well.
+_YOURS: dict = {"limit": LIMIT, "sure": SURE, "names": (), "close": False}
 
 
 def busy(on: bool) -> None:
@@ -107,7 +113,11 @@ def fit(samples, name: str = "base") -> float:
     e = voice._engine(name)
     m = e["model"]
     with e["lock"]:
-        return voice.begins(m, WAKE, m.encode(pad_or_trim(m.feature_extractor(samples, chunk_length=30), 3000)))
+        return voice.begins(m, _wake(), m.encode(pad_or_trim(m.feature_extractor(samples, chunk_length=30), 3000)))
+
+
+def _wake() -> tuple[str, ...]:
+    return (*WAKE, *(f" Hey {n}" for n in _YOURS["names"]))
 
 
 class Echo:
@@ -230,7 +240,7 @@ def judge(samples) -> tuple[float, float]:
     m = e["model"]
     with e["lock"]:
         heard = m.encode(pad_or_trim(m.feature_extractor(samples, chunk_length=30), 3000))
-        return voice.begins(m, WAKE, heard), voice.begins(m, STOP, heard)
+        return voice.begins(m, _wake(), heard), voice.begins(m, STOP, heard)
 
 
 def _aside(fn) -> None:
@@ -374,7 +384,7 @@ class Listener:
         if self.looks and (self.since(self.seg) >= self.looks[0] or ended):
             while self.looks and (self.since(self.seg) >= self.looks[0] or ended):
                 self.looks.pop(0)
-            if self.fits(self.cut(self.seg, self.seg + int(START * RATE))) > LIMIT:
+            if self.fits(self.cut(self.seg, self.seg + int(START * RATE))) > _YOURS["limit"]:
                 self._take(self.seg, True)
                 return
         if ended and (self.busy or self.speaking):  # while Argus works or speaks, "stop" is enough
@@ -387,11 +397,16 @@ class Listener:
                     return
             if long < (6 if self.speaking else 1.8) and not self.judging:
                 self._judge()
+        elif ended and _YOURS["close"]:
+            self.talk = False
+            if not self.judging:
+                self._judge()
 
     def _judge(self) -> None:
         """Somebody said something, and the small model made nothing of it: over Argus' voice, words come out rough. The best
         model listens again, on the side."""
         self.judging, seg, speaking, sound = True, self.seg, self.speaking, self.cut(self.seg, self.seg + int(START * RATE))
+        alone = not (self.busy or speaking)
 
         def go():
             hey = stop = 0.0
@@ -403,9 +418,9 @@ class Listener:
                 self.judging = False
                 if self.start is not None:  # you've said "Hey Argus" meanwhile
                     return
-                if stop > (0.15 if speaking else 0.4):
+                if stop > (0.15 if speaking else 0.4) and not alone:
                     self.tell("stop")
-                elif speaking and hey > 0.03:
+                elif speaking and hey > 0.03 or _YOURS["close"] and hey > _YOURS["sure"]:
                     self._take(seg, True)
                     self.certain = True
         self.aside(go)
@@ -466,7 +481,7 @@ class Listener:
                     text = ""
                 text = text[:1].upper() + text[1:]
                 mine.update(got, text=text, stop=voice.is_stop(text), open=voice.unfinished(text), ready=True, again=bool(_AGAIN.match(got["text"])),
-                            wrong=called and not certain and got.get("begins", 1) < SURE)  # the best model has the last word on "Hey Argus"
+                            wrong=called and not certain and got.get("begins", 1) < _YOURS["sure"])  # the best model has the last word on "Hey Argus"
             except Exception as e:  # noqa: BLE001 - tell you, and go on listening
                 mine.update(ready=True, failed=f"{type(e).__name__}: {str(e)[:200]}")
         self.aside(go)
@@ -497,6 +512,218 @@ class Listener:
                 self.tell("answer", yes=yes, text=text, rest=rest if len(rest.split()) > 2 else "", language=said.get("language", ""))
             else:
                 self.tell("request", text=text, language=said.get("language", ""), question=question)
+
+
+# --------------------------------------------------------------------------- learning your voice
+
+class Lesson(Listener):
+    """Teach Argus your voice (the set-up, or Settings → Voice): you say "Hey Argus" three times and then a whole sentence, which shows
+    whether it understands you. Nothing you say here is a request. The page asks for state() several times a second; when it
+    stops asking, the lesson is over (_listen)."""
+
+    NEED, MOST = 3, 8  # so many good ones; after so many tries it makes do with what it has
+    FLOOR, SOFT = 0.02, 0.025  # the limits never go below these (measured: below, "Hey August" and the like would call Argus too)
+    FAINT = 0.004  # quieter than this, the microphone is too far away or turned down
+
+    def __init__(self, **how):
+        super().__init__(tell=lambda *_, **__: None, state=lambda **__: None, **how)
+        self.step, self.good, self.tries, self.said, self.asked = "name", [], 0, None, time.time()
+        self.thinking, self.level, self.deaf, self.first = False, 0.0, 0, 0
+        self.queued: collections.deque = collections.deque()  # what you said and it hasn't looked at yet: (sound, step)
+        self.marks = 0  # so the page can tell a new answer from the last one
+
+    def yours(self) -> bool:
+        return self.talk
+
+    def says(self, said, at: int) -> None:  # its own voice isn't taken out here: it just doesn't listen while it speaks
+        self.speaking = True
+
+    def feed(self, block) -> None:
+        with self.lock:
+            if self.speaking:
+                self.deaf, self.talk = self.pos + int(0.4 * RATE), False
+            self.level = max(float((block ** 2).mean() ** 0.5), self.level * 0.8)
+            self._feed(block)
+
+    def _feed(self, block, somebody: bool = True) -> None:
+        self.sound.append((self.pos, block))
+        self.pos += len(block)
+        while self.sound and self.sound[0][0] + BLOCK < self.pos - 16 * RATE:
+            self.sound.popleft()
+        p = self.vad(block)
+        if self.pos < self.deaf or self.step == "done":
+            self.talk = False
+            return
+        if p > 0.5 and not self.talk:
+            self.talk, self.first = True, max(self.deaf, self.pos - BLOCK - 3200)
+        if p > 0.35:
+            self.last = self.pos
+        if self.talk and (self.since(self.last) > (0.6 if self.step == "name" else 1.0) or self.since(self.first) > 12):
+            self.talk = False
+            self.queued.append((self.cut(self.first, self.last + RATE // 4), self.step))
+            if not self.thinking:
+                self.thinking = True
+                self.aside(self._think)
+
+    def _think(self) -> None:
+        """What you said, one after the other: each takes a second or two, and you may already say the next one."""
+        while True:
+            with self.lock:
+                if not self.queued:
+                    self.thinking = False
+                    return
+                sound, step = self.queued.popleft()
+            if step != self.step and len(sound) < 1.8 * RATE:  # one "Hey Argus" more than it needed
+                continue
+            try:
+                (self._name if self.step == "name" else self._sentence)(sound)
+            except Exception as e:  # noqa: BLE001 - say so, and go on
+                self._mark(False, f"{type(e).__name__}: {str(e)[:160]}")
+
+    def _mark(self, ok: bool, why: str = "", text: str = "") -> None:
+        self.marks += 1
+        self.said = {"n": self.marks, "ok": ok, "why": why, "text": text}
+
+    def _name(self, sound) -> None:
+        import numpy as np
+
+        got = self.hear(sound, prefix=_BEGAN)
+        if not got.get("speech", 1):  # a cough, a door
+            return
+        small, best = self.fits(sound[:int(START * RATE)]), float(got.get("begins", 0))
+        wrote = [self.hear(sound, m).get("text", "") for m in ("base", "")]
+        names = [n for n in map(_name_in, wrote) if n]
+        called = any(_CALLED.match(t) and _HEY_FIRST.match(t) for t in wrote)
+        self.tries += 1
+        loud = float(np.sqrt(np.mean(np.sort(sound ** 2)[len(sound) // 2:])))
+        if len(sound) > 3.2 * RATE:
+            self._mark(False, "Only “Hey Argus” for now, please.")
+        elif not (called or names or small > self.FLOOR or best > self.SOFT):
+            other = next((t for t in reversed(wrote) if t), "")
+            self._mark(False, f"I heard “{other.strip(' .!?')}”. Once more: “Hey Argus”." if other else "I didn’t catch that. Once more, a little louder.")
+        else:
+            self.good.append({"sound": sound, "best": best, "names": names, "loud": loud})
+            self._mark(True, "You sound very quiet. Come a bit closer to the Mac, or turn up the input volume in System Settings → Sound."
+                       if loud < self.FAINT else "")
+            chime()
+        if len(self.good) >= self.NEED or self.tries >= self.MOST and self.good:
+            self._learn()
+            self.step = "sentence"
+        elif self.tries >= self.MOST:
+            self.tries = 0
+            self._mark(False, "I can’t make out “Hey Argus” yet. A quieter room or another microphone may help: System Settings → Sound → Input.")
+
+    def _learn(self) -> None:
+        """How the models write your "Argus" (what came up twice, or fits better than the usual), and how well it fits then."""
+        names = collections.Counter(n for g in self.good for n in set(g["names"]))
+        _YOURS.update(names=tuple(n for n, k in names.most_common(3) if k > 1))
+        fits = sorted(self.fits(g["sound"][:int(START * RATE)]) for g in self.good)
+        best = sorted(g["best"] for g in self.good)
+        # Half as good as the weakest try is still you; a try that failed altogether doesn't count when the others were fine.
+        low = fits[1] if len(fits) > 2 and fits[0] < 0.1 * fits[1] else fits[0]
+        _YOURS.update(limit=round(min(LIMIT, max(self.FLOOR, low / 2)), 4), sure=round(min(SURE, max(self.SOFT, best[0] / 2)), 4),
+                      close=low < self.FLOOR)
+        self.good = [{k: v for k, v in g.items() if k != "sound"} for g in self.good]  # the sound is forgotten
+
+    def _sentence(self, sound) -> None:
+        got = self.hear(sound, prefix=_BEGAN)
+        small, best = self.fits(sound[:int(START * RATE)]), float(got.get("begins", 0))
+        text = " ".join(_wish(got.get("text", ""), True).split())
+        text = text[:1].upper() + text[1:]
+        if not got.get("speech", 1):
+            return
+        if small <= _YOURS["limit"] and best < _YOURS["sure"]:
+            self._mark(False, "Begin with “Hey Argus”, and then what you want.")
+        elif not text:
+            self._mark(False, "And now “Hey Argus” together with what you want, in one breath.")
+        else:
+            if small <= _YOURS["limit"]:
+                _YOURS.update(limit=round(max(self.FLOOR, small / 2), 4), close=_YOURS["close"] or small < self.FLOOR)
+            self._mark(True, "", text)
+            self.text = text
+
+    def right(self) -> None:
+        """You say it understood you: keep what it learned."""
+        if self.step == "sentence":
+            self.step = "done"
+            voice.teach({**{k: _YOURS[k] for k in ("limit", "sure", "close")}, "names": list(_YOURS["names"]), "at": int(time.time())})
+
+    def show(self) -> dict:
+        return {"step": self.step, "good": min(len(self.good), self.NEED), "need": self.NEED, "talking": self.talk, "thinking": self.thinking,
+                "level": round(min(1.0, (self.level / 0.06) ** 0.6), 2), "said": self.said}
+
+
+_HEY_FIRST = re.compile(rf"^\W*{_HEY}", re.I)
+
+
+def _name_in(text: str) -> str:
+    """How your "Argus" was written, if it isn't one of the usual ways: "Hey Arghus." -> "Arghus". "" for something else."""
+    from difflib import SequenceMatcher
+
+    m = re.match(r"^\W*(?:hey|hi|hay|ok|okay|he|a)\W+([\w' ]{3,20}?)\W*$", text or "", re.I)
+    if not m or re.fullmatch(_ARGUS, m[1] + " ", re.I):
+        return ""
+    plain = re.sub(r"[^a-z]", "", m[1].lower())
+    return m[1].strip() if len(m[1].split()) < 4 and SequenceMatcher(None, "argus", plain).ratio() >= 0.6 else ""
+
+
+def lesson(what: str = "") -> dict:
+    """The lesson, as the page sees it. "start", "right" (that's what I said), "again" (the sentence once more), "end", "forget"
+    (back to how it was before the first lesson)."""
+    ear = _ON["ear"]
+    if what == "start":
+        if (cant := supported()):
+            raise voice.VoiceError(cant)
+        _YOURS.update(limit=LIMIT, sure=SURE, names=(), close=False)
+        _ON["lesson"] = True
+        hush()
+        if voice.settings()["wake"]:
+            sync()
+            _ears()
+        else:
+            voice.save_settings({"wake": True})  # which starts listening
+        voice.ready()
+    elif what in ("end", "forget"):
+        if what == "forget":
+            voice.teach(None)
+        _ON["lesson"] = False
+        _learned()
+        _ears()
+    elif isinstance(ear, Lesson):
+        if what == "right":
+            ear.right()
+            if ear.step == "done":  # from now on it listens for you as usual, and as it learned
+                _ON["lesson"] = False
+                _learned()
+                _ears()
+        elif what == "again":
+            ear.said = None
+    ear = _ON["ear"]
+    out = {"on": island.S["on"], "problem": island.S["problem"], "locked": island.S["locked"], "speaking": island.S["speaking"],
+           "allowed": allowed(), "taught": voice.settings()["taught"]}
+    if isinstance(ear, Lesson):
+        ear.asked = time.time()
+        out.update(ear.show())
+    return out
+
+
+def _ears() -> None:
+    """The right pair of ears for now: the ones for a lesson, or the ones that wait for "Hey Argus"."""
+    old = _ON["ear"]
+    if old is None or isinstance(old, Lesson) == _ON["lesson"]:
+        return
+    new = Lesson() if _ON["lesson"] else Listener(tell=_heard)
+    new.busy, new.pos, new.speaking = _ON["busy"], old.pos, old.speaking
+    new.last = new.seg = old.pos
+    old.forget()
+    _ON["ear"] = new
+
+
+def _learned() -> None:
+    """Use what was learned about your voice."""
+    t = voice.settings()["taught"] or {}
+    _YOURS.update(limit=min(LIMIT, max(Lesson.FLOOR, float(t.get("limit", LIMIT)))), sure=min(SURE, max(Lesson.SOFT, float(t.get("sure", SURE)))),
+                  names=tuple(str(n)[:24] for n in t.get("names", ())[:3]), close=bool(t.get("close")))
 
 
 # --------------------------------------------------------------------------- the microphone (macOS)
@@ -619,6 +846,22 @@ def allowed() -> str:
         return {3: "yes", 0: "ask"}.get(int(said), "no")
     except Exception:  # noqa: BLE001 - can't tell: starting it will show
         return "ask"
+
+
+def ask() -> bool | None:
+    """Have macOS ask whether Argus may use the microphone, and wait for your answer."""
+    from .desktopctl import may_prompt
+
+    if allowed() != "ask" or not may_prompt():
+        return {"yes": True, "no": False}.get(allowed())
+    import objc
+
+    objc.registerMetaDataForSelector(b"AVCaptureDevice", b"requestAccessForMediaType:completionHandler:", {"arguments": {3: {"callable": {
+        "retval": {"type": b"v"}, "arguments": {0: {"type": b"^v"}, 1: {"type": b"Z"}}}}}})
+    done = threading.Event()
+    objc.lookUpClass("AVCaptureDevice").requestAccessForMediaType_completionHandler_("soun", lambda yes: done.set())
+    done.wait(120)
+    return {"yes": True, "no": False}.get(allowed())
 
 
 # --------------------------------------------------------------------------- on and off
@@ -745,9 +988,15 @@ def _listen() -> None:
         if not voice.on_disk("base"):
             island.put(problem="Getting the speech model (140 MB). “Hey Argus” works once it's here.")
         voice.PINNED.add("base")
-        ear = _ON["ear"] = Listener(tell=_heard)
+        if not _ON["lesson"]:
+            _learned()
+        ear = _ON["ear"] = Lesson() if _ON["lesson"] else Listener(tell=_heard)
         ear.busy = _ON["busy"]
-        _ON["now"] = lambda: ear.pos + ear.todo + blocks.qsize() * 3 * BLOCK  # how far the sound has come, never too far
+
+        def now() -> int:  # how far the sound has come, never too far
+            e = _ON["ear"] or ear
+            return e.pos + e.todo + blocks.qsize() * 3 * BLOCK
+        _ON["now"] = now
         voice._engine("base")
         fit(ear.cut(0))  # the first time is slow: not when you call
         mic = _ON["mic"] = Mic(take)
@@ -758,6 +1007,10 @@ def _listen() -> None:
         island.put(on=False, problem=f"The microphone didn't start: {str(e)[:200]}")
         return
     while _ON["thread"] is me:
+        ear = _ON["ear"] or ear
+        if isinstance(ear, Lesson) and time.time() - ear.asked > 12:  # you closed the lesson's page
+            lesson("end")
+            continue
         if _locked():
             _pause(mic, ear, blocks)
             continue

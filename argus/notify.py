@@ -72,6 +72,34 @@ def _mac(title: str, message: str) -> bool:
     return True
 
 
+def allowed(ask: bool = False) -> bool | None:
+    """Whether macOS shows notifications from Argus: True, False, or None when it hasn't been asked (or this isn't the Mac app).
+    With `ask`, macOS asks you now and this waits for your answer."""
+    if sys.platform != "darwin" or not _in_app_bundle():
+        return None
+    try:
+        import UserNotifications as UN
+
+        center, got, done = UN.UNUserNotificationCenter.currentNotificationCenter(), {}, threading.Event()
+
+        def know(settings) -> None:
+            got["is"] = int(settings.authorizationStatus())
+            done.set()
+        center.getNotificationSettingsWithCompletionHandler_(know)
+        done.wait(3)
+        if got.get("is") == 0 and ask and not os.environ.get("ARGUS_NO_OS_PROMPTS"):
+            done.clear()
+
+            def said(granted, _error) -> None:
+                got["is"] = 2 if granted else 1
+                done.set()
+            center.requestAuthorizationWithOptions_completionHandler_(UN.UNAuthorizationOptionAlert | UN.UNAuthorizationOptionSound, said)
+            done.wait(120)
+        return {0: None, 1: False}.get(got.get("is", 0), True)
+    except Exception:  # noqa: BLE001 - can't tell
+        return None
+
+
 def post_native(title: str, message: str, wait: float = 0.0) -> bool:
     """Post from inside Argus.app. The first time, macOS asks you once whether Argus may send notifications."""
     import UserNotifications as UN

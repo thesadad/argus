@@ -341,7 +341,15 @@ function renderWelcome() {
   $("suggestions").replaceChildren(...sug.map(([ic, t, sub, prompt]) => h("button", { class: "suggestion", onclick: () => {
     if (prompt.startsWith("__deep__")) { setDeep(true); prompt = prompt.slice(8); } $("input").value = prompt; autosize(); send(); } },
     icon(ic), h("div", {}, h("b", { text: t }), h("span", { text: sub })))));
-  if (S.state.desktop && !guest) wakeCard();
+  $("setupCard")?.remove();
+  if (S.state.desktop && !guest) S.state.setup ? setupCard() : wakeCard();
+}
+// The Mac app, while the one set-up isn't finished.
+function setupCard() {
+  $("wakeCard")?.remove();
+  $("suggestions").after(h("div", { class: "wake-card", id: "setupCard" }, icon("mic"), h("div", { class: "grow" }, h("b", { text: "Set up Argus on this Mac" }),
+    h("span", { text: "Let it use your apps, and teach it how you say “Hey Argus”. It takes about two minutes, once." })),
+    h("button", { class: "btn primary", onclick: () => window.openSetup("card") }, "Set up")));
 }
 // The Mac app, until you've decided: "Hey Argus" with one click.
 async function wakeCard() {
@@ -767,7 +775,7 @@ function openOnboarding() {
     box.append(h("h2", { text: S.brain ? "Connect a brain" : "Choose Argus's brain" }),
       h("p", { class: "sub", text: "You sign in yourself, on the provider's own page. Argus never sees your password." }));
     const flow = h("div", { class: "flow hidden" });
-    const done = async (msg) => { toast(msg); await loadState(); close(); };
+    const done = async (msg) => { toast(msg); await loadState(); close(); if (S.state.setup === "first") window.openSetup(); };
     const card = (ic, title, sub, badge, fn, active) => h("button", { class: "brain-card" + (active ? " active" : ""), onclick: fn },
       badge ? h("span", { class: "badge", text: badge }) : null, h("div", { class: "logo-box" }, icon(ic)), h("b", { text: title }), h("span", { text: sub }));
     const has = (pred) => S.state.brains.some(pred);
@@ -1000,7 +1008,7 @@ window.updateBar = updateBar;
   else showWelcome(true);
   const was = S.state.desktop ? await api("/api/resume", { method: "POST" }) : {}; // macOS closed Argus to give it a permission
   if (was.text) { if (was.conversation_id) await openConv(was.conversation_id); toast("macOS allows it now. Going on with your request"); $("input").value = was.text; send(); }
-  const needBrain = () => { if (!S.brain || !S.state.brain_chosen) openOnboarding(); };
+  const needBrain = () => { if (!S.brain || !S.state.brain_chosen) openOnboarding(); else if (S.state.setup === "first" && !was.text) window.openSetup(); };
   let skipped = false; try { skipped = sessionStorage.getItem("argus-skip-pw") === "1"; } catch (_) {}
   const owner = (S.state.me || { role: "owner" }).role === "owner";  // people the owner invited use the owner's brain and password setup
   if (!owner) {} else if (!S.state.password_chosen && !skipped) openPasswordSetup(needBrain); else needBrain();

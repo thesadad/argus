@@ -34,6 +34,7 @@ from . import runtime, skills
 # wake: listen for "Hey Argus" (None: you haven't been asked yet). updates: say out loud what it's doing then.
 DEFAULTS = {"stt": "auto", "speak": False, "voice": "", "rate": 1.0, "local_model": "auto", "language": "",
             "live_model": "gpt-realtime-2.1", "live_voice": "marin", "wake": None, "updates": True,
+            "taught": None,  # what a lesson learned about how you say "Hey Argus" (ears.Lesson): numbers and spellings, no sound
             "stays": False}  # wake: None until you've decided about "Hey Argus"; stays: you know that Argus runs on without its window
 STT_CHOICES = ("auto", "local", "cloud")
 # Where each model comes from, best source first, and the megabytes to download.
@@ -110,6 +111,11 @@ def save_settings(patch: dict) -> dict:
         except Exception:  # noqa: BLE001 - a listener that fails must not undo your choice
             pass
     return settings()
+
+
+def teach(learned: dict | None) -> None:
+    """Keep what the lesson learned about your voice; None: forget it."""
+    skills.store().put("voice_settings", {**settings(), "taught": learned, "v": 2})
 
 
 def _load_error() -> Exception | None:
@@ -394,15 +400,22 @@ def begins(m, phrases, heard) -> float:
     return best
 
 
+# What the best model reads before it listens: four of your apps in each. It takes in about 220 tokens, so 40 names just fit.
+_SAID = ("Open {} and draw a cat.", "Did you like {}?", "I wrote a letter with {} yesterday.", "Please close {}.", "She uses {} at work.",
+         "Go to {} and look for the numbers.")
+
+
 def _app_names(model: str, language: str) -> str:
-    """How your apps are spelled, for the best model to go by: "open Critter" becomes "open Krita". The small ones glue words together
-    when they're told ("OpenKrita"), and Bangla came out in Latin letters."""
+    """How your apps are spelled, for the best model to go by: "open Critter" becomes "open Krita". In whole sentences, each a different
+    one: after a bare list it wrote down an accent like a list ("OpenBlenderRound, DrawLiuMessy"), and when they were all alike it
+    repeated them. The small models glue words together when they're told ("OpenKrita"), and Bangla came out in Latin letters."""
     if model != "large" or language not in ("en", "de", "es", "fr", "it", "nl", "pt"):
         return ""
     from . import desktopctl
 
-    names = _quietly(desktopctl.own_apps)
-    return f"{', '.join(names)}." if names else ""
+    names = _quietly(desktopctl.own_apps) or []
+    fours = [names[i:i + 4] for i in range(0, len(names), 4)]
+    return " ".join(_SAID[i % len(_SAID)].format(" and ".join([", ".join(four[:-1])] * bool(four[1:]) + four[-1:])) for i, four in enumerate(fours))
 
 
 def _short_command(text: str) -> bool:
@@ -438,7 +451,7 @@ def hear(samples, model: str = "", prefix: str = "", cfg: dict | None = None, wa
                 if not wanted():
                     return {"text": "", "language": "", "sure": 0.0, "skipped": True, **out}
                 lang = cfg["language"] or _which_language(e["model"], said)
-                segs = list(e["model"].transcribe(said, language=lang, beam_size=1, prefix=prefix or None,
+                segs = list(e["model"].transcribe(said, language=lang, beam_size=5 if name == "large" else 1, prefix=prefix or None,
                                                   initial_prompt=_app_names(name, lang) or None, condition_on_previous_text=False, without_timestamps=len(said) < 28 * RATE)[0])
                 if prefix and len(said) < 28 * RATE and e["model"].heard[1] is not None:
                     out["begins"] = begins(e["model"], (prefix.rstrip(",. "),), e["model"].heard[1])

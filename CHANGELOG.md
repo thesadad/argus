@@ -13,6 +13,13 @@ include breaking changes.
   while it speaks, and "stop" stops it. One click switches this on. The microphone then stays on while Argus runs
   (macOS shows its orange dot), but not while the screen is locked. The listening happens on this Mac, and no sound is
   kept or sent. Closing Argus' window keeps it running. Settings → Voice.
+- **One set-up for everything (Mac app).** It opens by itself the first time, and later from Settings → Desktop apps →
+  **Set up**. One click, and macOS asks for everything Argus needs, one after the other. For what needs a switch in System
+  Settings, Argus opens the right page, waits until you've turned it on, and opens the next one.
+- **Argus learns how you say "Hey Argus".** You say it three times and then one sentence, and see what Argus understood.
+  After that it knows how well your voice fits, which helps with an accent it hardly noticed before. It keeps a few
+  numbers and how it wrote its own name, never the sound. You can also do it later, or have it forgotten, in Settings →
+  Voice → **Your voice**.
 - **Watch Argus work.** Whenever it works in your apps, the pill shows the app's icon and what it's doing right now
   ("Writing code · 25 lines"), with all steps when you point at it. The app itself gets a frame, a pointer that moves to
   where the work is, and a short note on each step. With "Hey Argus" it also tells you how it's going (**Say how it's
@@ -23,8 +30,11 @@ include breaking changes.
   16 in 100 wrong on all 48. Argus also takes your computer's languages into account instead of guessing one for each
   clip, and lets you finish: a short pause in the middle of a sentence no longer ends it.
 - **It knows how your apps are called.** The names of the apps on your Mac go along with the sound, so "open Critter" is
-  Krita (17 of 18 names right in a test with synthetic voices, 13 before), and a name that's only just missed, spoken or
+  Krita (16 of 18 names right in a test with synthetic voices, 13 before), and a name that's only just missed, spoken or
   typed ("in Oinkscape"), still finds its app.
+- **Better with an accent.** Argus weighs several ways to write a sentence before it picks one. With the two synthetic
+  voices that were hardest to understand, one speaking Bangla English and one Indian English, it got 18 in 100 words
+  wrong instead of 30.
 - **A drawing is looked at before it's opened.** When Argus writes a drawing (SVG), it gets a picture of it (Mac), which you see
   in the chat as well, puts right what doesn't match your request, and only then opens it in the app you named. The
   corrected drawing takes the first one's place; a file of yours, or one from an earlier request, is never replaced.

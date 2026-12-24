@@ -1388,7 +1388,8 @@ def may_prompt() -> bool:
 
 
 _PANES = {"accessibility": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture", "automation": "Privacy_Automation",
-          "files": "Privacy_FilesAndFolders"}
+          "files": "Privacy_FilesAndFolders", "microphone": "Privacy_Microphone"}
+_OTHER_PANES = {"notifications": "com.apple.Notifications-Settings.extension"}
 FOLDERS = ("Documents", "Desktop", "Downloads")  # macOS asks once for each before an app may read it
 
 
@@ -1509,9 +1510,10 @@ def setup_access() -> dict:
 def open_privacy_pane(which: str) -> None:
     """Open System Settings at Privacy & Security → Accessibility, Screen Recording, Automation or Files and Folders
     (macOS only)."""
-    if sys.platform != "darwin" or which not in _PANES:
+    if sys.platform != "darwin" or which not in {**_PANES, **_OTHER_PANES}:
         raise DesktopError("that settings page only exists on macOS")
-    subprocess.run(["open", f"x-apple.systempreferences:com.apple.preference.security?{_PANES[which]}"],
+    page = _OTHER_PANES.get(which) or f"com.apple.preference.security?{_PANES[which]}"
+    subprocess.run(["open", f"x-apple.systempreferences:{page}"],
                    capture_output=True, timeout=10)
 
 

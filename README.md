@@ -639,8 +639,10 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   tune each watch.
 - **Apps.** Argus can operate native desktop apps the way it operates the browser: read a window's controls, click,
   type, press keys, pick menu items and take screenshots (macOS and Windows; basic Linux). It's off until you turn it
-  on. On a Mac, **Set up** in Settings → Desktop apps asks macOS for everything Argus needs (Accessibility, Automation,
-  Screen Recording, your Documents, Desktop and Downloads) in one go. After that it works on its own: steps in your
+  on. The Mac app does that in one set-up, which opens by itself the first time (later: Settings → Desktop apps → **Set
+  up**): macOS asks for everything Argus needs, one after the other (microphone, notifications, your Documents, Desktop
+  and Downloads, Automation), and Argus opens the two pages in System Settings where you turn on a switch yourself
+  (Accessibility and Screen Recording) and goes on by itself when it's on. After that it works on its own: steps in your
   apps don't ask. Anything that sends, buys, pays, deletes or publishes still does, and so does a script that can reach
   your files, other programs or the internet. If you'd rather be asked each time, turn on **Ask before each step**.
   Terminals, system settings, password managers and Argus itself are always blocked.
@@ -656,7 +658,8 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   what is happening, so you can watch the work. Point at the pill for the details. To end it, say "stop", press Esc
   twice or use the pill's stop button. You switch this on with one click. The microphone then stays on while Argus runs
   (macOS shows its orange dot), but not while the screen is locked: then Argus hears nothing and says nothing, and its
-  answer waits for you. The listening happens on this Mac, and no sound is kept or sent. **Say how it's going** in
+  answer waits for you. The listening happens on this Mac, and no sound is kept or sent. In the set-up (or Settings →
+  Voice → **Your voice**) you can teach Argus how you say it: three times "Hey Argus" and one sentence. **Say how it's going** in
   Settings → Voice switches the spoken updates off.
 - **Screen and pointer.** For apps that draw their own interface (photo, video and sound editors, design tools,
   games), Argus can also look at the window and click, drag, draw, scroll and type at positions in it, several steps per
@@ -1154,6 +1157,7 @@ argus/
   vectors.py        semantic memory: the vector index and hybrid search over everything
   briefing.py       daily and weekly briefing, meeting prep, free time and deadlines
   desktopctl.py     operating native desktop apps (Accessibility / UI Automation), with its guards
+  firstrun.py       the one set-up in the Mac app: what macOS must allow, one after the other
   macax.py          the Mac side of it: windows, menus, fields, files and saving through Accessibility
   screenctl.py      seeing a window, and the pointer and keyboard: clicks, strokes, typing, waiting while you're busy
   pilot.py          quick work in apps: the window goes with your request, each step runs as it's written
@@ -1162,7 +1166,7 @@ argus/
   companion.py      the desktop app's bar, drawing windows and shortcut
   island.py         the pill at the top of the screen (island_mac.py: its window, at the notch)
   voice.py          speech to text, and which model does it
-  ears.py           "Hey Argus": listening on this Mac, speaking, and hearing you while it speaks
+  ears.py           "Hey Argus": listening on this Mac, learning how you say it, speaking, and hearing you while it speaks
   bridges.py        media tools, creative-app scripts and project commands
   plans.py          a plan before longer work in apps
   drive.py          Drive: one index over reports, documents and attachments

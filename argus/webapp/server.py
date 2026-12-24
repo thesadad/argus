@@ -35,7 +35,7 @@ import uvicorn
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from .. import agentskills, auth, business, connectors, documents, limits, models, reports, runtime, sandbox, security, skills, social, team
+from .. import agentskills, auth, business, connectors, documents, firstrun, limits, models, reports, runtime, sandbox, security, skills, social, team
 from ..agent import Agent
 from ..config import load_config
 from ..personal import PROFILE_FIELDS
@@ -664,7 +664,7 @@ def _state():
         "kb_count": len(skills.personal().kb_sources()),
         "memory_count": len(skills.personal().memories()),
         "outbox_pending": sum(1 for i in business.outbox() if i["status"] == "pending"),
-        "password_chosen": password_chosen(), "desktop": bool(STATE.get("desktop")),
+        "password_chosen": password_chosen(), "desktop": bool(STATE.get("desktop")), "setup": firstrun.wanted(bool(STATE.get("desktop"))),
         "effort": (st().get("prefs", {}) or {}).get("effort", ""),
         "efforts": list(auth.EFFORTS),
         "menu": _menu(),
@@ -2588,6 +2588,55 @@ async def voice_model(request: Request):
     except (voice.VoiceError, ValueError) as e:
         return _err(e)
     return voice.status()
+
+
+@app.get("/api/voice/lesson")
+async def voice_lesson(request: Request):
+    """Teaching Argus your voice: how far the lesson is, and how loud you are right now."""
+    from argus import ears
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can teach Argus a voice"}, status_code=403)
+    return await asyncio.to_thread(ears.lesson)
+
+
+@app.post("/api/voice/lesson")
+async def voice_lesson_do(request: Request):
+    """Start it, "right" (it understood you), "again", end it, or forget what was learned."""
+    from argus import ears, voice
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can teach Argus a voice"}, status_code=403)
+    try:
+        return await asyncio.to_thread(ears.lesson, str((await request.json()).get("do") or ""))
+    except voice.VoiceError as e:
+        return _err(e)
+
+
+@app.get("/api/setup")
+async def setup_get(request: Request):
+    """The one set-up: what macOS allows so far, and which switch it waits for."""
+    from argus import firstrun
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can set this up"}, status_code=403)
+    return await asyncio.to_thread(firstrun.state)
+
+
+@app.post("/api/setup")
+async def setup_do(request: Request):
+    from argus import desktopctl, firstrun
+
+    if _mine(request) != "owner":
+        return JSONResponse({"error": "only the owner can set this up"}, status_code=403)
+    what = str((await request.json()).get("do") or "")
+    if what == "allow":
+        for item in PENDING.values():  # a question in the chat that waits for the same thing
+            item["set_up"] = True
+    try:
+        return await asyncio.to_thread(firstrun.do, what)
+    except (desktopctl.DesktopError, ValueError) as e:
+        return _err(e)
 
 
 @app.get("/api/island")

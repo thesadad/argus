@@ -694,6 +694,7 @@ function apAccess(d) {
     watch();
   };
   const setup = async (btn) => {
+    if (S.state.desktop && window.openSetup) return window.openSetup("settings"); // the Mac app: all of it in one go, and your voice
     btn.disabled = true; btn.replaceChildren(h("span", { class: "spin" }), "Answer macOS\u2019s questions\u2026");
     const r = await api("/api/desktop/setup", { method: "POST", body: {} });
     if (r.error) { toast(r.error, true); return refresh(); }

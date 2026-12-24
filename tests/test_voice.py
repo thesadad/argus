@@ -218,7 +218,7 @@ def test_the_best_model_is_told_how_your_apps_are_spelled(heard, monkeypatch):
     monkeypatch.setattr(Model, "transcribe", lambda self, *a, **more: told.append((self.name, more["initial_prompt"])) or write(self, *a, **more))
     monkeypatch.setattr(desktopctl, "own_apps", lambda: ["Inkscape", "Krita"])
     heard["texts"].update(base="Open critter.", large="Open Krita.")
-    assert voice.hear(heard["sound"])["text"] == "Open Krita." and told == [("base", None), ("large", "Inkscape, Krita.")]
+    assert voice.hear(heard["sound"])["text"] == "Open Krita." and told == [("base", None), ("large", "Open Inkscape and Krita and draw a cat.")]
     monkeypatch.setattr(voice, "_which_language", lambda m, s: "bn")
     voice.hear(heard["sound"], "large")
     monkeypatch.setattr(voice, "_which_language", lambda m, s: "en")
@@ -226,6 +226,8 @@ def test_the_best_model_is_told_how_your_apps_are_spelled(heard, monkeypatch):
     voice.hear(heard["sound"], "large")
     monkeypatch.setattr(desktopctl, "own_apps", lambda: 1 / 0)
     assert voice.hear(heard["sound"], "large")["text"] == "Open Krita." and told[2:] == [("large", None)] * 3
+    monkeypatch.setattr(desktopctl, "own_apps", lambda: ["Audacity", "Blender", "FreeCAD", "Inkscape", "Krita"])
+    assert voice._app_names("large", "en") == "Open Audacity, Blender, FreeCAD and Inkscape and draw a cat. Did you like Krita?"
 
 
 def test_only_the_newest_part_of_a_recording_is_worth_it(isolated, monkeypatch):

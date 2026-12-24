@@ -12,6 +12,7 @@ np = pytest.importorskip("numpy")
 from argus import ears, island, voice  # noqa: E402
 
 RATE, BLOCK = ears.RATE, ears.BLOCK
+Listener = ears.Listener
 mac = pytest.mark.skipif(sys.platform != "darwin", reason="Argus speaks with the Mac's own voice")
 
 
@@ -20,7 +21,7 @@ class Room:
 
     def __init__(self, judge=(0.0, 0.0), aside=lambda fn: fn()):
         self.lines, self.events, self.now, self.read, self.sure = {}, [], {}, [], 1.0
-        self.ear = ears.Listener(tell=self.tell, state=lambda **new: self.now.update(new), vad=lambda block: float(block.any()),
+        self.ear = Listener(tell=self.tell, state=lambda **new: self.now.update(new), vad=lambda block: float(block.any()),
                                  fits=self.fits, hear=self.hear, aside=aside, judge=lambda sound: judge)
 
     def tell(self, what, **more):
@@ -529,3 +530,169 @@ def test_a_microphone_that_doesnt_start_is_explained(pill, monkeypatch):
     ears._listen()
     assert island.S["problem"] == "The microphone didn't start: no input device" and island.S["on"] is False and ears._ON["thread"] is None
     voice.PINNED.discard("base")
+
+
+# --------------------------------------------------------------------------- learning your voice
+
+@pytest.fixture
+def lesson(isolated, monkeypatch):
+    """A lesson in the pretend room: `small` and `best` say how well each model knows your "Hey Argus", `writes` how they write it."""
+    monkeypatch.setattr(ears.Lesson, "FAINT", 0)
+    monkeypatch.setattr(ears, "_YOURS", {"limit": ears.LIMIT, "sure": ears.SURE, "names": (), "close": False})
+    monkeypatch.setattr(ears, "chime", lambda: None)
+
+    def begin(small=0.5, best=0.3, writes=lambda text, model: text):
+        r = Room()
+        hey = lambda sound: bool(re.match(r"hey,? ar", r.words(sound), re.I))  # noqa: E731
+        r.best = best
+
+        def hear(sound, model=None, prefix="", cfg=None, wanted=lambda: True):
+            return {"text": writes(r.words(sound), model), "language": "en", "speech": 0.6, "begins": r.best if hey(sound) else 0.0}
+        r.ear = ears.Lesson(vad=lambda block: float(block.any()), fits=lambda sound: 0.0 if not hey(sound) else small.get(r.words(sound), 0.4) if isinstance(small, dict) else small, hear=hear, aside=lambda fn: fn())
+        return r
+    return begin
+
+
+def test_three_times_and_one_sentence(lesson):
+    r = lesson().play(1, ("Hey Argus", 0.7), 0.3)
+    assert r.ear.show()["talking"] and not r.ear.good  # you may not be done yet
+    r.play(0.5)
+    assert r.ear.show()["said"] == {"n": 1, "ok": True, "why": "", "text": ""} and r.ear.show()["good"] == 1
+    r.play(("Hey Argus", 0.7), 0.8, ("Hey Argus", 0.7), 0.8)
+    assert r.ear.show()["step"] == "sentence" and not any("sound" in g for g in r.ear.good)  # and the sound is gone
+    r.play("Hey Argus, what's the weather tomorrow?", 1.2)
+    assert r.ear.show()["said"] == {"n": 4, "ok": True, "why": "", "text": "What's the weather tomorrow?"}
+    assert voice.settings()["taught"] is None  # only once you say that's right
+    r.ear.right()
+    got = voice.settings()["taught"]
+    assert r.ear.step == "done" and got.pop("at") and got == {"limit": ears.LIMIT, "sure": ears.SURE, "names": [], "close": False}
+
+
+def test_you_may_go_on_while_it_works_on_the_last_one(lesson):
+    """Each takes it a second or two, the first one longer: people say it three times in a row, and the sentence right after."""
+    r, later = lesson(), []
+    r.ear.aside = later.append
+    r.play(1, *[("Hey Argus", 0.7), 0.8] * 4, "Hey Argus, what's the weather tomorrow?", 1.2)
+    assert r.ear.show()["thinking"] and r.ear.show()["good"] == 0 and len(later) == 1
+    later.pop()()
+    assert r.ear.show()["said"] == {"n": 4, "ok": True, "why": "", "text": "What's the weather tomorrow?"}  # the fourth was one too many
+    assert r.ear.show()["step"] == "sentence" and not r.ear.show()["thinking"] and not r.ear.queued
+
+
+def test_an_accent_gets_its_own_limits(lesson):
+    r = lesson(small=0.06, best=0.08)
+    r.play(1, *[("Hey Argus", 0.7), 0.8] * 3)
+    assert ears._YOURS == {"limit": 0.03, "sure": 0.04, "names": (), "close": False}
+    calls = Room()
+    calls.ear.fits, calls.sure = (lambda sound: 0.06), 0.08
+    assert calls.play("Hey Argus, open my notes", 1.4).heard("request") == [("request", "Open my notes")]
+    ears._YOURS.update(limit=ears.LIMIT, sure=ears.SURE)
+    calls = Room()
+    calls.ear.fits = lambda sound: 0.06
+    assert calls.play("Hey Argus, open my notes", 1.4).heard() == []  # before the lesson, that wasn't enough
+
+
+def test_the_limits_never_go_too_low(lesson):
+    """"Hey August" and the like would call Argus too."""
+    lesson(small=0.021, best=0.03).play(1, *[("Hey Argus", 0.7), 0.8] * 3)
+    assert (ears._YOURS["limit"], ears._YOURS["sure"]) == (ears.Lesson.FLOOR, ears.Lesson.SOFT)
+    voice.teach({"limit": 0.0001, "sure": 0, "names": ["Arghus"], "close": False})
+    ears._learned()
+    assert ears._YOURS == {"limit": ears.Lesson.FLOOR, "sure": ears.Lesson.SOFT, "names": ("Arghus",), "close": False}
+    voice.teach(None)
+    ears._learned()
+    assert ears._YOURS == {"limit": ears.LIMIT, "sure": ears.SURE, "names": (), "close": False}
+
+
+def test_one_bad_try_doesnt_count(lesson):
+    lesson(small={"Hey Argus, um": 0.001}).play(1, ("Hey Argus", 0.7), 0.8, ("Hey Argus, um", 0.7), 0.8, ("Hey Argus", 0.7), 0.8)
+    assert ears._YOURS["limit"] == ears.LIMIT and not ears._YOURS["close"]
+
+
+def test_a_voice_the_small_model_doesnt_get(lesson):
+    """Then the best model listens to whatever is said, and only it decides."""
+    lesson(small=0.0, best=0.3).play(1, *[("Hey Argus", 0.7), 0.8] * 3)
+    assert ears._YOURS["close"] and ears._YOURS["sure"] == ears.SURE
+    r = Room(judge=(0.3, 0.9))
+    r.ear.fits = lambda sound: 0.0
+    r.play("Hey Argus, open my notes", 1.4)
+    assert r.heard() == [("called", ""), ("request", "Open my notes")]  # and nothing runs that "stop" could mean
+    r = Room(judge=(0.01, 0.9))
+    r.ear.fits = lambda sound: 0.0
+    assert r.play("please stop that", 1.4).heard() == []
+
+
+def test_how_the_models_write_your_argus(lesson):
+    r = lesson(small=0.05, writes=lambda text, model: text.replace("Argus", "Arghoos") if model == "base" else text)
+    r.play(1, *[("Hey Argus", 0.7), 0.8] * 3)
+    assert ears._YOURS["names"] == ("Arghoos",) and " Hey Arghoos" in ears._wake() and set(ears.WAKE) < set(ears._wake())
+    assert ears._name_in("Hey Arghus.") == "Arghus" and ears._name_in("Hey, ergas!") == "ergas"
+    assert ears._name_in("Hey Argus.") == ears._name_in("Hey Rahim") == ears._name_in("Thank you.") == ears._name_in("") == ""
+
+
+def test_what_isnt_hey_argus(lesson):
+    r = lesson().play(1, "What a nice day", 0.8)
+    assert r.ear.show()["said"]["why"] == "I heard “What a nice day”. Once more: “Hey Argus”." and not r.ear.good
+    r.play("Hey Argus, open my notes and write down what I have to do today please", 0.8)
+    assert "Only “Hey Argus”" in r.ear.show()["said"]["why"] and not r.ear.good
+    r.play(*[("Hey Argus", 0.7), 0.8] * 3, "what's the weather tomorrow?", 1.2)
+    assert r.ear.show()["said"] == {"n": 6, "ok": False, "why": "Begin with “Hey Argus”, and then what you want.", "text": ""}
+    r.play(("Hey Argus", 0.7), 1.2)
+    assert "in one breath" in r.ear.show()["said"]["why"] and r.ear.step == "sentence"
+
+
+def test_it_makes_do_or_says_whats_wrong(lesson):
+    r = lesson().play(1, *["Good morning", 0.8] * 7, ("Hey Argus", 0.7), 0.8)
+    assert r.ear.step == "sentence" and r.ear.show()["good"] == 1  # one good one after eight tries is better than going on for ever
+    r = lesson().play(1, *["Good morning", 0.8] * 8)
+    assert r.ear.step == "name" and "another microphone" in r.ear.show()["said"]["why"] and r.ear.tries == 0
+
+
+def test_a_microphone_far_away(lesson, monkeypatch):
+    monkeypatch.setattr(ears.Lesson, "FAINT", 0.5)
+    said = lesson().play(1, ("Hey Argus", 0.7), 0.8).ear.show()["said"]
+    assert said["ok"] and "very quiet" in said["why"]
+
+
+def test_it_doesnt_hear_itself_in_the_lesson(lesson):
+    r = lesson()
+    r.ear.says(np.zeros(10, "float32"), 0)
+    r.play("Hey Argus", 0.8)
+    r.ear.hushed(0)
+    r.play(0.6)
+    assert not r.ear.good and r.ear.show()["said"] is None
+    assert r.play(("Hey Argus", 0.7), 0.8).ear.show()["good"] == 1
+
+
+def test_a_lesson_with_the_microphone(mic, lesson, monkeypatch):
+    """From the page: start, three times, the sentence, that's right. Then it listens for you as usual."""
+    r = lesson(small=0.05)
+    monkeypatch.setattr(ears, "Lesson", type("Now", (ears.Lesson,), {"__init__": lambda s: ears.Lesson.__mro__[1].__init__(
+        s, vad=r.ear.vad, fits=r.ear.fits, hear=r.ear.hear, aside=r.ear.aside)}))
+    monkeypatch.setattr(ears, "supported", lambda: "")
+    monkeypatch.setattr(voice, "ready", lambda: None)
+    mic.lines = r.lines
+    voice.save_settings({"wake": True})
+    assert mic.until(lambda: island.S["on"])
+    mic.thread, usual = ears._ON["thread"], ears._ON["ear"]
+    assert not isinstance(usual, ears.Lesson)
+    d = ears.lesson("start")
+    assert d["on"] and d["step"] == "name" and d["good"] == 0 and d["taught"] is None
+    for n in range(3):
+        mic.said("Hey Argus", 1.0)
+        assert mic.until(lambda n=n: ears.lesson()["good"] == n + 1)
+    mic.said("Hey Argus, open my notes", 1.5)
+    assert mic.until(lambda: ears.lesson().get("said", {}).get("text") == "Open my notes")
+    n = ears.lesson()["said"]["n"]
+    ears.lesson("again")
+    assert ears.lesson()["said"] is None
+    mic.said("Hey Argus, open my notes", 1.5)
+    assert mic.until(lambda: ears.lesson()["said"]) and ears.lesson()["said"]["n"] == n + 1  # another answer, so it asks you again
+    d = ears.lesson("right")
+    assert d["taught"]["limit"] == 0.025 and "step" not in d and ears._ON["ear"] is usual and ears._YOURS["limit"] == 0.025
+    ears.lesson("start")
+    ears.lesson("start")  # opened twice
+    assert ears._YOURS["limit"] == ears.LIMIT  # a new lesson starts from the beginning …
+    ears._ON["ear"].asked = 0
+    assert mic.until(lambda: ears._ON["ear"] is usual) and ears._YOURS["limit"] == 0.025  # … and nobody finished it
+    assert ears.lesson("forget")["taught"] is None and ears._YOURS["limit"] == ears.LIMIT
