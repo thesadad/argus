@@ -108,6 +108,8 @@ else:
 @pytest.fixture
 def old_claude(tmp_path, monkeypatch):
     """A Claude Code that doesn't know the newest Haiku yet. Returns how it was started, each time."""
+    if sys.platform == "win32":
+        pytest.skip("the stand-in for claude is a script")
     exe, log = tmp_path / "claude", tmp_path / "log"
     exe.write_text(CLAUDE % (sys.executable, str(log)))
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)

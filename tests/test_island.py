@@ -226,13 +226,14 @@ def test_its_page_is_public_and_what_it_shows_is_yours(web, pill):  # noqa: F811
 
 
 def test_icons_of_your_apps(web, pill, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(island, "_ICONS", {"Paint": b"\x89PNG", "Nothing": b""})
     login(web)
+    if sys.platform != "darwin":  # the pill is in the Mac app only
+        assert island.icon("Paint") == b"" and web.get("/api/app-icon?name=Paint").status_code == 404
+        return
+    monkeypatch.setattr(island, "_ICONS", {"Paint": b"\x89PNG", "Nothing": b""})
     r = web.get("/api/app-icon?name=Paint")
     assert r.content == b"\x89PNG" and r.headers["content-type"] == "image/png"
     assert web.get("/api/app-icon?name=Nothing").status_code == 404
-    if sys.platform != "darwin":
-        assert island.icon("Paint") == b""
 
 
 def test_stop_ends_the_work_in_your_apps_wherever_you_asked(web, pill, monkeypatch):  # noqa: F811

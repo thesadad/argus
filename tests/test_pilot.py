@@ -387,6 +387,7 @@ for line in sys.stdin:
 '''
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for claude is a script")
 def test_the_claude_process_stays_open_and_gets_no_tools(isolated, tmp_path, monkeypatch):
     exe, log = tmp_path / "claude", tmp_path / "args"
     exe.write_text(CLAUDE % (sys.executable, str(log)))
