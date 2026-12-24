@@ -26,4 +26,9 @@ doesn't ask again until the next update. Prefer never to be asked? Settings → 
 
 **Notifications** come from Argus with its own icon. The first time, macOS asks whether Argus may send them.
 
+**Set-up on a Mac:** the first time, Argus opens a short set-up. macOS asks for what Argus needs to work in your apps, and
+you teach it how you say "Hey Argus". After an update macOS may want this again, because the app isn't signed with a paid
+certificate: Settings → Desktop apps → **Set up**. If a switch in System Settings is on and Argus still says it's off, take
+Argus out of that list with − and add it again with +.
+
 Check a download: compare its SHA-256 with `SHA256SUMS.txt`.

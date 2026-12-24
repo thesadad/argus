@@ -58,7 +58,7 @@ window.openSetup = (from) => {
           }
           const left = SU_NEEDED.filter((k) => d.access[k] !== true), sw = d.now && d.switch;
           hint.replaceChildren(...(sw ? [h("b", { text: `System Settings is open: turn on ${SU_SWITCH[d.now] || ""}${d.app}. ` }), "This page goes on by itself. Not in the list? Press + below it and choose Argus in Applications, or ",
-            h("button", { class: "link", onclick: () => post("reveal") }, "show me Argus"), " and drag it in."]
+            h("button", { class: "link", onclick: () => post("reveal") }, "show me Argus"), " and drag it in. On already? Take Argus out with − and add it again."]
             : d.now ? [h("b", { text: "macOS is asking: " }), "press Allow or OK."]
             : !left.length ? [h("b", { text: "That’s everything. " }), "You won’t be asked again."]
             : began || d.step === "access" ? ["Still off: " + SU_ACCESS.filter(([k]) => left.includes(k)).map((x) => x[1]).join(", ") + ". You can go on and do it later; Argus tells you when it needs it."] : []));

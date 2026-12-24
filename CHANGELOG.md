@@ -6,6 +6,10 @@ include breaking changes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
+It also brings everything from 0.5.1 below, which never came out as a download.
+
 ### Added
 - **"Hey Argus" (Mac app).** Say it in any app, and what you want: "Hey Argus, add milk to my list". A small pill opens at
   the top of the screen, around the notch if your Mac has one, also over full-screen apps. It shows your words while you
@@ -667,8 +671,9 @@ First public release.
 - No telemetry; LiteLLM's model list is read from the bundled copy.
 - About 200 security, behaviour and web tests.
 
-[Unreleased]: https://github.com/masterbase-creator/argus/compare/v0.5.1...HEAD
-[0.5.1]: https://github.com/masterbase-creator/argus/compare/v0.5.0...v0.5.1
+[Unreleased]: https://github.com/masterbase-creator/argus/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/masterbase-creator/argus/compare/v0.5.0...v0.6.0
+[0.5.1]: https://github.com/masterbase-creator/argus/compare/v0.5.0...052e8cb3c0f2fb2a649e1f15358f9532c8d45215
 [0.5.0]: https://github.com/masterbase-creator/argus/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/masterbase-creator/argus/compare/v0.4.1...v0.4.3
 [0.4.1]: https://github.com/masterbase-creator/argus/compare/v0.4.0...v0.4.1
