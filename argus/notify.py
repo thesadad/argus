@@ -59,6 +59,8 @@ def _installed_app() -> Path | None:
 
 
 def _mac(title: str, message: str) -> bool:
+    if os.environ.get("ARGUS_NO_OS_PROMPTS"):  # the first notification makes macOS ask whether Argus may send any
+        return False
     if _in_app_bundle():
         return post_native(title, message)
     exe = _installed_app()

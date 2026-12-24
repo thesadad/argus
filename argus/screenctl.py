@@ -207,13 +207,22 @@ def glance(app: str) -> Shot:
     return last
 
 
-def find_text(app: str, label: str) -> list[tuple[str, float, float]]:
-    """Where the app's window says this: (the words there, x, y), positions as for a click."""
+def _labels_now(app: str) -> list[eyes.Label]:
     k, now = desktopctl._key(app), glance(app)
     shown = _SHOTS.get(k)
     if shown is None or (shown.x, shown.y, shown.w, shown.h) != (now.x, now.y, now.w, now.h):
         _SHOTS[k] = now  # it moved or changed its size: positions in the old picture mean nothing any more
-    return [(t.text, *t.middle) for t in eyes.find(now.labels(), label)]
+    return now.labels()
+
+
+def find_text(app: str, label: str) -> list[tuple[str, float, float]]:
+    """Where the app's window says this: (the words there, x, y), positions as for a click."""
+    return [(t.text, *t.middle) for t in eyes.find(_labels_now(app), label)]
+
+
+def find_field(app: str, label: str) -> list[tuple[float, float]]:
+    """Where to click to type into the field with this label, positions as for a click."""
+    return eyes.fields(_labels_now(app), label)
 
 
 # What the system says about a spot in a window that draws its own buttons: nothing useful.
@@ -1378,7 +1387,7 @@ def _point(app: str, s: dict, plat: Platform, show=None, approved: set | None = 
 # --------------------------------------------------------------------------- steps
 
 POINTER_OPS = ("click", "double", "right", "move", "drag", "scroll")
-STEP = re.compile(r"^\s*(click|double|right|move|drag|curve|scroll|type|key|wait|press|open|menu|select|enlarge)\b\s*(.*)$", re.I | re.S)
+STEP = re.compile(r"^\s*(click|double|triple|right|move|drag|curve|scroll|type|key|wait|press|open|menu|select|enlarge)\b\s*(.*)$", re.I | re.S)
 MAX_SPOTS = 200  # in one stroke
 
 
@@ -1414,10 +1423,10 @@ def parse(steps: str | list) -> list[dict]:
         nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", rest)]
         if op in ("click", "double", "right", "move") and el and op != "move":
             out.append({"op": op, "element": el.group(1)})
-        elif op in ("click", "double", "right", "move"):
+        elif op in ("click", "double", "triple", "right", "move"):
             if len(nums) < 2:
                 raise DesktopError(f"{op} needs x and y: {raw!r}")
-            out.append({"op": op, "x": nums[0], "y": nums[1]})
+            out.append({"op": "click", "x": nums[0], "y": nums[1], "count": 3} if op == "triple" else {"op": op, "x": nums[0], "y": nums[1]})
         elif op in ("drag", "curve"):
             spots = list(zip(nums[::2], nums[1::2]))
             if len(spots) < 2:
@@ -1691,8 +1700,9 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
             elif op in ("click", "double", "right"):
                 verb = "Right-clicking" if op == "right" else "Clicking"
                 x, y = _point(app, s, plat, lambda x, y, label: overlay.action(
-                    x, y, f"{verb} {chr(8220)}{label[:40]}{chr(8221)}" if label else f"{verb} in {app}", "click", mouse=True), approved)
-                _press(plat, x, y, *(("right", 1) if op == "right" else ("left", 2 if op == "double" else 1)))
+                    x, y, f"Clicking into “{s['into'][:40]}”" if s.get("into") else f"{verb} “{label[:40]}”" if label else f"{verb} in {app}", "click",
+                    mouse=True), approved)
+                _press(plat, x, y, *(("right", 1) if op == "right" else ("left", 2 if op == "double" else s.get("count", 1))))
                 STATE["last"] = STATE["home"][desktopctl._key(app)] = (x, y)
             elif op == "drag":
                 x2, y2 = _shot(app).to_screen(s["x2"], s["y2"])
@@ -1745,7 +1755,8 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                 else:
                     if plat.at_password(app):
                         raise DesktopError("refused: a password field has the keyboard (Argus never types there)")
-                    overlay.action(*place_of(app, s, plat), *_typing(text))
+                    words, kind = _typing(text)
+                    overlay.action(*place_of(app, s, plat), words + (f" in “{s['into'][:40]}”" if s.get("into") else ""), kind)
                     said = _told(plat.type_into(app, text))
             elif op == "open":
                 overlay.action(None, None, f"Opening {Path(s['file']).name if s.get('file') else app}", "open")

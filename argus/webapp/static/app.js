@@ -233,7 +233,8 @@ async function loadState() {
 function brainLabel(v) {
   for (const g of (S.state && S.state.providers) || []) { const r = g.models.find(r => r.value === v); if (r) return r.label; }
   if (v === "claude-code") return "Claude";
-  const name = String(v || "").split("/").pop(); return S.moreLabels?.[v] || name;
+  const name = String(v || "").split("/").pop(), c = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(name);
+  return S.moreLabels?.[v] || (c ? `${c[1][0].toUpperCase()}${c[1].slice(1)} ${c[2]}${c[3] ? "." + c[3] : ""}` : name);
 }
 function renderBrain() {
   const eff = S.state && S.state.effort ? (EFFORTS.find(e => e[0] === S.state.effort) || [0, S.state.effort])[1] : "";

@@ -83,30 +83,34 @@ class Agent:
     def is_claude_code(self) -> bool:
         return self.model.startswith("claude-code")
 
-    def claude_effort(self, handoff: bool = False) -> str:
+    def claude_effort(self, handoff: bool = False, creative: bool = False) -> str:
         """How hard Claude thinks before it answers: what you picked in the model menu, or else what fits. Left open, Claude Code takes the
-        level you've set for your own coding, and with a high one you wait minutes for a small thing. "" = leave it to Claude Code."""
+        level you've set for your own coding, and with a high one you wait minutes for a small thing. "" = leave it to Claude Code.
+        creative: Haiku draws it, which gets the proportions right with a little thought and is still quick."""
         level = "" if handoff else self.cfg.get("effort")
         if level in ("low", "medium", "high", "xhigh", "max"):
             return level
         if self.cfg.get("team_agent"):  # nobody is waiting for it
             return "low" if handoff else ""
+        if creative and not handoff:
+            return "high" if self.cfg.get("think") else "medium"
         return "low" if handoff or self.cfg.get("aloud") else "high" if self.cfg.get("think") else "medium"
 
     def action_model(self) -> str:
         """The faster model that carries out a plan you approved ("" = the main model does it all). Settings →
         Desktop apps → "Faster steps": your `action_model`, else Claude Haiku with Claude Code, else your helper
         model. Claude Code hands its session only to another Claude Code model."""
-        from . import desktopctl
+        from . import desktopctl, models
 
         if not desktopctl.settings().get("fast_steps", True):
             return ""
-        want = str(self.cfg.get("action_model") or ("claude-code/haiku" if self.is_claude_code
+        want = str(self.cfg.get("action_model") or (models.newest_claude("haiku") if self.is_claude_code
                                                      else self.cfg.get("helper_model") or ""))
         if not want or self.is_claude_code != want.startswith("claude-code"):
             return ""
         same = want.partition("/")[2] == self.model.partition("/")[2] if self.is_claude_code else want == self.model
-        return "" if same else want
+        haiku = self.is_claude_code and "haiku" in want and "haiku" in self.model  # the short name or the full one
+        return "" if same or haiku else want
 
     def set(self, key: str, value) -> None:
         self.cfg[key] = value
@@ -689,6 +693,11 @@ class Agent:
         if not exe:
             yield {"type": "error", "text": "`claude` CLI not found on PATH. Install Claude Code first."}
             return
+        from . import router
+
+        model = self.model
+        if not self.cfg.get("team_agent") and router.creative(text, self._user_texts(6)):
+            model = router.creative_model(model)
         if attachments:
             ok = []
             for a in attachments:
@@ -706,8 +715,9 @@ class Agent:
         text = missed + text
         answer: list[str] = []
         self._acted = False  # did the model act (beyond reading) after you approved a plan?
-        fast = self.action_model()  # decided once, so the main model is never told to stop with nobody to go on
-        yield from self._claude_run(exe, text, self.model, answer, fast_next=bool(fast))
+        # decided once, so the main model is never told to stop with nobody to go on
+        fast = self.action_model() if model == self.model else ""
+        yield from self._claude_run(exe, text, model, answer, fast_next=bool(fast))
         if fast and self.plan is not None and self.plan.active() and not self._acted and self.claude_session:
             # The plan was made by your main model; a faster one carries it out in the same session (it has the
             # whole conversation), so each step takes a moment instead of many seconds.
@@ -731,6 +741,9 @@ class Agent:
                     fast_next: bool = False) -> Iterator[dict]:
         """One `claude -p` process (resuming this conversation's session), its events streamed as Argus events.
         `handoff`: this run carries out an approved plan. `fast_next`: a faster model will, so stop after the plan."""
+        from . import models
+
+        before, instead = self.claude_session, ""
         env = {"ARGUS_DATA_DIR": self.cfg["data_dir"]}
         if fast_next:
             env["ARGUS_PLAN_HANDOFF"] = "1"  # propose_plan then says: stop after the plan, the faster model goes on
@@ -773,7 +786,7 @@ class Agent:
         _, _, sub = model.partition("/")
         if sub:
             cmd += [f"--model={sub}"]  # one argv item, so a model name can never be read as another flag
-        if effort := self.claude_effort(handoff):
+        if effort := self.claude_effort(handoff, creative=model != self.model):
             cmd += [f"--effort={effort}"]
         if self.claude_session:
             cmd += ["--resume", self.claude_session]
@@ -797,7 +810,11 @@ class Agent:
                 t = ev.get("type")
                 if ev.get("session_id"):
                     self.claude_session = ev["session_id"]
-                if t == "stream_event":
+                if t == "system" and ev.get("subtype") == "init" and not handoff:
+                    used = models.claude_used(model, ev.get("model"))
+                    if used != self.model:
+                        yield {"type": "model", "model": used}  # which one answers, for the line under the answer
+                elif t == "stream_event":
                     part = ev.get("event", {})
                     d = part.get("delta", {})
                     if (part.get("content_block") or {}).get("type") == "tool_use":
@@ -811,6 +828,8 @@ class Agent:
                         yield {"type": "text", "text": d["text"]}
                     elif d.get("type") == "thinking_delta" and d.get("thinking"):  # it may keep its thoughts to itself
                         yield {"type": "reasoning", "text": d["thinking"]}
+                elif t == "assistant" and ev.get("error"):
+                    continue  # what went wrong comes as the result
                 elif t == "assistant":
                     for block in ev.get("message", {}).get("content", []):
                         if block.get("type") == "tool_use":
@@ -845,15 +864,20 @@ class Agent:
                             else:
                                 yield {"type": "tool_result", "name": "", "result": str(content)}
                 elif t == "result" and ev.get("is_error"):
-                    yield {"type": "error", "text": security.redact(str(ev.get("result") or ev))}
+                    instead = "" if mine else models.turned_down(model, ev.get("result"))
+                    if not instead:
+                        yield {"type": "error", "text": security.redact(str(ev.get("result") or ev))}
             proc.wait()
-            if proc.returncode and not mine:
+            if proc.returncode and not mine and not instead:
                 yield {"type": "error", "text": security.redact((proc.stderr.read() or f"claude exited with {proc.returncode}").strip())}
         finally:
             if proc.poll() is None:
                 proc.terminate()
             if bridge:
                 bridge.close()
+        if instead:  # this Claude Code is older than the model
+            self.claude_session = before
+            yield from self._claude_run(exe, text, instead, answer, handoff, fast_next)
 
 
 # ---------------------------------------------------------------------------------------------- helpers

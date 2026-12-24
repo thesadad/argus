@@ -135,7 +135,7 @@ def desk(isolated, monkeypatch):
 def ask(desk, isolated, monkeypatch, text, *replies, yes=False, **cfg):
     """Send a message to an agent whose app model plays the script. Returns (answer, events, brain, what you were asked)."""
     brain, asked = Script(desk, *replies), []
-    monkeypatch.setattr(pilot, "_brain", lambda agent, model, chat: brain)
+    monkeypatch.setattr(pilot, "_brain", lambda agent, model, chat, effort="low": brain)
     agent = Agent({**isolated, "model": "claude-code/opus", "understand": "off", **cfg}, approver=lambda name, args, why: asked.append(why) or yes)
     monkeypatch.setattr(agent, "_chat_claude_code", lambda text, files: iter([{"type": "text", "text": "(the chat's own model)"}]))
     events = list(agent.chat(text))
@@ -175,6 +175,32 @@ def test_it_says_so_when_nothing_works(desk, isolated, monkeypatch):
     monkeypatch.setattr(pilot.find_label, "__defaults__", (0.0,))
     answer, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app press Export", *["click \"Export\""] * 6)
     assert answer.startswith("I stopped because several steps in a row didn't work") and len(brain.got) == pilot.MAX_FAILS
+
+
+def test_work_by_hand_is_not_cut_off_after_a_few_hundred_steps(desk, isolated, monkeypatch):
+    done = []
+    monkeypatch.setattr(pilot.Run, "_do", lambda self, op, rest: done.append(rest) or "typed")
+    answer, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app, draw a long line", "type -\n" * 600 + "done It is there.")
+    assert len(done) == 600 and answer == "It is there." and len(brain.got) == 1
+
+
+def test_when_its_time_is_up_it_asks_whether_to_go_on(desk, isolated, monkeypatch):
+    monkeypatch.setattr(pilot.Run, "_spent", lambda self: len(self.brain.got) * 400.0)  # each reply takes 400 seconds
+    answer, _, brain, _ = ask(desk, isolated, monkeypatch, "In the Memo app, add eggs and ham",
+                              "key cmd+down\nlook", "type \\neggs\nlook", "type \\nham\ndone Added.")
+    assert "minutes left" not in brain.got[1] and "about 2 minutes left" in brain.got[2]  # told once, in time to finish
+    assert answer == "I've been at this for 20 minutes and it isn't finished yet. Shall I go on?"
+    assert desk.text == "milk\nbread\neggs"  # what is there stays
+    assert pilot.target(brain.agent, "yes") == "Memo"  # and the answer goes on there
+
+
+def test_time_spent_waiting_for_you_does_not_count(desk, isolated, monkeypatch):
+    agent = Agent({**isolated, "model": "claude-code/opus"})
+    run = pilot.Run(agent, Script(desk), "Memo", "add eggs")
+    run.t0 -= 1000
+    assert run._too_long()
+    monkeypatch.setitem(screenctl.STATE, "waited", 600.0)
+    assert 399 < run._spent() < 410 and not run._too_long()
 
 
 @pytest.mark.parametrize("yes", [False, True])
@@ -267,6 +293,8 @@ def test_a_window_that_says_what_it_has_needs_no_picture(desk, isolated, monkeyp
              {"id": "0.2", "role": "AXButton", "subrole": "AXCloseButton", "description": "close button"}]
     assert pilot._only_seen(boxes) and not pilot._only_seen([*boxes, {"id": "0.3", "role": "AXTextField"}])
     assert not pilot._only_seen([*boxes, {"id": "0.3", "role": "AXButton", "name": "Bold"}])
+    assert pilot._only_seen([*boxes, {"id": "0.3", "role": "AXStaticText", "value": "Paint"}])  # only the title in the window's frame
+    assert not pilot._only_seen([*boxes, {"id": "0.3", "role": "AXStaticText", "value": "Drop a picture here"}])
     monkeypatch.setattr(desktopctl, "read", lambda app: {"title": "Paint", "items": boxes})
     pilot._look("Memo", brain, False, may_see=lambda: asked.append(2))
     assert asked == [1, 2]
@@ -399,7 +427,7 @@ def test_a_small_model_thinking_out_loud_gives_no_commands_by_accident(isolated,
 def test_a_model_that_takes_minutes_says_so(desk, isolated, monkeypatch):
     monkeypatch.setattr(pilot, "LOCAL_WAIT", 0)
     slow = _local(isolated, monkeypatch, "Hmm", ", let me think")
-    monkeypatch.setattr(pilot, "_brain", lambda agent, model, chat: slow)
+    monkeypatch.setattr(pilot, "_brain", lambda agent, model, chat, effort="low": slow)
     answer = "".join(e["text"] for e in Agent({**isolated, "model": "ollama_chat/qwen3:4b", "understand": "off"}).chat("In the Memo app add eggs")
                      if e["type"] == "text")
     assert "needs a quicker model, such as Claude" in answer and desk.text == "milk\nbread"

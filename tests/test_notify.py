@@ -3,6 +3,8 @@ from pathlib import Path
 
 from argus import notify
 
+REAL_SEND = notify.send  # conftest.py puts one in its place that shows nothing
+
 
 class Popen:
     calls: list = []
@@ -15,6 +17,8 @@ def _setup(monkeypatch, platform):
     Popen.calls = []
     monkeypatch.setattr(notify.sys, "platform", platform)
     monkeypatch.setattr(notify.subprocess, "Popen", Popen)
+    monkeypatch.setattr(notify, "send", REAL_SEND)
+    monkeypatch.delenv("ARGUS_NO_OS_PROMPTS", raising=False)
 
 
 def test_mac_outside_the_app_asks_the_installed_app_to_post_it(monkeypatch, tmp_path):
@@ -43,6 +47,27 @@ def test_mac_inside_the_app_posts_natively(monkeypatch):
     monkeypatch.setattr(notify, "_in_app_bundle", lambda: True)
     monkeypatch.setattr(notify, "post_native", lambda t, m, wait=0: seen.append((t, m)) or True)
     assert notify.send("Goal done", "Argus") and seen == [("Argus", "Goal done")] and not Popen.calls
+
+
+def test_the_app_that_posts_it_ends_at_once(monkeypatch):
+    """macOS answers on a thread of its own: calling into a Python that was closing crashed, with a crash report each time."""
+    from argus import desktop, runtime
+
+    did = []
+    monkeypatch.setattr(runtime, "gui_path", lambda: None)
+    monkeypatch.setattr(desktop.sys, "argv", ["Argus", notify.NOTIFY_FLAG, "Argus", "Goal done"])
+    monkeypatch.setattr(desktop.os, "_exit", did.append)
+    monkeypatch.setattr(notify, "_in_app_bundle", lambda: True)
+    monkeypatch.setattr(notify, "post_native", lambda t, m, wait=0: did.append((t, m, wait)) or True)
+    desktop.main()
+    assert did == [("Argus", "Goal done", 5), 0]
+
+
+def test_none_where_macos_must_not_ask_anything(monkeypatch):
+    _setup(monkeypatch, "darwin")
+    monkeypatch.setattr(notify, "_installed_app", lambda: Path("/Applications/Argus.app/Contents/MacOS/Argus"))
+    monkeypatch.setenv("ARGUS_NO_OS_PROMPTS", "1")
+    assert not notify.send("Goal done") and not Popen.calls
 
 
 def test_linux_uses_the_argus_icon(monkeypatch):

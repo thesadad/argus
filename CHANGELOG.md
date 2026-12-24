@@ -28,10 +28,17 @@ include breaking changes.
 - **A drawing is looked at before it's opened.** When Argus writes a drawing (SVG), it gets a picture of it (Mac), which you see
   in the chat as well, puts right what doesn't match your request, and only then opens it in the app you named. The
   corrected drawing takes the first one's place; a file of yours, or one from an earlier request, is never replaced.
+- **Creative work goes to Claude Haiku.** Drawing, design and 3D take a big model minutes. If you use Argus with Claude, the
+  newest Haiku now does them: the same cartoon took it 41 seconds instead of 160. It looks a little simpler; Settings →
+  Desktop apps → **Quick creative work** switches this off. The chat now also names the model that really answered, which
+  with an older Claude Code can be the generation before the one in the menu.
 - **You see a long text grow.** While the model writes a page, a drawing or code for you, the chat, the bar and the pill
   show how far it is ("Writing game.html · 120 lines") instead of nothing until it's all there.
 - **Drawing by hand.** A drag can go through many spots in one stroke, straight or as a smooth line, for drawing apps and
-  whatever has no scripting. The button is always let go of, also when you stop it halfway.
+  whatever has no scripting. The button is always let go of, also when you stop it halfway. Work like this takes hundreds
+  of small steps, so there is time for them. What isn't finished after 15 minutes stays as it is, and Argus asks whether it
+  should go on. In a window that is only drawn, it fills in fields by the word beside them (width, position, a color's code)
+  and types over what was there.
 - **Argus looks at what it made before it says "done".** After a drawing or a scene it compares the picture with your
   request (is all of it in view, is each part where it belongs, is what it is about to say really there?), puts the worst
   things right, and only then answers. It also tells you in a few words what comes next at each stage.
@@ -225,7 +232,10 @@ include breaking changes.
 - **Pictures of an app could show more than the app** (Mac). While its window changed size Argus fell back on a picture of the
   whole screen, and whatever lay over the window was in it, too. A picture now holds the app's own windows and nothing
   else, and Argus waits until the window stands still. In full screen it saw only the app's toolbar; now it's all of it.
-- **Argus tried to draw in a window far too small for it.** It now makes such a window larger before it begins.
+- **A button's tip was taken for the app's window.** While one was showing, Argus looked at the tip instead of the app.
+- **A message in the corner of the screen could leave a crash report** when a scheduled job outside the app sent it.
+- **Argus tried to draw in a window far too small for it.** It now makes such a window larger before it begins, also in
+  apps that take a new size only bit by bit.
 - **Asked to draw someone famous, Argus made up somebody else.** Now it draws a friendly cartoon of the person you named.
 - **Files went to the Desktop without being asked to.** What Argus makes for you goes to your Argus folder unless you name
   another one.

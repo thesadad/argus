@@ -123,7 +123,7 @@
     const wait = go(at || hand || { x: box.x + box.w / 2, y: box.y + box.h * .58 }, !!a.mouse);
     say(a.caption, a.kind === "type" || a.kind === "code" || a.kind === "wait");
     side(hand.x, hand.y);
-    if (at && ["click", "menu", "select", "drag"].includes(a.kind)) tap(at, wait);
+    if (at && ["click", "menu", "select", "drag", "draw"].includes(a.kind)) tap(at, wait);
     clearTimeout(resting);
     resting = setTimeout(() => { say("Argus", true); if (hand) side(hand.x, hand.y); }, Math.max(IDLE, a.kind === "wait" ? 4000 : 0)); // it thinks
   }

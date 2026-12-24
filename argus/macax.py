@@ -373,13 +373,17 @@ def enlarge(app: str) -> str:
     if found is None:
         raise AXFail("this window can't be made larger")
     w, size, (x, y, wide, high) = found
-    for attr, kind, value in (("AXPosition", AS.kAXValueCGPointType, (x, y)), ("AXSize", AS.kAXValueCGSizeType, (wide, high)),
-                              ("AXPosition", AS.kAXValueCGPointType, (x, y))):  # again: with its old size it may not have been allowed there
-        AS.AXUIElementSetAttributeValue(w, attr, AS.AXValueCreate(kind, value))
-    time.sleep(0.4)  # an app that draws its own window needs a moment for a new size
-    now = _get(w, "AXSize") or size
+    now = size
+    for n in range(6):  # an app that draws its own window takes its new place first and then the size, bit by bit
+        for attr, kind, value in (("AXPosition", AS.kAXValueCGPointType, (x, y)), ("AXSize", AS.kAXValueCGSizeType, (wide, high))):
+            AS.AXUIElementSetAttributeValue(w, attr, AS.AXValueCreate(kind, value))
+            time.sleep(0.12)
+        before, now = now, _get(w, "AXSize") or now
+        if now[0] > 0.98 * wide and now[1] > 0.98 * high or n and tuple(now) == tuple(before):
+            break
     if now[0] <= size[0] + 1 and now[1] <= size[1] + 1:
         raise AXFail("this window can't be made larger")
+    time.sleep(0.3)  # until it has drawn itself in the new size
     return "made the window larger"
 
 
@@ -709,9 +713,13 @@ def windows(app: str, retry: bool = True) -> list:
     return sorted(wins, key=_beside) if len(wins) > 1 else wins
 
 
-def _beside(w) -> bool:
-    """A panel next to the window that is worked in (the editor of a formula, a palette) rather than a window or dialog."""
-    return _get(w, "AXSubrole") not in ("AXStandardWindow", "AXDialog", "AXSystemDialog", "AXUnknown", None) and _get(w, "AXMain") is not True
+def _beside(w) -> int:
+    """0 for a window that is worked in and for a dialog, 1 for what may only float over it (a tip about a button, an open list), 2 for a
+    panel next to it (the editor of a formula, a palette)."""
+    kind = _get(w, "AXSubrole")
+    if kind in ("AXStandardWindow", "AXDialog", "AXSystemDialog") or _get(w, "AXMain") is True:
+        return 0
+    return 2 if kind not in ("AXUnknown", None) else 0 if _get(w, "AXFocused") is True else 1
 
 
 def window(app: str, index: int = 0):

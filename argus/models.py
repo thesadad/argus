@@ -20,7 +20,7 @@ import os
 import re
 from functools import lru_cache
 
-# Claude Code resolves these aliases to the newest model of each family (`claude --model opus`).
+# Claude Code turns these short names into the newest model of each family it knew when it was made (`claude --model opus`).
 # Order and notes follow Claude's own model picker.
 CLAUDE_FAMILIES = (("opus", "Default"), ("sonnet", ""), ("fable", "Requires usage credits"), ("haiku", ""))
 
@@ -127,8 +127,8 @@ def _claude_api_featured(models: list[str]) -> list[str]:
     return out or _featured(models)
 
 
-def _claude_versions() -> dict[str, str]:
-    """Newest catalogued version per Claude family, e.g. {'opus': 'Opus 5.5'}."""
+def _newest_claudes() -> dict[str, str]:
+    """The newest catalogued model per Claude family, e.g. {'opus': 'claude-opus-5-5'}."""
     best: dict[str, str] = {}
     for key, info in _catalog().items():
         m = re.fullmatch(r"(?:anthropic/)?claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?", key)
@@ -136,7 +136,51 @@ def _claude_versions() -> dict[str, str]:
             fam = m[1]
             if fam not in best or _version(key) > _version(best[fam]):
                 best[fam] = key
-    return {fam: pretty(k) for fam, k in best.items()}
+    return best
+
+
+def _claude_versions() -> dict[str, str]:
+    """What each Claude family is called in the menu, e.g. {'opus': 'Opus 5.5'}: what your Claude Code really used last, if it said so,
+    because an older one still means an older model by "opus"."""
+    from . import skills
+
+    used = skills.store().get("claude_used", {}) or {}
+    return {fam: pretty(k) for fam, k in {**_newest_claudes(), **used}.items()}
+
+
+def claude_used(asked: str, real: str) -> str:
+    """Claude Code says which model answered. Returns it as Argus names models; for a short name ("claude-code/opus") it's remembered for
+    the menu."""
+    from . import skills
+
+    name = str(real or "").rsplit("/", 1)[-1].split("[")[0]
+    if not re.fullmatch(r"claude-[a-z]+-\d+(-\d{1,2})?(-\d{8})?", name):
+        return asked
+    fam = asked.partition("/")[2]
+    if fam in dict(CLAUDE_FAMILIES) and (skills.store().get("claude_used", {}) or {}).get(fam) != name:
+        skills.store().update("claude_used", lambda d: d.update({fam: name}), {})
+    return f"claude-code/{name}"
+
+
+_TOO_NEW: set[str] = set()  # full names this Claude Code turned down
+
+
+def newest_claude(family: str) -> str:
+    """A family's newest model for Claude Code, by its full name, because the short one can mean the generation before it. The short name
+    is what's left when Claude Code doesn't know the newest one yet."""
+    name = _newest_claudes().get(family)
+    model = f"claude-code/{name}" if name else ""
+    return model if model and model not in _TOO_NEW else f"claude-code/{family}"
+
+
+def turned_down(model: str, why: str) -> str:
+    """What to use instead when Claude Code can't use this model (it's older than the model, or your plan doesn't have it); "" when
+    something else is wrong. It's remembered until Argus starts again."""
+    m = re.fullmatch(r"claude-code/claude-([a-z]+)-[\d-]+", model)
+    if not m or not re.search(r"does not support this model|issue with the selected model", str(why)):
+        return ""
+    _TOO_NEW.add(model)
+    return f"claude-code/{m[1]}"
 
 
 def _row(value: str, label: str, note: str = "") -> dict:

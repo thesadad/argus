@@ -153,6 +153,37 @@ def find(labels: list[Label], want: str) -> list[Label]:
     return []
 
 
+_NUMBER = re.compile(r"\d|\b[oO][.,][oO]")  # 0.00 is often read as O.OO
+
+
+def fields(labels: list[Label], want: str) -> list[tuple[float, float]]:
+    """Where to click to type into the field with this label: on the value next to it, or beside the label when the field is empty.
+    Only for what looks like a field's label, with a colon behind it ("Name:") or a number next to it ("Width 120"): the title of a
+    tab or a button has neither."""
+    out = []
+    words = r"\W+".join(re.escape(w) for w in plain(want).split())
+    for t in find(labels, want):
+        m = re.search(rf"(?<!\w){words}(?!\w)\s*(:?)\s*(\S*)", t.text, re.I)
+        if not m:
+            continue
+        end, y = t.x + t.w, t.middle[1]
+
+        def value(text: str) -> bool:
+            return bool(_NUMBER.search(text) or m[1] and len(re.findall(r"\w", text)) > 1)
+        if re.search(r"\w", m[2]):  # both were read as one piece
+            if value(m[2]):
+                out.append((t.x + t.w * (m.start(2) + len(m[2]) / 2) / len(t.text), y))
+            continue
+        row = [o for o in labels if end - 0.3 * t.h < o.x < end + 20 * t.h and abs(o.middle[1] - y) < 0.6 * max(t.h, o.h) and re.search(r"\w", o.text)]
+        after = min(row, key=lambda o: o.x, default=None)
+        if after and not after.text.rstrip().endswith(":"):
+            if value(after.text):
+                out.append(after.middle)
+        elif m[1] and (not after or after.x - end > 2.5 * t.h):  # an empty field, up to the next label
+            out.append((end + min(2.5 * t.h, (after.x - end) / 2 if after else 2.5 * t.h), y))
+    return out
+
+
 def at(labels: list[Label], x: float, y: float) -> str:
     """What it says at a spot. A button is a little larger than the words on it."""
     near = [t for t in labels if t.x - t.h <= x <= t.x + t.w + t.h and t.y - 0.7 * t.h <= y <= t.y + 1.7 * t.h]

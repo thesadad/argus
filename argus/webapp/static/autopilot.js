@@ -657,6 +657,8 @@ async function apApps(soft) {
       apSelect(apModels(d.app_model), d.app_model || "", (v, l) => save({ app_model: v }, "App work: " + l))) : null,
     on ? apRow("Faster steps", "Your main model makes the plan; a faster one carries out its steps.",
       switchEl(d.fast_steps !== false, (v) => save({ fast_steps: v }, v ? "Plans run on a faster model" : "Plans run on your main model"))) : null,
+    apRow("Quick creative work", "Drawing, design and 3D go to Claude Haiku, which is several times faster than the bigger Claude models. Its drawings are a little simpler.",
+      switchEl(d.fast_creative !== false, (v) => save({ fast_creative: v }, v ? "Creative work goes to Claude Haiku" : "Creative work stays with your usual model"))),
     ...apBarSettings(d, save),
     on ? apSelfTest(d) : null,
     on ? h("details", { class: "ap-more" }, h("summary", { text: "Which apps" }),

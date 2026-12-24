@@ -293,7 +293,9 @@ teammate.
 Claude's own picker: versioned names (Opus 5.5, Sonnet 5.5, Fable 5.2, Haiku 5.5, GPT, Gemini, DeepSeek, Kimi, GLM...),
 a **Default** badge, notes such as "Requires usage credits", **More models** for each provider's full list, and an
 **Effort** row: auto, low, medium, high, extra high or max (extra high and max are Claude-only; other models treat
-them as high). Auto means low by voice, medium in a chat and high with **Think**. Model names come from LiteLLM's bundled model list, so updating LiteLLM brings new models. In the terminal, `argus -m <model>` or
+them as high). Auto means low by voice, medium in a chat and high with **Think**. With Claude, **creative work** (drawing, design, 3D)
+goes to Claude Haiku whichever Claude model you picked, because it answers several times faster; its drawings are a
+little simpler, and Settings → Desktop apps → **Quick creative work** switches that off. Model names come from LiteLLM's bundled model list, so updating LiteLLM brings new models. In the terminal, `argus -m <model>` or
 `/model <model>`. Per teammate: Team → the teammate → Brain. In the config file: `model:`.
 
 **Which one should I pick?**
@@ -661,7 +663,8 @@ The **Autopilot** page is where Argus works on its own for days, and shows you w
   AI call. It reads controls first and looks only when that isn't enough. On a Mac a picture only ever holds the app it
   works in: no other app, no notification, not your desktop. A window that's too small to draw in is made larger first.
   Use your mouse and it waits, then goes on; if
-  the screen locks, it waits until you unlock it; press Esc twice and it stops. Buttons that send, buy, delete or publish
+  the screen locks, it waits until you unlock it; press Esc twice and it stops. After 15 minutes of work it asks whether
+  to go on. Buttons that send, buy, delete or publish
   always ask, even inside a batch; before each click it checks that the spot belongs to the app you approved. The model you chat with gets the pictures, so it has to be one that
   can see: Claude, or an API model with vision. Off by default, separately from app control (Settings → Desktop apps).
 - **Ask from any app.** In the desktop app, press ⌘⇧Space (Ctrl+Alt+Space on Windows) over any app and a small Argus

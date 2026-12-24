@@ -159,6 +159,7 @@ def main() -> None:
 
         if len(argv) >= 3 and notify._in_app_bundle():
             notify.post_native(argv[1], argv[2], wait=5)
+            os._exit(0)  # at once: macOS may still be in the middle of its answer, and calling into a Python that is closing would crash
         return
     if argv[:1] == [runtime.MCP_FLAG]:
         from . import mcp_server

@@ -15,6 +15,7 @@ Team page (stored encrypted, like the rest).
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date, datetime, timedelta
 
@@ -107,6 +108,55 @@ def tiers(available: list[str] | None = None) -> dict:
         strong = learning.best_model(avail, main) or strong
     cheap = st["cheap"] or cfg.get("helper_model") or main
     return {"cheap": cheap, "strong": strong, "local": local}
+
+
+# --------------------------------------------------------------------------- creative work
+
+# Drawing, designing and 3D take many shapes and many looks at the result: there a quick model saves you minutes.
+_FROM = (r"(?:^|[.!?]\s+|\b(?:and|then)\s+)\W*(?:(?:hey|ok(?:ay)?|now|then|so|and|also|please|just|argus|can you|could you|would you|will you|i(?:'d| would) like you to|"
+         r"i (?:want|need) you to|help me(?: to)?|let'?s|go(?: ahead)? and|open [\w .-]{2,30}? and|(?:in|with|use|using) [\w .-]{2,30}?(?:,| to| and))\W+)*")
+_NEW = r"(?:make|create|build|generate|craft|render|model|produce)\s+(?:me\s+|us\s+)?(?:an?|some|another|one|two|three|\d+|new)\s+(?:new\s+)?"
+_ART = re.compile(_FROM + r"(?:(?:draw|paint|sketch|doodle|illustrate|sculpt|animate|design|redesign|zeichne|male(?=\s+(?:mir|uns|eine?|einen|den|das)\b)|skizziere|entwirf|"
+                  r"gestalte|dessine|peins|dibuja|pinta|diseña)\b(?!\s+(?:up|out|on|from|down|into|near|the line|(?:a |an |the |any |some )?(?:conclusions?|attention|"
+                  r"comparisons?|distinctions?|blanks?|salary|money|lots?|winners?)|(?:\w+\s+){0,4}?(?:schemas?|databases?|apis?|systems?|architectures?|experiments?|"
+                  r"stud(?:y|ies)|surveys?|courses?|curriculums?|workflows?|process(?:es)?|algorithms?|tests?|class(?:es)?|functions?|networks?|strateg(?:y|ies)|programs?|"
+                  r"protocols?|queries))\b)|" + _NEW + r"(?:[\w-]+\s+){0,4}?(?:logos?|icons?|posters?|flyers?|banners?|(?:greeting |birthday |business |christmas )cards?|"
+                  r"invitations?|wallpapers?|illustrations?|drawings?|paintings?|sketch(?:es)?|cartoons?|comics?|portraits?|characters?|mascots?|avatars?|scenery|scenes?|"
+                  r"landscapes?|sculptures?|statues?|3d\b|animations?|stickers?|artworks?|mock-?ups?|svgs?|(?:pictures?|images?) of)\b)|আঁক|এঁকে|ডিজাইন কর", re.I)
+_PLAIN = (r"\b(?:notes?|remind(?:ers?)?|events?|appointments?|meetings?|calls?|lists?|to-?dos?|tasks?|alarms?|timers?|folders?|files?|tabs?|windows?|documents?|docs?|pages?|"
+          r"sheets?|spreadsheets?|tables?|rows?|columns?|cells?|charts?|graphs?|formulas?|slides?|decks?|presentations?|reports?|letters?|e-?mails?|mails?|messages?|"
+          r"repl(?:y|ies)|drafts?|playlists?|contacts?|groups?|accounts?|entr(?:y|ies)|cop(?:y|ies)|backups?|duplicates?|shortcuts?|rules?|filters?|calendars?|bookmarks?|"
+          r"projects?|commits?|branch(?:es)?|databases?|screenshots?|recordings?|links?|passwords?|budgets?|invoices?|pdfs?|summar(?:y|ies)|translat(?:e|ions?)|"
+          r"calculations?|selections?)\b")
+_THING = re.compile(_FROM + _NEW + r"(?!(?:[\w-]+\s+){0,3}?" + _PLAIN + r")\w", re.I)
+_CHANGE = re.compile(_FROM + r"(?:make|add|change|give|turn|move|remove|put|colou?r|use|try|fix|rotate|again|redo|do (?:it|that) again|more|less|bigger|smaller|taller|wider|"
+                     r"shorter|another|finish|continue|go on|keep going|yes|no)\b", re.I)
+_QUESTION = re.compile(r"^\W*(?:(?:what|who|whose|when|where|which|why|how|is|are|was|were|do|does|did|should)\b|কিভাবে|কীভাবে|কেন)", re.I)
+_PLAIN = re.compile(_PLAIN, re.I)
+
+
+def creative(text: str, before: list[str] | tuple = (), in_app: bool = False) -> bool:
+    """Whether this asks for something to be drawn, designed or built for the eye. `before`: what you wrote before it, newest first: "make him
+    taller" goes on with a drawing. `in_app`: it's work in an app, where "build a snowman" can only be that, and "add a note" isn't."""
+    text = " ".join((text or "")[:2000].split())[:400]  # what you want comes first; what follows may be a page you pasted
+    if not text or _QUESTION.search(text):
+        return False
+    plain, made = _PLAIN.search(text), _ART.search(text) or (_THING.search(text) if in_app else None)
+    if made and (not plain or made.start() == 0):  # "remind me to paint the fence" is a reminder
+        return True
+    before = list(before)
+    return bool(not plain and len(text) < 200 and _CHANGE.search(text)
+                and any(creative(b, before[i + 1:], in_app) for i, b in enumerate(before[:2])))
+
+
+def creative_model(main: str) -> str:
+    """Who does creative work that `main` would do: the newest Claude Haiku, if that's Claude through Claude Code. It answers several times
+    faster (Settings → Desktop apps → "Quick creative work"). Any other model keeps its work: nothing goes to another company because of this."""
+    from . import desktopctl, models
+
+    if not main.startswith("claude-code") or not desktopctl.settings().get("fast_creative", True):
+        return main
+    return models.newest_claude("haiku")
 
 
 # --------------------------------------------------------------------------- health

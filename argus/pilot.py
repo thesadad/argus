@@ -34,9 +34,10 @@ from typing import Iterator
 from . import appnotes, desktopctl, overlay, screenctl, security, skills, voice
 from .desktopctl import DesktopError
 
-MAX_TURNS = 40        # windows shown to the model for one request
-MAX_COMMANDS = 300    # commands run for one request: a drawing done by hand takes many
-MAX_SECONDS = 900
+MAX_TURNS = 100       # windows shown to the model for one request
+MAX_COMMANDS = 2000   # commands run for one request, against one that goes round in circles: a drawing done by hand takes hundreds
+MAX_SECONDS = 900     # work on one request; after that you're asked whether it should go on
+NEARLY = 0.8          # of that time: now the model is told to come to an end
 MAX_FAILS = 4         # steps in a row that didn't work: then it says so instead of trying on
 WINDOW_CHARS = 9000   # of a window's text for the model
 MENU_CHARS = 7000     # of an app's menus, told once
@@ -56,6 +57,8 @@ BUILT = 5             # strokes after which it has drawn something worth a check
 
 CHECK = """Not done yet: look at the result first, in this picture, as the user will see it. {gone}They asked: "{wish}". You were going to say: "{answer}". Is each of these things really there to see? Is all of it in view and as large as the window can show it, with nothing cut off at an edge or by a frame? Is every part where it belongs and joined to the next one, nothing floating, sunk in, covered or in the wrong color? Would people see at once who or what it is? Put the two or three worst things right now, then "done" again. If all is well, just "done". Either way call it by the name in the request (asked for Einstein, it's "your cartoon Einstein", not "a professor"), and claim only what can be seen."""
 
+HURRY = ("You have about {n} minutes left for this. Do what matters most now, then \"done\": say what is there and what is still missing.")
+
 SYSTEM = """You work in apps on the user's {computer} for them, quickly and precisely. You get their request and the window of the app in front. Reply ONLY with commands, one per line, and no other text. Each line runs the moment you finish writing it.
 
 Commands
@@ -65,18 +68,19 @@ menu File > Export To > PDF… - choose an item from the app's menus as you are 
 key {save} - press a shortcut or a key: return, tab, escape, space, delete, up, down, left, right, pageup, pagedown. {moves}
 type TEXT - type where the cursor is; \\n starts a new line. In a dialog that saves, exports or opens a file: type its full path (~/Documents/plan.pdf), that goes to the folder and fills in the name; then click the dialog's button
 type [12] TEXT - type into the control with this number
+type [Width] 120 - in a picture: into the field beside that word, over its text; then key return
 type <<<
 several lines of text or code, exactly as they should be
 >>> - for anything long, or where spaces at the start of a line matter
 select "photo-*", "notes.txt" - select these by what they say, in a list (files, messages, layers, rows): then a shortcut or a menu item works on them. * stands for anything. In a text, select "the old words" and then type puts new ones in their place
-click [12] - press that control, or select that row. The numbers are the ones you are shown; a step on another app's number switches to that app by itself
-click "Save" - press the control with this label, also one that is about to appear, like a button in a dialog you just opened. Any words in the picture work too
+click [12] - press the control, or select the row, you are shown with this number; one of another app switches to that app by itself
+click "Save" - press the control with this label, also one about to appear, like a button in a dialog you just opened. Any words in the picture work too
 click 412 230 (or double, right) - at that spot in the picture
-drag 100 200 400 200 - from one spot to another; more spots make one stroke through all of them
+drag 100 200 400 200 - from one spot to another, or through more spots in one stroke
 curve 100 200 150 160 200 200 - the same as one smooth line, for drawing. A circle: 8 spots around it, ending where it began. The same spot twice is a corner
 scroll 400 300 5 - at that spot; + is down, - is up
 enlarge - make this window as large as the screen allows
-wait 3 - seconds, only for something slow like a page: after each step Argus waits by itself until the app has reacted or the file is saved
+wait 3 - seconds, only for something slow like a page: Argus waits by itself until the app has reacted or the file is saved
 look - get the window as it is now
 see - the same with a picture
 say TEXT - tell the user something while you work (rarely, unless they hear you)
@@ -86,12 +90,12 @@ pass - this isn't work in an app (a question, research, writing a file, code): s
 
 How to work
 - Write every step you are sure of in one reply, then "done". Use "look" instead when you have to see what happened first: a dialog, a search result, a page, a value you were asked for.
-- Before many small steps, look for one that does it all: select everything it is for, then a menu item that works on a selection. Leave the clipboard alone where you can: the user may have something in it.
+- Before many small steps, look for one that does it all: select everything it is for, then a menu item that works on a selection. Leave the user's clipboard alone where you can.
 - Shortcuts and menus are quicker and surer than clicks, a [number] or a "label" surer than a spot in the picture. Numbers can change with the window: after a step that opens or closes something, use labels or look.
 - In a sheet, type over a whole block at once from its first cell: a tab between cells, a new line for each row. Totals by month, person or product, and charts of them, need no formulas: click the table, make a pivot table from the menu, tick its fields, and insert the chart while that one is selected.
-- Of an app that draws its own window you get a picture, and the words in it with their positions. Keys often go to the part the pointer is over, so click there first.
-- Many apps can be scripted from the inside: a script or macro editor, a console, a command line, formulas. For work that would take dozens of clicks (building a scene or a drawing, changing many cells, layers or files) that is how an expert does it: open the app's own editor, type the script as a block, run it with the app's shortcut or button, then look at the result and at any error. Keep to the app itself: a script that names files, programs or the network, or hides what it does (exec, eval), has to wait for the user's OK, one that doesn't runs at once.
-- No scripting in this app, or the user wants it done by hand? Design as a person does: its shape and fill tools, exact numbers in its fields, copy, mirror, align, and strokes for what is left. Plan it first (where it begins and ends inside the page, then each part's place, size and color), draw the big forms, overlapping where they join, then what lies on top, and "see" after each part: a tool or color you didn't really pick spoils all that follows.
+- Of an app that draws its own window you get a picture, and the words in it with their positions. Keys go to the part under the pointer: click there first.
+- Many apps can be scripted from the inside: a script or macro editor, a console, a command line, formulas. For work that would take dozens of clicks (building a scene or a drawing, changing many cells, layers or files) that is how an expert does it: open the app's own editor, type the script as a block, run it with the app's shortcut or button, then look at the result and at any error. Keep to the app itself: a script that names files, programs or the network, or hides what it does (exec, eval), waits for the user's OK.
+- No scripting in this app, or the user wants it done by hand? Work as a designer does: shape tools for boxes and circles, closed, filled strokes (curve) for other forms, exact numbers in fields, copy, mirror, align. Plan it first (top and bottom on the page, then each part's place, size and color). Big forms first, overlapping where they join, then what lies on top; pick a color once for all that has it. "see" after each part: a tool or color you didn't really pick spoils what follows.
 - The user watches what you build grow, so show something new every few seconds. Go in stages, each with one short "say" and a short script of its own: 10 to 40 lines that add one part you can see (first the rough form of the whole, then its parts, colors, light, details). The first one also turns the view to the result: all of it, large, in color, a face or a front from the front. Run it, "see", put right what is off, then select all and type the next one over it: what earlier ones made is still there, so don't write it again. (Only where the text itself is the work, go to its end and add.) When it's finished, show it where the app gives it the most room, like another tab or view, and look at it there.
 - Make what was asked for, by its name. A well-known person becomes a friendly cartoon figure of them, like a toy: with what everyone knows them by (hair, beard, clothes, colors, number, pose), not someone made up instead, and without a word on what it isn't.
 - Something made for the eye (a drawing, a scene, a character, a page) deserves care. Decide first what makes it appealing: a clear idea, good proportions, colors that go together, light, a pose with life. A handful of basic shapes is a sketch, not a result: join and round the forms, and add the details that make it believable. Judge each picture like a strict art director (what is missing, cut off, floating, covered, stiff or dull?), put that right, and end with the best view of it on screen.
@@ -135,31 +139,39 @@ class ClaudeBrain:
     """Claude Code, kept open for the whole request (and a little longer, for your next one): starting it and reading the
     chat again for every step is what takes long. It gets no tools, no files and no shell, only words and pictures, and
     keeps no record of them."""
-    sees = True
+    sees, model, used = True, "", ""
 
     def __init__(self, model: str, system: str, cwd: str | Path, effort: str = "low"):
-        """effort: with more than low it thinks for up to a minute before its first word, and what it makes is no better for it."""
+        """effort: with more than low a big model thinks for up to a minute before its first word, and what it makes is no better for it.
+        Haiku is quick enough to think a little: what it draws gets clearly better."""
+        self.system, self.cwd, self.effort = system, cwd, effort
+        self._start(model)
+
+    def _start(self, model: str) -> None:
         exe = shutil.which("claude")
         if not exe:
             raise BrainError("Claude Code isn't installed")
-        sub = model.partition("/")[2]
+        sub, system, effort = model.partition("/")[2], self.system, self.effort
         cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--include-partial-messages", "--system-prompt", system, "--tools", "", "--strict-mcp-config",
                "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence", f"--effort={effort}",
                *([f"--model={sub}"] if sub else [])]
-        self.model, self.at, self.turns, self._late = model, time.time(), 0, False
+        self.model, self.used, self.at, self.turns, self._late = model, "", time.time(), 0, False
         self._events: queue.Queue = queue.Queue()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                     cwd=cwd, env={**os.environ, **QUIET_CLAUDE})
-        threading.Thread(target=self._read, daemon=True, name="argus-pilot").start()
+                                     cwd=self.cwd, env={**os.environ, **QUIET_CLAUDE})
+        threading.Thread(target=self._read, args=(self.proc, self._events), daemon=True, name="argus-pilot").start()
 
-    def _read(self) -> None:
-        for line in self.proc.stdout:
+    def _read(self, proc, events: queue.Queue) -> None:
+        for line in proc.stdout:
             try:
-                self._events.put(json.loads(line))
+                ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
-        self._events.put(None)
+            if ev.get("type") == "system" and ev.get("subtype") == "init":
+                self.used = str(ev.get("model") or "")  # which model really answers
+            events.put(ev)
+        events.put(None)
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -176,6 +188,19 @@ class ClaudeBrain:
 
     def say(self, text: str, picture: Path | None = None) -> Iterator[str]:
         """Send a message; the answer comes piece by piece."""
+        from . import models
+
+        try:
+            yield from self._say(text, picture)
+        except BrainError as e:
+            instead = models.turned_down(self.model, str(e)) if self.turns == 1 else ""
+            if not instead:
+                raise
+            self.close()  # this Claude Code is older than the model
+            self._start(instead)
+            yield from self._say(text, picture)
+
+    def _say(self, text: str, picture: Path | None) -> Iterator[str]:
         content: list[dict] = []
         if picture:
             data, mime = skills.open_picture(picture)
@@ -347,7 +372,7 @@ def prewarm(cfg: dict) -> bool:
         return False
 
 
-def _brain(agent, model: str, chat: str):
+def _brain(agent, model: str, chat: str, effort: str = "low"):
     """The process that already knows this chat, one that's ready, or a new one."""
     if not model.startswith("claude-code"):
         return ApiBrain(agent, model, system_prompt())
@@ -355,10 +380,10 @@ def _brain(agent, model: str, chat: str):
         for k in dict.fromkeys((chat, "")):
             b = _WARM.pop(k, None)
             if b is not None:
-                if b.alive() and b.model == model and b.turns < 30:
+                if b.alive() and b.model == model and b.effort == effort and b.turns < 30:
                     return b
                 b.close()
-    return ClaudeBrain(model, system_prompt(), Path(agent.cfg["data_dir"]) / "workspace")
+    return ClaudeBrain(model, system_prompt(), Path(agent.cfg["data_dir"]) / "workspace", effort)
 
 
 # --------------------------------------------------------------------------- which model works in your apps
@@ -606,9 +631,14 @@ def _says_little(items: list[dict]) -> bool:
 
 def _only_seen(items: list[dict]) -> bool:
     """Nothing in this window can be used by what it says: no field to type in, no control or text with a name. Then a picture is the
-    only way. (A small window with three plain buttons isn't that.)"""
-    return not any(i.get("role") in _FIELDS or (i.get("name") or i.get("description") or i.get("value")) and i.get("role") not in _ONLY_BOXES
-                   and i.get("subrole") not in _WINDOW_BUTTONS for i in items)
+    only way. (A small window with three plain buttons isn't that. The title in its frame says nothing about what is in it.)"""
+    title = next((i.get("name") for i in items if i.get("role") == "AXWindow"), None)
+
+    def usable(i: dict) -> bool:
+        says = i.get("name") or i.get("description") or i.get("value")
+        return i.get("role") in _FIELDS or bool(says) and i.get("role") not in _ONLY_BOXES and i.get("subrole") not in _WINDOW_BUTTONS \
+            and not (i.get("role") == "AXStaticText" and says == title)
+    return not any(usable(i) for i in items)
 
 
 _FIELDS = ("AXTextArea", "AXTextField", "AXSearchField", "AXComboBox")
@@ -805,6 +835,25 @@ def find_label(app: str, label: str, wait: float = 2.0) -> str:
         time.sleep(0.12)
 
 
+_INTO = re.compile(r"\[(?![\d.]+\])([^\[\]\n]{0,30}[^\W_][^\[\]\n]{0,30})\]\s*(?=\S)")  # type [Width] 120
+
+
+def find_field(app: str, label: str) -> str:
+    """Where `type [Width] 120` goes: the [id] of the text field with that name, or its place in the picture ("412 230") in a window
+    that draws its own. "" when the brackets are part of the text: no field has that name, or it's a list's "[x] milk"."""
+    everything, want = desktopctl.read(app)["items"], _norm(label)
+    hit = [f"[{i['id']}]" for i in _in_front(everything) if i.get("role") in _FIELDS and want in (_norm(i.get("name")), _norm(i.get("description")))]
+    if not hit and _says_little(everything) and screenctl.settings()["screen"]:
+        hit = [f"{x:.0f} {y:.0f}" for x, y in screenctl.find_field(app, label)]
+        if not hit and want != "x" and _only_seen(everything):  # there, letters typed on the page would be shortcuts
+            raise DesktopError(f"no field \"{label}\" can be made out in {app}'s window, so nothing was typed. Click into it, then type "
+                               "without the brackets")
+    if len(hit) > 1:
+        raise DesktopError(f"\"{label}\" is there {len(hit)} times, with fields at {', '.join(hit[:8])}. Nothing was typed: click into the "
+                           "one you mean, then type without the brackets")
+    return "".join(hit)
+
+
 _PATH = re.compile(r"(?<![\w/~.:])(?:~/|/)(?=[^\s/])")
 _OUTPUT = re.compile(r"\b(?:export|sav|convert|render|print|mov|copy|renam|duplicat)\w*\b[^\n.;]{0,80}\b(?:as|to|into|called|named|at|in)\s+[\"“']?$", re.I)
 
@@ -861,6 +910,7 @@ class Run:
         self.calling, self.anew = "desktop_do", 0  # the step the chat shows as running, and how often the model had to be asked anew
         self.made, self.checks, self.checked = 0, 0, 0  # what it built with scripts and strokes, how often it checked that, and after which step
         self.missing = ""  # a script that couldn't be typed and wasn't since: what it was for is missing
+        self.hurried = False  # whether it was told that its time is nearly up
         self.others = [a for a in desktopctl.named_apps(request)[:3] if desktopctl._key(a) != desktopctl._key(app)] if app else []
 
     def _may_see(self) -> None:
@@ -1096,11 +1146,16 @@ class Run:
         if op in ("key", "press") and sys.platform == "darwin":
             rest = _MAC_KEYS.get(desktopctl._combo(rest), rest)
         line = f"{'key' if op == 'press' else op} {rest}"
-        named = re.match(r"^[\"“'](.+?)[\"”']\s*$", rest) if op in ("click", "double", "right") else None
+        named = re.match(r"^(?:[\"“'](.+?)[\"”']|\[(?![\d.]+\])(.+?)\])\s*$", rest) if op in ("click", "double", "right") else None
+        into = _INTO.match(rest) if op == "type" else None
         if op != "wait":
             self._settle(typing=op == "type" and not re.match(r"\[[\d.]+\]", rest))
+        if into and (place := find_field(self.app, into.group(1))):
+            if not place.startswith("["):
+                return self._fill(into.group(1), place, rest[into.end():])
+            line = f"type {place} {rest[into.end():]}"
         if named:
-            line = f"{op} {find_label(self.app, named.group(1))}"
+            line = f"{op} {find_label(self.app, named.group(1) or named.group(2))}"
         s = screenctl.parse([line])[0]
         if s["op"] == "type" and s["text"].startswith("\n") and "element" not in s and desktopctl.at_line_start(self.app):
             line = line.replace("\\n", "", 1)  # "on a new line", and the cursor is on one already
@@ -1121,6 +1176,21 @@ class Run:
             opens, wait = s["op"] in ("click", "double"), 0.5 if s["op"] in ("click", "double") else 0.0
         self.pending = (before, time.time() + wait, opens) if wait else None
         return said
+
+    def _fill(self, label: str, place: str, text: str) -> str:
+        """Type into a field that is only drawn, over what is in it. Select All does that, except where it's in the app's own menus:
+        then it can mean everything on the page. There, a triple click."""
+        everything = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
+        taken = any(it["keys"] and desktopctl._combo(it["keys"]) == everything for it in desktopctl.menu_items(self.app))
+        steps = [f"triple {place}"] if taken else [f"click {place}", f"key {everything}"]
+        steps.append(f"type {text}")
+        self._allowed("desktop_do", {"app": self.app, "steps": steps})
+        for s in screenctl.parse(steps):
+            self.hold.step(self.app, {**s, "into": label})
+            if s["op"] == "click":
+                time.sleep(0.15)  # until the cursor is in it
+        self.pending = None
+        return f"typed {text.strip()[:60]} into \"{label}\""
 
     # ---- the whole request
     def _said(self, message: str, shot: Path | None) -> Iterator[str]:
@@ -1176,8 +1246,8 @@ class Run:
                 if op == "say":
                     yield {"type": "text", "text": rest + "\n\n", "say": True}  # news, not the answer: the voice window says it now
                     continue
-                if self.commands >= MAX_COMMANDS:
-                    return self._end("limit", f"I stopped after {MAX_COMMANDS} steps.")
+                if self._too_long():
+                    return self._unfinished()
                 self.commands += 1
                 shown = self._shown(op, rest)
                 args = json.dumps({"app": rest if op == "app" else self.app, "steps": shown}, ensure_ascii=False)
@@ -1222,9 +1292,10 @@ class Run:
                 message, shot = ("Reply only with commands, one per line, as described: for example \"done …\" with your answer, or "
                                  "\"pass\"."), None
                 continue
-            if self.fails >= MAX_FAILS or time.time() - self.t0 - screenctl.STATE["waited"] > MAX_SECONDS:
-                why = "it took too long" if self.fails < MAX_FAILS else f"several steps in a row didn't work. The last one: {failed}"
-                return self._end("limit", f"I stopped because {why}" + ("." if not why.endswith(".") else ""))
+            if self.fails >= MAX_FAILS:
+                return self._end("limit", f"I stopped because several steps in a row didn't work. The last one: {failed.rstrip('.')}.")
+            if self._too_long():
+                return self._unfinished()
             self.hold.release()
             overlay.looking(self.app, "Checking the result" if check else "")
             self.calling = "desktop_look"
@@ -1232,8 +1303,23 @@ class Run:
             message, shot = self._after(did, failed, ended == "see" or bool(check))
             if check:
                 message += "\n\n" + check
+            if not self.hurried and self._spent() > NEARLY * MAX_SECONDS:
+                self.hurried = True
+                message += "\n\n" + HURRY.format(n=max(1, round((MAX_SECONDS - self._spent()) / 60)))
             yield {"type": "tool_result", "name": "desktop_look", "result": f"Looked at {self.app}."}
-        self._end("limit", f"I stopped after looking at the window {MAX_TURNS} times.")
+        self._unfinished()
+
+    def _spent(self) -> float:
+        """Seconds of work on this request, without the time it waited for you."""
+        return time.time() - self.t0 - screenctl.STATE["waited"]
+
+    def _too_long(self) -> bool:
+        return self.commands >= MAX_COMMANDS or self._spent() > MAX_SECONDS
+
+    def _unfinished(self) -> None:
+        """Its time is up and it isn't done: what is there stays, and your "yes" goes on from there (target())."""
+        n = max(1, round(self._spent() / 60))
+        self._end("limit", f"I've been at this for {n} minute{'s' * (n > 1)} and it isn't finished yet. Shall I go on?")
 
     def _end(self, outcome: str, answer: str) -> None:
         self.outcome, self.answer = outcome, answer
@@ -1417,10 +1503,13 @@ def turn(agent, text: str) -> Iterator[dict]:
             return True
     if app is None:
         return False
+    from . import models, router
+
     _offer_claude(agent)
-    model, chat = app_model(agent.cfg), str(agent.cfg.get("chat_id") or "")
+    usual, chat = app_model(agent.cfg), str(agent.cfg.get("chat_id") or "")
+    model = router.creative_model(usual) if router.creative(text, agent._user_texts(6), in_app=True) else usual
     try:
-        brain = _brain(agent, model, chat)
+        brain = _brain(agent, model, chat, "medium" if model != usual else "low")
     except (BrainError, OSError):
         return False
     desktopctl.wake(desktopctl.named_apps(text)[:3] or [app])
@@ -1463,8 +1552,9 @@ def turn(agent, text: str) -> Iterator[dict]:
         return True
     if run.outcome == "done" and run.app:
         remember(run.app, text, run.did)
-    if model != agent.model:
-        yield {"type": "model", "model": model}
+    used = models.claude_used(run.brain.model, getattr(run.brain, "used", ""))
+    if used != agent.model:
+        yield {"type": "model", "model": used}
     yield {"type": "text", "text": run.answer}
     agent.app_work = {"app": run.app or app, "at": time.time()}
     agent.messages += [{"role": "user", "content": text}, {"role": "assistant", "content": run.answer}]

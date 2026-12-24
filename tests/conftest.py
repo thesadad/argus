@@ -60,9 +60,10 @@ def isolated(tmp_path, monkeypatch):
             monkeypatch.setattr(screenctl, "_layout", lambda: {})  # not this Mac's own keyboard
             paste = macax.paste
             monkeypatch.setattr(macax, "paste", lambda text, board=None: paste(text, board) if board is not None else "pasted")
-    from argus import briefing
+    from argus import briefing, notify
 
-    monkeypatch.setattr(briefing, "DEFAULTS", {**briefing.DEFAULTS, "notify": False})  # no desktop notifications in tests
+    monkeypatch.setattr(briefing, "DEFAULTS", {**briefing.DEFAULTS, "notify": False})
+    monkeypatch.setattr(notify, "send", lambda message, title="Argus": False)  # an Argus installed here would show it to whoever sits there
     cfg = load_config(model="test/model")
     skills.configure(cfg)
     yield cfg

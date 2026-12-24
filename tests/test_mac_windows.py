@@ -394,6 +394,18 @@ def test_the_window_that_is_worked_in_comes_before_a_panel_next_to_it(mac):
     assert macax.read("Desk")["title"] == "Book" and macax.window_titles("Desk") == ["Book", "Formula"]
 
 
+def test_a_tip_about_a_button_is_not_the_window(mac):
+    """Such a tip hung over an app's window and was read as if it were all there is."""
+    page = El("AXWindow", El("AXTextArea", Value="Hello"), Title="Page", Subrole="AXStandardWindow", Main=True)
+    macax, _ = mac(El("AXWindow", Title="org.example.Desk", Subrole="AXUnknown"), page)
+    assert macax.read("Desk")["title"] == "Page" and macax.window_titles("Desk") == ["Page", "org.example.Desk"]
+    macax, _ = mac(El("AXWindow", Title="Splash", Subrole="AXUnknown"))  # an app that has nothing else to show
+    assert macax.read("Desk")["title"] == "Splash"
+    tools = El("AXWindow", Title="Tools", Subrole="AXFloatingWindow")
+    macax, _ = mac(tools, El("AXWindow", Title="Drawn by the app itself", Subrole="AXUnknown"))
+    assert macax.window_titles("Desk") == ["Drawn by the app itself", "Tools"]
+
+
 # --------------------------------------------------------------------------- menus, keys, apps
 
 def test_a_menu_item_that_is_grey_for_a_moment_is_waited_for(mac):
@@ -1120,7 +1132,8 @@ def frames(monkeypatch):
         return wins[name]
 
     def put(el, attr, value):
-        wins[el][attr] = tuple(min(a, b) for a, b in zip(value, wins[el]["most"])) if attr == "AXSize" else value
+        step = wins[el].get("step", 9999)  # how much it grows at a time
+        wins[el][attr] = tuple(min(a, b, old + step) for a, b, old in zip(value, wins[el]["most"], wins[el]["AXSize"])) if attr == "AXSize" else value
 
     monkeypatch.setattr(macax, "windows", lambda app, retry=True: front)
     monkeypatch.setattr(macax, "_get", lambda el, attr: wins[el].get(attr))
@@ -1140,6 +1153,14 @@ def test_a_window_gets_all_the_room_there_is(frames):
     assert (w["AXPosition"], w["AXSize"]) == ((0.0, 40.0), (1000.0, 560.0)) and not macax.cramped("Canvas")
     with pytest.raises(macax.AXFail, match="can't be made larger"):
         macax.enlarge("Canvas")
+
+
+def test_a_window_that_grows_bit_by_bit_is_asked_until_it_stays(frames):
+    """As Inkscape does on a Mac: asked once, it kept its height and Argus worked in a strip of a window."""
+    from argus import macax
+
+    w = frames("page", 0, 312, 944, 120, step=130)
+    assert macax.enlarge("Canvas") == "made the window larger" and w["AXSize"] == (1000.0, 560.0)
 
 
 @pytest.mark.parametrize("window", [

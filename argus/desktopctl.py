@@ -104,7 +104,7 @@ def settings() -> dict:
     cfg = skills._cfg().get("desktop_apps") or {}
     saved = skills.store().get("desktop_settings", {}) or {}
     s = {"enabled": False, "allowed": [], "blocked": [], "fast_steps": True, "ask_each_step": False, "fast_apps": True,
-         "app_model": "", **{k: v for k, v in cfg.items() if k in ("enabled", "allowed", "blocked", "fast_apps", "app_model")}, **saved}
+         "fast_creative": True, "app_model": "", **{k: v for k, v in cfg.items() if k in ("enabled", "allowed", "blocked", "fast_apps", "app_model")}, **saved}
     s["allowed"] = [str(a).strip() for a in s.get("allowed") or [] if str(a).strip()]
     s["blocked"] = [str(a).strip() for a in s.get("blocked") or [] if str(a).strip()]
     return s
@@ -114,7 +114,7 @@ def save_settings(patch: dict) -> dict:
     cur = skills.store().get("desktop_settings", {}) or {}
     if "enabled" in patch:
         cur["enabled"] = bool(patch["enabled"])
-    for k in ("fast_steps", "ask_each_step", "set_up", "fast_apps"):
+    for k in ("fast_steps", "ask_each_step", "set_up", "fast_apps", "fast_creative"):
         if k in patch:
             cur[k] = bool(patch[k])
     if "app_model" in patch:  # "" automatic, "chat" the chat's own model, or a model's name (pilot.app_model)

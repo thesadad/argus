@@ -28,6 +28,23 @@ def test_finding_a_label_and_what_is_under_a_spot():
     assert eyes.at(L, 338, 55) == "Delete all" and eyes.at(L, 100, 300) == ""
 
 
+def row(*texts):
+    """Words side by side as they'd be read in a picture, each beginning at its x."""
+    return [eyes.Label(t, x, 10, 8 * len(t), 12) for t, x in texts]
+
+
+@pytest.mark.parametrize("labels, want, at", [
+    (row(("Width:", 10), ("80", 80)), "Width", 88), (row(("Width: 80", 10)), "width", 74), (row(("Width", 10), ("80 mm", 80)), "Width:", 100),
+    (row(("Change: W:", 10), ("O.OOO", 110), ("H:", 200), ("3", 240)), "W", 130),  # zeros read as letters
+    (row(("RGBA:", 10), ("f0c49aff", 80)), "RGBA", 112), (row(("Object name:", 10), ("Cube", 120)), "Object name", 136),
+    (row(("Name:", 10), ("Kind:", 300)), "Name", 80), (row(("Name:", 10)), "Name", 80), (row(("X:", 10), ("Y:", 60)), "X", 43),  # empty ones
+    (row(("Fill and Stroke", 10)), "Fill", None), (row(("Fill", 10), ("Stroke paint", 60)), "Fill", None), (row(("Cancel", 10)), "Cancel", None),  # tabs, buttons
+    (row(("Fill:", 10), ("a", 60)), "Fill", None), (row(("Width:", 10), ("80", 80)), "Height", None),
+])
+def test_a_field_is_found_by_the_word_beside_it(labels, want, at):
+    assert [(round(x), round(y)) for x, y in eyes.fields(labels, want)] == ([(at, 16)] if at else [])
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS reads text by itself")
 def test_a_mac_reads_the_words_in_a_picture():
     from PIL import Image, ImageDraw, ImageFont
@@ -112,10 +129,60 @@ def canvas(desk, monkeypatch):  # noqa: F811
     return screen
 
 
-def test_buttons_are_clicked_by_the_words_on_them(canvas, desk, isolated, monkeypatch):  # noqa: F811
-    answer, _, brain, asked = ask(desk, isolated, monkeypatch, "Export it in Canvas", "click \"Export\"\ndone Exported.")
+@pytest.mark.parametrize("how", ['"Export"', "[Export]"])
+def test_buttons_are_clicked_by_the_words_on_them(canvas, desk, isolated, monkeypatch, how):  # noqa: F811
+    answer, _, brain, asked = ask(desk, isolated, monkeypatch, "Export it in Canvas", f"click {how}\ndone Exported.")
     assert canvas.clicks == [(100, 50)] and answer == "Exported." and asked == []
     assert "Words in the picture, each with its middle: Export (100 50) · Delete (300 50)" in brain.got[0]
+
+
+def notes(canvas, monkeypatch, **words):  # noqa: F811
+    """What Argus does in the drawn window, in order, when these words are in it too."""
+    did = []
+    monkeypatch.setattr(canvas, "words", {**canvas.words, **{k + ":": v for k, v in words.items()}})
+    monkeypatch.setattr(canvas, "button", lambda x, y, down, which="left", count=1: did.append(("click", round(x), round(y), count)) if down else None)
+    monkeypatch.setattr(canvas, "quiet_key", lambda app, k: did.append(("key", desktopctl._combo(k))) or f"pressed {k}")
+    monkeypatch.setattr(canvas, "type_into", lambda app, text: did.append(("type", text)))
+    return did
+
+
+ALL = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
+
+
+def test_a_drawn_field_is_filled_by_the_word_beside_it(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    did, said = notes(canvas, monkeypatch, Width=(100, 200)), []
+    monkeypatch.setattr(screenctl.overlay, "action", lambda x, y, text, *a, **k: said.append(text))
+    _, events, _, asked = ask(desk, isolated, monkeypatch, "Make it 120 wide in Canvas", "type [Width] 120\nkey return\ndone Set.")
+    assert did == [("click", 170, 200, 1), ("key", ALL), ("type", "120"), ("key", "return")] and asked == []
+    assert events[1]["result"] == 'Done in Canvas: typed 120 into "Width".'
+    assert said[0] == "Clicking into “Width”" and said[-2] == "Typing “120” in “Width”"
+
+
+def test_select_all_that_means_the_whole_page_is_left_alone(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    """In Inkscape it picked every shape on the page, and the number for one of them moved them all away."""
+    did = notes(canvas, monkeypatch, Width=(100, 200))
+    monkeypatch.setattr(desktopctl, "menu_items", lambda app: [{"path": ["Edit", "Select All"], "keys": ALL, "sub": False}])
+    ask(desk, isolated, monkeypatch, "Make it 120 wide in Canvas", "type [Width] 120\ndone Set.")
+    assert did == [("click", 170, 200, 1), ("click", 170, 200, 2), ("click", 170, 200, 3), ("type", "120")]
+
+
+def test_nothing_is_typed_on_the_page_when_there_is_no_such_field(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    did = notes(canvas, monkeypatch, Width=(100, 200), Height=(100, 230))
+    canvas.words["Height :"] = (500, 230)
+    _, _, brain, _ = ask(desk, isolated, monkeypatch, "Make it red in Canvas", "type [RGBA] f0c49aff\nkey return", "type [Height] 5\nkey return", "done No.")
+    assert did == [] and 'no field "RGBA" can be made out in Canvas' in brain.got[1]
+    assert '"Height" is there 2 times, with fields at 170 230, 570 230' in brain.got[2]
+    ask(desk, isolated, monkeypatch, "Add milk in Canvas", "type [x] milk\ntype [ ] eggs\ndone Added.")  # the boxes of a list
+    assert did == [("type", "[x] milk"), ("type", "[ ] eggs")]
+
+
+def test_brackets_stay_in_a_text_unless_a_field_has_that_name(desk, isolated, monkeypatch):  # noqa: F811
+    ask(desk, isolated, monkeypatch, "In the Memo app, add a task", "key cmd+n\ntype [TODO] call Anna\ndone Added.")
+    assert desk.text == "[TODO] call Anna"
+    typed, real = [], desk.call
+    monkeypatch.setattr(desk, "call", lambda op, **a: typed.append((a["element"], a["text"])) or {"ok": True} if op == "type" else real(op, **a))
+    ask(desk, isolated, monkeypatch, "In the Memo app, save it as plan", "key cmd+s\ntype [Save As] plan\ndone Saved.")
+    assert typed == [("0.3.1", "plan")]
 
 
 def small(monkeypatch):

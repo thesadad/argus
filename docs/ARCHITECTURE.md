@@ -273,11 +273,15 @@ Each layer stands on its own, so one failing doesn't expose the rest. Full threa
   DeepSeek, Qwen, Kimi, GLM, MiniMax, Doubao and Tencent), and local Ollama models.
 - **Featured models:** the newest general-purpose models of the provider's own family (`OWN_FAMILY`), without dated
   snapshots, previews or special-purpose variants (`_NOT_FEATURED`). The rest sit behind "More models".
-- **Claude subscription:** the Claude Code aliases `opus`, `sonnet`, `fable`, `haiku`, labelled with the newest
+- **Claude subscription:** the Claude Code aliases `opus`, `sonnet`, `fable`, `haiku`, labelled with what Claude Code really used last, or the newest
   catalogued version (for example "Opus 5.5").
 - **Effort:** `low` to `max` goes to `claude --effort`; other providers get `reasoning_effort` (xhigh/max → high). Without a
   choice (`Agent.claude_effort`) Claude gets low by voice and for carrying out an approved plan, high with Think, else medium;
   scheduled teammates keep the level set in Claude Code itself.
+- **Creative work:** `router.creative()` tells drawing, design and 3D from the words of a request (and a change to it from the
+  messages before), and `creative_model()` gives it to the newest Claude Haiku with medium effort where Claude Code would have done
+  it anyway. `newest_claude()` asks for a model by its full name, since an older Claude Code means an older model by `haiku`; if it
+  turns the name down, `turned_down()` remembers that and the same request goes on with the short name.
 - **Safety:** `is_allowed()` only accepts models of connected providers and rejects anything that looks like a flag.
 
 ---

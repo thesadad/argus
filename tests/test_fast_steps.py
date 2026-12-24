@@ -1,7 +1,7 @@
 """Faster steps: your main model makes the plan; once you approve it, a faster model carries it out (per round with
 API models; with Claude Code, the same session resumes on Claude Haiku). Nothing here calls a model."""
 
-from argus import desktopctl, plans
+from argus import desktopctl, models, plans
 from argus.agent import HANDOFF_PROMPT, Agent
 
 
@@ -26,8 +26,10 @@ def test_the_faster_model_takes_over_only_after_you_approve_a_plan():
 
 
 def test_which_faster_model():
-    assert Agent(model="claude-code/opus").action_model() == "claude-code/haiku"
-    assert Agent(model="claude-code").action_model() == "claude-code/haiku"  # Claude's default model
+    haiku = models.newest_claude("haiku")
+    assert haiku.startswith("claude-code/") and "haiku" in haiku
+    assert Agent(model="claude-code/opus").action_model() == haiku
+    assert Agent(model="claude-code").action_model() == haiku  # Claude's default model
     assert Agent(model="claude-code/haiku").action_model() == ""  # already the fast one
     assert Agent(model="openai/gpt-big").action_model() == ""  # no helper model set: nothing to switch to
     assert Agent(model="openai/gpt-big", action_model="openai/gpt-mini").action_model() == "openai/gpt-mini"
@@ -69,9 +71,10 @@ def test_claude_code_hands_an_approved_plan_to_haiku_in_the_same_session(monkeyp
     agent = Agent(model="claude-code/opus", understand="off")
     runs = _fake_runs(agent, monkeypatch)
     out = "".join(e["text"] for e in agent._chat_claude_code("add a line to note.txt", []) if e["type"] == "text")
-    assert [r["model"] for r in runs] == ["claude-code/opus", "claude-code/haiku"]
+    haiku = models.newest_claude("haiku")
+    assert [r["model"] for r in runs] == ["claude-code/opus", haiku]
     assert runs[0]["fast_next"]  # so propose_plan tells the main model to stop after the plan
-    assert runs[1] == {"text": HANDOFF_PROMPT, "model": "claude-code/haiku", "handoff": True, "fast_next": False}
+    assert runs[1] == {"text": HANDOFF_PROMPT, "model": haiku, "handoff": True, "fast_next": False}
     assert out == "Starting now. Done: the line is saved."
     assert agent.messages[-1] == {"role": "assistant", "content": "Starting now. Done: the line is saved."}
 

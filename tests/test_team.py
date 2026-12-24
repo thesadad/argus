@@ -7,8 +7,10 @@ from datetime import datetime
 
 import pytest
 
-from argus import business, reports, security, skills, team
+from argus import business, notify, reports, security, skills, team
 from argus.store import Store
+
+REAL_SEND = notify.send  # conftest.py puts one in its place that shows nothing
 
 MAIL = {"imap_host": "imap.example.com", "smtp_host": "smtp.example.com", "smtp_port": "465", "username": "me@acme.example",
         "password": "app-password-123", "daily_limit": "2"}
@@ -302,6 +304,8 @@ def test_notification_text_is_never_script(monkeypatch):
     seen = []
     monkeypatch.setattr(team.subprocess, "Popen", lambda args, **k: seen.append(args))
     monkeypatch.setattr(team.sys, "platform", "darwin")
+    monkeypatch.setattr(notify, "send", REAL_SEND)
+    monkeypatch.delenv("ARGUS_NO_OS_PROMPTS", raising=False)
     evil = '" & do shell script "rm -rf ~" & "'
     team.notify(evil)
     assert seen and seen[0][-1] == evil and all(evil not in a for a in seen[0][:-1])
