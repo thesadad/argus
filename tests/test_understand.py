@@ -255,3 +255,67 @@ def test_learned_from_the_ai(monkeypatch, isolated):
     understand.learn("what's our money situation", "mcp__books__cash_flow")
     u = understand.engine_for(isolated).understand("what's our money situation", TODAY)
     assert u and u.tool == "mcp__books__cash_flow"
+
+
+# --------------------------------------------------------------- with an AI at hand, only what is plainly a command
+@pytest.fixture
+def own(isolated):
+    from argus import understand
+
+    understand._CACHE.clear()
+    return understand.engine_for(isolated)
+
+
+@pytest.mark.parametrize("text", [
+    "Please note that my dentist is called Doctor Weber, and tell me what seven times eight is.",
+    "Find the word invoice in my notes and count it", "Look up my notes about Berlin and write a packing list from them",
+    "Write an email to Bob, say thanks for the meeting and ask when the report is ready",
+    "Remember that my office opens at 9. What's the weather tomorrow?", "Remember to open the office at 9 tomorrow",
+    "Show the calendar for next week", "Show my leads from last month", "Check my inbox for the mail from Anna about the flat",
+    "What time is it in London?", "How do I share a note with Anna?", "What do my notes say about the rent?",
+])
+def test_more_than_a_command_goes_to_the_ai(own, text):
+    assert own.understand(text, TODAY, ai=True) is None
+
+
+@pytest.mark.parametrize("text,tool", [
+    ("Check my inbox, please.", "check_inbox"), ("Hey Argus, what's the date today?", "get_datetime"), ("What time is it now?", "get_datetime"),
+    ("What's on my calendar?", "calendar_agenda"), ("How are my goals going?", "goal_status"), ("আজ কত তারিখ", "get_datetime"),
+])
+def test_a_plain_command_is_answered_at_once(own, text, tool):
+    u = own.understand(text, TODAY, ai=True)
+    assert u and u.tool == tool
+
+
+@pytest.mark.parametrize("text,fact", [
+    ("remember that the office opens at 9", "the office opens at 9"), ("note that rahim prefers email", "rahim prefers email"),
+    ("Please remember that my office opens at 9 on Fridays.", "my office opens at 9 on Fridays"),
+])
+def test_a_fact_is_kept_word_for_word(own, text, fact):
+    for ai in (True, False):
+        u = own.understand(text, TODAY, ai=ai)
+        assert (u.tool, u.args) == ("remember", {"fact": fact})
+
+
+def test_what_you_look_for_keeps_its_words(own):
+    for text, query in (("search my notes for the invoice from Acme", "invoice from Acme"), ("find the word tax in my notes", "word tax"),
+                        ("what do you remember about rahim", "rahim")):
+        assert own.understand(text, TODAY).args == {"query": query}
+
+
+def test_what_the_ai_answered_once_is_only_a_shortcut_without_it(isolated):
+    from argus import understand
+
+    understand.learn("How many days until New Year's Eve?", "get_datetime")  # the AI looked at the date, and then counted
+    eng = understand.engine_for(isolated)
+    for text in ("How many days until New Year's Eve?", "How many days until my holiday?"):
+        assert eng.understand(text, TODAY, ai=True) is None and eng.understand(text, TODAY).tool == "get_datetime"
+
+
+def test_quick_answers_can_be_read_out(isolated, monkeypatch):
+    from argus.agent import Agent, _quick_answer
+
+    a = Agent({**isolated, "model": ""})
+    assert a.ask("note that rahim prefers email") == "Remembered: rahim prefers email"
+    assert a.ask("what do you remember about rahim") == "rahim prefers email"
+    assert _quick_answer("get_datetime", "Thursday 2026-12-24 12:47:13 +06 (UTC+0600)") == "It's 12:47 on Thursday, 24 December 2026."

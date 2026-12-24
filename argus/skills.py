@@ -601,7 +601,7 @@ def search_my_notes(query: str, k: int = 6) -> str:
     """
     hits = personal().kb_search(query, max(1, min(k, 15)))
     if not hits:
-        return "No matching notes." if personal().kb_sources() else "Knowledge base is empty (use `argus learn <folder>`)."
+        return "No matching notes." if personal().kb_sources() else "There are no notes yet. Add documents under Knowledge in the app, or with `argus learn <folder>`."
     return "\n\n".join(f"[{i}] {h['source']} (part {h['i'] + 1})\n{h['text']}" for i, h in enumerate(hits, 1))
 
 

@@ -441,6 +441,20 @@ def test_bridge_decision_denies_builtins_and_secrets(isolated):
     assert a._bridge_decide("mcp__argus__run_python", {"code": "print(1)"}) is True and len(asked) == 1
 
 
+def test_claude_code_asks_no_more_than_another_model_would(isolated):
+    """The rules let Argus remember something without a question: then it's the same through the approval bridge."""
+    from argus.agent import Agent
+
+    asked = []
+    for name, args in (("remember", {"fact": "I drink my tea without sugar"}), ("update_profile", {"field": "city", "value": "Dhaka"}),
+                       ("start_goal", {"goal": "learn to type"})):
+        a = Agent({**isolated, "model": "claude-code"}, approver=lambda *x: asked.append(x[0]) or False)
+        assert a._bridge_decide(f"mcp__argus__{name}", args) is True and a.authorize(name, json.dumps(args))[0] and asked == []
+        a._bridge_decide(f"mcp__argus__{name}", args, {"tainted": True, "review": None})  # after reading a web page it does ask
+        assert asked == [name]
+        asked.clear()
+
+
 # When Argus runs Claude Code, its MCP server runs a step that needs your OK only with an approval Argus gave: through
 # Claude Code's permission prompt, or asked for by the server itself. Claude Code skips that prompt for tools it may
 # use without asking (or that your own Claude Code settings allow), so "Claude Code asked you" is never assumed.

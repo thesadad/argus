@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from . import values as V
-from .text import STOP, Token, concept_bag, concepts_of, similarity, tokenize
+from .text import STOP, Token, concept_bag, concepts_of, normalize, similarity, tokenize
 
 # Argument types the engine fills.
 SLOT_TYPES = ("date", "period", "from", "to", "money", "amount", "currency", "name", "email", "items", "number", "text")
@@ -54,6 +54,7 @@ class Understood:
     missing: list[str]
     intent: Intent
     found: dict = field(default_factory=dict)  # what was read, for explaining
+    spare: list = field(default_factory=list)  # the words the tool has no use for (Token)
 
     @property
     def complete(self) -> bool:
@@ -66,7 +67,8 @@ BUILTIN: list[Intent] = [
            {"fact": "text"}, ["fact"]),
     Intent("recall", ["what do you remember about rahim", "what did i tell you about pricing"], {"query": "text"}),
     Intent("search_my_notes", ["search my notes for pricing", "find in my notes", "আমার নোটে খোঁজো"], {"query": "text"}, ["query"]),
-    Intent("get_datetime", ["what time is it", "what's the date today", "আজ কত তারিখ", "koyta baje"]),
+    Intent("get_datetime", ["what time is it", "what time is it now", "what's the date today", "what day is it today",
+                            "আজ কত তারিখ", "koyta baje"]),
     Intent("crm_add_lead", ["add a lead called Sara from Acme", "new lead Rahim at Beta Ltd rahim@beta.com", "নতুন লিড যোগ করো"],
            {"name": "name", "email": "email"}, ["name"]),
     Intent("crm_find", ["show my leads", "find leads at acme", "লিড দেখাও"], {"query": "name"}),
@@ -171,20 +173,31 @@ class Engine:
                 sim = min(1.0, sim + 0.05)
             u = self._fill(it, r, text, today)
             score = sim + (0.06 if not u.missing else -0.03 * len(u.missing)) - _unused_penalty(it, r)
-            out.append(Understood(it.tool, u.args, round(score, 3), u.missing, it, u.found))
+            out.append(Understood(it.tool, u.args, round(score, 3), u.missing, it, u.found, u.spare))
         # One tool may have several intents (built-in + learned): keep its best.
         best: dict[str, Understood] = {}
         for u in sorted(out, key=lambda x: -x.score):
             best.setdefault(u.tool, u)
         return sorted(best.values(), key=lambda x: -x.score)
 
-    def understand(self, text: str, today: str | None = None, day_first: bool = True, threshold: float = CONFIDENT) -> Understood | None:
+    def understand(self, text: str, today: str | None = None, day_first: bool = True, threshold: float = CONFIDENT,
+                   ai: bool = False) -> Understood | None:
+        """The tool this request is for, when that's clear. `ai`: there is an AI to ask, so only a plain command counts,
+        one the tool answers completely. The score alone doesn't say that: it asks whether the words of a command are in
+        the request, not what else is ("find the word invoice in my notes and count it")."""
         ranked = self.rank(text, today, day_first)
         if not ranked or ranked[0].score < threshold:
             return None
         if len(ranked) > 1 and ranked[0].score - ranked[1].score < MARGIN:
             return None
-        return ranked[0]
+        return ranked[0] if not ai or self._plain(ranked[0], text) else None
+
+    def _plain(self, u: Understood, text: str) -> bool:
+        if u.tool in LOOKUPS or u.intent.source == "learned" or _MORE.search(normalize(text)):
+            return False  # passages are to be read; what the AI once answered with a tool's help may need it again
+        known = set().union(*self._bags[self.intents.index(u.intent)])
+        return not any(t.text not in STOP and not (concepts_of(t.text) or {"w:" + t.text}) & known
+                       for t in u.spare if any(c.isalnum() for c in t.text))
 
     # ------------------------------------------------------------------ arguments
     def _fill(self, it: Intent, r: _Read, text: str, today: str) -> Understood:
@@ -264,6 +277,7 @@ class Engine:
             taken.update(range(i, j))
         # Choices named in the request: "unpaid invoices" -> status "unpaid", "vs last year" -> compare "last-year".
         words = {t.text for i, t in enumerate(r.tokens)}
+        chosen: set[str] = set()
         for arg, allowed in it.enums.items():
             if arg in args or types.get(arg) == "period":
                 continue
@@ -271,15 +285,25 @@ class Engine:
                 parts = [p for p in re.split(r"[-_ ]+", str(v).lower()) if p]
                 if parts and all(p in words for p in parts):
                     args[arg] = v
+                    chosen.update(parts)
                     break
         # Free text only where the tool said so (or must have it): leftover words are rarely a good "notes".
         text_arg = next((a for a, t in types.items() if t == "text" and (it.source != "app" or a in it.explicit or a in it.required)), None)
-        if text_arg and text_arg not in args:
-            rest = _free_text(r.tokens, taken)
+        said = bool(text_arg and text_arg not in args)
+        if said:
+            rest = _own_words(it.tool, r.tokens, text) if it.tool in _BEFORE else _free_text(r.tokens, taken)
             if rest:
                 args[text_arg] = rest
         missing = [a for a in it.required if a not in args]
-        return Understood(it.tool, args, 0.0, missing, it, found)
+        # What nothing above has used, and the values the tool has no argument for (a day, a sum of money).
+        kinds = set(types.values())
+        for values, fit in ((r.dates, {"date", "from", "to", "period"}), (r.periods, {"date", "from", "to", "period"}),
+                            (r.money, {"money", "amount", "items"}), (r.emails, {"email"})):
+            if not kinds & fit:
+                taken -= {i for v in values for i in range(v.start, v.end)}
+        spare = [] if said else [t for i, t in enumerate(r.tokens) if i not in taken and t.text not in chosen]
+        return Understood(it.tool, args, 0.0, missing, it, found, spare)
+
 
     def fill_missing(self, u: Understood, reply: str, today: str | None = None, day_first: bool = True) -> Understood:
         """A follow-up answer ("Acme", "next friday", "500") fills the first argument still missing."""
@@ -370,8 +394,47 @@ def _clean_description(desc: str) -> str:
     return " ".join(words).strip() or desc
 
 
+# Tools whose answer is something to read, not an answer: with an AI at hand, it reads the passages for you.
+LOOKUPS = {"recall", "search_my_notes", "find_report"}
+
+# A second request in the same breath: "... and count it", "..., then send it to Bob", "... . What's the weather?"
+_MORE = re.compile(
+    r"\b(?:and|then|also|plus|but|or)\s+(?:(?:then|also|please|now)\s+)*(?:tell|say|ask|answer|reply|explain|count|sum|"
+    r"calculate|compare|sort|list|show|give|get|find|search|look|check|read|open|close|start|stop|play|turn|set|put|save|"
+    r"keep|note|remember|remind|write|make|create|build|draft|draw|design|add|remove|delete|change|rename|move|copy|paste|"
+    r"print|send|email|mail|message|text|call|share|post|publish|book|order|buy|pay|translate|summari[sz]e|help|let|"
+    r"what|what's|how|who|when|where|why|which|is|are|do|does|can|could|should|will)\b"
+    r"|\bremember\s+to\b"                                     # that's a reminder or a job, not a fact
+    r"|[.!?;]\s+\w"                                           # a second sentence
+    r"|(?:^|\s)(?:এবং|আর|তারপর|ebong|tarpor)\s+(?!\d)", re.I)
+
 _COMMAND_WORDS = {"create", "show", "send", "change", "delete", "reminder", "note", "expense", "invoice", "pay"}
 _LEAD = {"that", "about", "for", "to", "me", "please", "i", "my", "on", "of", "the", "a", "an"}
+
+
+# For Argus' own tools that take words: which ones come before (and, in a search, after) what you mean.
+_POLITE = {"please", "pls", "plz", "kindly", "can", "could", "would", "will", "you", "hey", "hi", "ok", "okay", "argus", ",", ":"}
+_FACT = _POLITE | {"remember", "note", "মনে", "রাখো", "রাখুন", "রেখো", "mone", "rakho", "rakhun", "rekho"}
+_ASKED = STOP | _LEAD | _POLITE | {"say", "says", "said", "know", "remember", "there", "any", "anything", "something", "?", ".", "!", "up"}
+_BEFORE: dict[str, tuple[set, set]] = {  # tool -> words, concepts
+    "remember": (_FACT, set()), "recall": (_ASKED, {"show"}), "search_my_notes": (_ASKED, {"show", "note"}),
+    "find_report": (_ASKED, {"show", "statement"})}
+
+
+def _own_words(tool: str, tokens: list[Token], text: str) -> str:
+    """What you want remembered or looked up, exactly as you said it: "remember that the office opens at 9" -> "the
+    office opens at 9"."""
+    words, concepts = _BEFORE[tool]
+    a, b = 0, len(tokens)
+    while a < b and (tokens[a].text in words or concepts_of(tokens[a].text) & concepts):
+        a += 1
+    if tool == "remember":
+        if a < b and tokens[a].text in ("that", "যে", "je"):
+            a += 1
+    else:
+        while b > a and (tokens[b - 1].text in words or concepts_of(tokens[b - 1].text) & concepts):
+            b -= 1
+    return normalize(text)[tokens[a].start:tokens[b - 1].end].strip(" ,.") if a < b else ""
 
 
 def _free_text(tokens: list[Token], taken: set[int]) -> str:

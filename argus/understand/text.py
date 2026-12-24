@@ -118,7 +118,7 @@ CONCEPTS: dict[str, list[str]] = {
 STOP = {
     "a", "an", "the", "me", "us", "my", "our", "i", "we", "you", "please", "pls", "plz", "can", "could", "would", "will",
     "to", "of", "for", "on", "in", "at", "by", "and", "or", "is", "are", "was", "be", "do", "does", "did", "it", "that",
-    "kindly", "just", "hey", "ok", "okay", "want", "need", "like", "let's", "lets", "some", "all", "with", "from",
+    "kindly", "just", "hey", "argus", "ok", "okay", "want", "need", "like", "let's", "lets", "some", "all", "with", "from",
     "আমার", "আমাদের", "আমি", "একটা", "একটি", "টা", "টি", "এর", "র", "কে", "জন্য", "দয়া", "করে", "প্লিজ", "একটু", "ও", "আর",
     "amar", "amader", "ami", "ekta", "er", "ke", "jonno", "doya", "kore", "plz", "ektu", "o", "ar",
 }

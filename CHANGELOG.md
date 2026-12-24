@@ -52,6 +52,11 @@ It also brings everything from 0.5.1 below, which never came out as a download.
   with an older Claude Code can be the generation before the one in the menu.
 - **You see a long text grow.** While the model writes a page, a drawing or code for you, the chat, the bar and the pill
   show how far it is ("Writing game.html · 120 lines") instead of nothing until it's all there.
+- **The quick commands know their limits.** Argus answers plain commands by itself, without the AI ("what time is it",
+  "check my inbox"). It no longer takes a sentence that asks for more than that ("find the word invoice in my notes and
+  count it"): with an AI connected, the AI gets it. "Remember that …" now keeps exactly what you said.
+- **With Claude Code, Argus asks no more often than with other models.** Remembering something, a goal, a watch or a recipe
+  no longer brings up a question of its own. After Argus has read a web page or a mail in the same chat, it still asks.
 - **Drawing by hand.** A drag can go through many spots in one stroke, straight or as a smooth line, for drawing apps and
   whatever has no scripting. The button is always let go of, also when you stop it halfway. Work like this takes hundreds
   of small steps, so there is time for them. What isn't finished after 15 minutes stays as it is, and Argus asks whether it

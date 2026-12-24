@@ -285,11 +285,11 @@ class Agent:
         day_first = str(self.cfg.get("date_order", "dmy")).lower() != "mdy"
         u = None
         if self.pending is not None:
-            fresh = eng.understand(text, today, day_first)
+            fresh = eng.understand(text, today, day_first, ai=not only)
             u = fresh if fresh and fresh.tool != self.pending.tool else eng.fill_missing(self.pending, text, today, day_first)
             self.pending = None
         else:
-            u = eng.understand(text, today, day_first, understand.POSSIBLE if only else understand.CONFIDENT)
+            u = eng.understand(text, today, day_first, understand.POSSIBLE if only else understand.CONFIDENT, ai=not only)
         if u is None:
             return False
         self.messages.append({"role": "user", "content": text})
@@ -307,7 +307,7 @@ class Agent:
             result = skills.call_skill(u.tool, args)
             self.outside.read(u.tool, args)
             yield {"type": "tool_result", "name": u.tool, "result": result}
-            answer = _plain_result(result)
+            answer = _quick_answer(u.tool, result)
         else:
             yield {"type": "blocked", "name": u.tool, "reason": reason}
             answer = f"Not done: {reason}."
@@ -663,9 +663,7 @@ class Agent:
             self.audit.record("tool", tool=name, args=args, decision="plan", approved=True, reason=why,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
             return True
-        if decision == "allow" and (security.TOOL_RISK.get(name) in ("desktop", "plan") or security.per_call(name)):
-            # decided for this very step (an ordinary browser step or save, or you let Argus work in your apps
-            # without asking each step): no prompt
+        if decision == "allow":  # the same rules as with every other model (authorize): no question where they don't ask
             if name == "propose_plan":
                 self.plan = plans.parse(args)
             elif self.plan is not None:
@@ -673,8 +671,6 @@ class Agent:
             self.audit.record("tool", tool=name, args=args, decision="allow", approved=True, reason=reason,
                               tainted=self.tainted, model=self.model, agent=self.cfg.get("team_agent", ""))
             return True
-        if decision == "allow":  # reached the prompt only because it isn't pre-approved: still confirm with you
-            reason = f"{name} wants to run" + (" after reading untrusted content" if self.tainted else "")
         answer = self._put(name, args, reason)
         ok = answer is True
         if ok and once:
@@ -997,6 +993,19 @@ def _question_for(u) -> str:
     if typ == "name" and arg not in ("name", "who"):
         q = f"Which {arg.replace('_', ' ')}?"
     return q
+
+
+def _quick_answer(tool: str, result: str) -> str:
+    """The answer to a quick command, in words to read and to hear: some tools' own lines are written for a model."""
+    text = _plain_result(result)
+    now = re.match(r"\w+ (\d{4}-\d\d-\d\d) (\d\d:\d\d)", text) if tool == "get_datetime" else None
+    if now:
+        day = datetime.strptime(now[1], "%Y-%m-%d")
+        return f"It's {now[2]} on {day:%A}, {day.day} {day:%B %Y}."
+    if tool in ("remember", "recall"):  # "Remembered #1: …", "#1 (2026-12-24): …"
+        text = re.sub(r"^(Remembered )?#\d+(?: \([\d-]+\))?: ", lambda m: "Remembered: " if m[1] else "", text, flags=re.M)
+        return "\n".join("- " + ln for ln in text.splitlines()) if "\n" in text else text
+    return text
 
 
 def _plain_result(result: str) -> str:

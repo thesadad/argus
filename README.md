@@ -746,12 +746,12 @@ asks ("Who is it for?"). It works for Argus's own tools and for any connected ap
 
 | `understand:` in `argus.yaml` | |
 |---|---|
-| `auto` (default) | What it is sure of runs at once; everything else goes to the AI. If the AI can't be reached, it answers instead. |
+| `auto` (default) | Plain commands it understands completely run at once; everything else goes to the AI. If the AI can't be reached, it answers instead. |
 | `only` | Commands only, never an AI. The default when no model is chosen. |
 | `off` | Always the AI. |
 
 Commands go through the same approvals and audit log as the AI's tool calls. A request the AI answered with one tool
-is remembered and works offline next time (`understand_learn: false` to turn that off). Dates are day-first; set
+is remembered and works next time without an AI (`understand_learn: false` to turn that off). Dates are day-first; set
 `date_order: mdy` for month-first. A connected app's MCP tools can teach it their own phrases with
 `_meta["argus/intent"]`: example sentences and the kind of each argument.
 
