@@ -46,6 +46,7 @@ window.ArgusIslandView = (on) => {
     mail: "M4 5h16a1.500 1.500 0 0 1 1.500 1.500v11A1.500 1.500 0 0 1 20 19H4a1.500 1.500 0 0 1-1.500-1.500v-11A1.500 1.500 0 0 1 4 5zM3 7l9 6.500L21 7", yes: "M5 12.500l4.500 4.500L19 7.500", no: "M7 7l10 10M17 7L7 17",
   };
   ICON.draw = ICON.write;
+  ICON.size = "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7";
   function icon(kind) {
     const s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
     s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "icon"); p.setAttribute("d", ICON[kind] || ICON.tool); s.append(p);
@@ -352,15 +353,19 @@ window.ArgusIslandView = (on) => {
   let ticked = "", tickOf = null;
   function drawLine() {
     const s = M.line, is = s ? `${s.id} ${s.text} ${(s.keys || []).join()}` : "";
-    if (!s || is === ticked) return;
-    const same = tickOf && tickOf.id === s.id && tickOf.kind === s.kind && s.kind === "write" && line.querySelector(".tick.in span");
+    let now = line.querySelector(".tick.in");
+    if (!s || (is === ticked && now && lineWide)) return;
+    const up = now && tickOf && tickOf.id === s.id && tickOf.kind === s.kind && s.kind === "write" && now.querySelector("span");
+    if (up) { if (is !== ticked) up.textContent = s.text; } // it only counts up
+    else if (is !== ticked || !now) {
+      line.querySelectorAll(".out").forEach((e) => e.remove());
+      line.querySelectorAll(".tick").forEach((e) => { e.className = "tick out"; setTimeout(() => e.remove(), 230); });
+      now = el("div", "tick in");
+      const parts = wording(s);
+      if (M.turning || M.waiting) parts[0].className = s.keys && s.keys.length ? "" : "shimmer";
+      now.append(...(s.kind ? [icon(s.kind)] : []), ...parts); line.append(now);
+    }
     ticked = is; tickOf = s;
-    if (same) { same.textContent = s.text; return; } // it only counts up
-    line.querySelectorAll(".out").forEach((e) => e.remove());
-    line.querySelectorAll(".tick").forEach((e) => { e.className = "tick out"; setTimeout(() => e.remove(), 230); });
-    const now = el("div", "tick in"), parts = wording(s);
-    if (M.turning || M.waiting) parts[0].className = s.keys && s.keys.length ? "" : "shimmer";
-    now.append(...(s.kind ? [icon(s.kind)] : []), ...parts); line.append(now);
     now.style.right = "auto"; now.style.width = "max-content";
     const wide = Math.min(350, now.offsetWidth + 6);
     now.style.right = ""; now.style.width = "";

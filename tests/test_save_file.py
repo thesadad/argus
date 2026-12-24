@@ -136,3 +136,132 @@ def test_with_claude_code_argus_decides_each_save(isolated, home):
     assert a._bridge_decide("mcp__argus__save_file", desk) is True and "Desktop folder" in prompts[0]
     assert a._bridge_decide("mcp__argus__save_file", {"filename": "page.html", "content": GAME}) is True
     assert len(prompts) == 1  # Argus' own folder never asks
+
+
+# --------------------------------------------------------------------------- a drawing is looked at before it's done
+
+DRAWING = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><circle cx="50" cy="50" r="40" fill="#f00"/></svg>'
+
+
+@pytest.fixture
+def drawn(home, tmp_path, monkeypatch):
+    """Saving drawings for a model that can see; the pictures and the app they're opened in are stand-ins."""
+    from argus import business
+
+    opened, pictures = [], []
+
+    def picture(path):
+        pictures.append(path.read_text())
+        p = tmp_path / f"drawing-{len(pictures)}.png"
+        p.write_bytes(b"png")
+        return p
+    monkeypatch.setattr(documents, "_picture_of", picture)
+    monkeypatch.setattr(documents, "_open_in", lambda app, path: opened.append((app, path.name)) or f"It's open in {app}.")
+    monkeypatch.setattr(documents, "_DRAFTS", {})
+    business.set_context(sees=True)
+    yield {"opened": opened, "pictures": pictures, "folder": home / "Downloads"}
+    business.set_context()
+
+
+def test_a_drawing_is_looked_at_before_it_is_opened(drawn):
+    out = documents.save_file("cat.svg", DRAWING, folder="Downloads", open_in="Inkscape")
+    assert "Saved an image" in out and "\nImage saved: " in out and "correct=true" in out
+    assert "not open in Inkscape yet" in out and 'desktop_open with app "Inkscape"' in out and drawn["opened"] == []
+    better = DRAWING.replace("#f00", "#0f0")
+    out = documents.save_file("cat.svg", better, folder="Downloads", open_in="Inkscape", correct=True)
+    assert drawn["opened"] == [("Inkscape", "cat.svg")] and "It's open in Inkscape." in out and "not open" not in out
+    assert [p.name for p in drawn["folder"].iterdir()] == ["cat.svg"] and (drawn["folder"] / "cat.svg").read_text() == better
+    documents.save_file("cat.svg", DRAWING, folder="Downloads", correct=True)  # you may have it open: from now on it's yours
+    assert (drawn["folder"] / "cat.svg").read_text() == better and len(list(drawn["folder"].iterdir())) == 2
+
+
+def test_a_correction_never_replaces_what_you_have(drawn):
+    f = drawn["folder"] / "cat.svg"
+    f.write_text("mine")
+    documents.save_file("cat.svg", DRAWING, folder="Downloads", correct=True)
+    assert f.read_text() == "mine" and len(list(drawn["folder"].iterdir())) == 2
+    first = next(p for p in drawn["folder"].iterdir() if p != f)
+    documents.save_file("cat.svg", DRAWING.replace("40", "30"), folder="Downloads", correct=True)
+    assert 'r="30"' in first.read_text() and f.read_text() == "mine"  # Argus' own version, whatever name it got
+    first.write_text("changed by you")
+    documents.save_file("cat.svg", DRAWING, folder="Downloads", correct=True)
+    assert first.read_text() == "changed by you" and len(list(drawn["folder"].iterdir())) == 3
+    for d in documents._DRAFTS.values():
+        d["at"] -= documents.DRAFT_FOR + 1  # an hour later it's one of your files
+    documents.save_file("cat.svg", DRAWING, folder="Downloads", correct=True)
+    assert len(list(drawn["folder"].iterdir())) == 4
+
+
+def test_a_correction_finds_the_first_version(drawn, home):
+    (drawn["folder"] / "cat.svg").write_text("mine")
+    out = documents.save_file("cat.svg", DRAWING, folder="Downloads")
+    first = next(p for p in drawn["folder"].iterdir() if p.name != "cat.svg")
+    assert f'as "{first.name}" with correct=true' in out
+    documents.save_file(first.name, DRAWING.replace("40", "30"), folder="Downloads", correct=True)  # by the name it got
+    assert 'r="30"' in first.read_text() and len(list(drawn["folder"].iterdir())) == 2
+    call = {"filename": "cat.svg", "content": DRAWING.replace("40", "20"), "correct": True}  # it left the folder out this time
+    assert documents.save_outside(json.dumps(call)) == "Downloads"  # so it asks, or doesn't, like the first time
+    documents.save_file(**call)
+    assert 'r="20"' in first.read_text() and len(list(drawn["folder"].iterdir())) == 2
+    assert documents.save_outside(json.dumps({**call, "correct": False})) == ""  # a new file goes to the Argus folder
+
+
+def test_the_next_request_doesnt_replace_the_last_drawing(drawn):
+    from argus import business
+
+    business.set_context(sees=True, turn="draw a cat")
+    documents.save_file("cat.svg", DRAWING)
+    business.set_context(sees=True, turn="draw another cat")
+    out = documents.save_file("cat.svg", DRAWING.replace("40", "30"), correct=True)  # models say "correct" for a first version, too
+    assert (documents.output_dir() / "cat.svg").read_text() == DRAWING and "cat.svg:" not in out
+    assert len(list(documents.output_dir().glob("cat*.svg"))) == 2
+
+
+def test_two_drawings_with_one_name_stay_apart(drawn):
+    documents.save_file("cat.svg", DRAWING, folder="Downloads")  # one chat
+    documents.save_file("cat.svg", DRAWING.replace("40", "30"), folder="Downloads")  # and another, at the same time
+    second = next(p for p in drawn["folder"].iterdir() if p.name != "cat.svg")
+    documents.save_file(second.name, DRAWING.replace("40", "31"), folder="Downloads", correct=True)
+    assert (drawn["folder"] / "cat.svg").read_text() == DRAWING and 'r="31"' in second.read_text()
+    documents.save_file("cat.svg", DRAWING.replace("40", "32"), folder="Downloads", correct=True)  # which of them? A new file, then
+    assert (drawn["folder"] / "cat.svg").read_text() == DRAWING and 'r="31"' in second.read_text() and len(list(drawn["folder"].iterdir())) == 3
+
+
+def test_it_doesnt_correct_a_drawing_forever(drawn):
+    asked = []
+    for n in range(5):
+        asked.append("Compare it" in documents.save_file("cat.svg", DRAWING.replace("40", str(40 + n)), folder="Downloads", correct=n > 0))
+    assert asked == [True, True, True, False, False] and len(drawn["pictures"]) == 5
+
+
+def test_a_model_that_cant_see_opens_the_drawing_right_away(drawn):
+    from argus import business
+
+    business.set_context()
+    out = documents.save_file("cat.svg", DRAWING, folder="Downloads", open_in="Inkscape")
+    assert drawn["opened"] == [("Inkscape", "cat.svg")] and "Compare it" not in out and "Image saved: " in out  # you see it in the chat
+
+
+def test_a_broken_drawing_isnt_saved(drawn):
+    out = documents.save_file("cat.svg", DRAWING.replace("/></svg>", ""), folder="Downloads")
+    assert out.startswith("Not saved: the drawing is broken (") and list(drawn["folder"].iterdir()) == []
+    assert "there's no <svg> in it" in documents.save_file("cat.svg", "<p>a cat</p>", folder="Downloads")
+
+
+def test_the_picture_of_a_drawing_reaches_the_model(home, tmp_path, monkeypatch):
+    """The real picture on a Mac: red where the circle is, white paper elsewhere. Elsewhere there's no picture, only the file."""
+    import sys
+    import time
+
+    since = time.time()
+    out = documents.save_file("cat.svg", DRAWING, folder="Downloads")
+    if sys.platform != "darwin":
+        assert "Image saved" not in out
+        return
+    (picture,) = skills.pictures_taken("save_file", out, since)
+    from PIL import Image
+
+    im = Image.open(picture).convert("RGB")
+    assert im.size == (1000, 500) and im.getpixel((900, 400)) == (255, 255, 255)
+    r, g, b = im.getpixel((125, 125))
+    assert r > 200 and g < 60 and b < 60

@@ -275,7 +275,9 @@ Each layer stands on its own, so one failing doesn't expose the rest. Full threa
   snapshots, previews or special-purpose variants (`_NOT_FEATURED`). The rest sit behind "More models".
 - **Claude subscription:** the Claude Code aliases `opus`, `sonnet`, `fable`, `haiku`, labelled with the newest
   catalogued version (for example "Opus 5.5").
-- **Effort:** `low` to `max` goes to `claude --effort`; other providers get `reasoning_effort` (xhigh/max → high).
+- **Effort:** `low` to `max` goes to `claude --effort`; other providers get `reasoning_effort` (xhigh/max → high). Without a
+  choice (`Agent.claude_effort`) Claude gets low by voice and for carrying out an approved plan, high with Think, else medium;
+  scheduled teammates keep the level set in Claude Code itself.
 - **Safety:** `is_allowed()` only accepts models of connected providers and rejects anything that looks like a flag.
 
 ---

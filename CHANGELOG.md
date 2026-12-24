@@ -11,8 +11,8 @@ include breaking changes.
   the top of the screen, around the notch if your Mac has one, also over full-screen apps. It shows your words while you
   speak, says what it's about to do, and goes away again when it's done; you never need Argus' own window. You can cut in
   while it speaks, and "stop" stops it. One click switches this on. The microphone then stays on while Argus runs
-  (macOS shows its orange dot), the listening happens on this Mac, and no sound is kept or sent. Closing Argus' window
-  keeps it running. Settings → Voice.
+  (macOS shows its orange dot), but not while the screen is locked. The listening happens on this Mac, and no sound is
+  kept or sent. Closing Argus' window keeps it running. Settings → Voice.
 - **Watch Argus work.** Whenever it works in your apps, the pill shows the app's icon and what it's doing right now
   ("Writing code · 25 lines"), with all steps when you point at it. The app itself gets a frame, a pointer that moves to
   where the work is, and a short note on each step. With "Hey Argus" it also tells you how it's going (**Say how it's
@@ -22,6 +22,14 @@ include breaking changes.
   24 hardest of 48 test clips, all with synthetic voices, it got 7 in 100 words wrong. The small model used so far got
   16 in 100 wrong on all 48. Argus also takes your computer's languages into account instead of guessing one for each
   clip, and lets you finish: a short pause in the middle of a sentence no longer ends it.
+- **It knows how your apps are called.** The names of the apps on your Mac go along with the sound, so "open Critter" is
+  Krita (17 of 18 names right in a test with synthetic voices, 13 before), and a name that's only just missed, spoken or
+  typed ("in Oinkscape"), still finds its app.
+- **A drawing is looked at before it's opened.** When Argus writes a drawing (SVG), it gets a picture of it (Mac), which you see
+  in the chat as well, puts right what doesn't match your request, and only then opens it in the app you named. The
+  corrected drawing takes the first one's place; a file of yours, or one from an earlier request, is never replaced.
+- **You see a long text grow.** While the model writes a page, a drawing or code for you, the chat, the bar and the pill
+  show how far it is ("Writing game.html · 120 lines") instead of nothing until it's all there.
 - **Drawing by hand.** A drag can go through many spots in one stroke, straight or as a smooth line, for drawing apps and
   whatever has no scripting. The button is always let go of, also when you stop it halfway.
 - **Argus looks at what it made before it says "done".** After a drawing or a scene it compares the picture with your
@@ -162,6 +170,9 @@ include breaking changes.
   doesn't exist is said before anything is pressed. Hidden and system folders need your OK.
 
 ### Changed
+- **Claude answers sooner.** With **Effort** on Auto, Claude Code used to think as hard as you've set it for your own
+  coding, which can mean minutes for a small thing. Auto is now low by voice, medium in a chat and high with **Think**.
+  What you pick yourself stays, and scheduled teammates keep Claude Code's own setting.
 - **No question at every step.** Steps in your apps no longer ask by default; the setting **Ask before each step** brings
   that back. Argus still asks before it sends, buys, deletes, publishes, installs or replaces a file.
 - **Use your mouse, and Argus waits.** Moving it used to end the job. Now Argus lets you, then goes on, and looks at
@@ -211,6 +222,13 @@ include breaking changes.
 - **Shortcuts didn't work in Blender and other apps that watch the keyboard themselves**: cmd+a typed an a. Argus now
   presses the Command key itself, as a hand does.
 - **Code came out with doubled indentation** in editors that indent new lines on their own, when Argus wrote in stages.
+- **Pictures of an app could show more than the app** (Mac). While its window changed size Argus fell back on a picture of the
+  whole screen, and whatever lay over the window was in it, too. A picture now holds the app's own windows and nothing
+  else, and Argus waits until the window stands still. In full screen it saw only the app's toolbar; now it's all of it.
+- **Argus tried to draw in a window far too small for it.** It now makes such a window larger before it begins.
+- **Asked to draw someone famous, Argus made up somebody else.** Now it draws a friendly cartoon of the person you named.
+- **Files went to the Desktop without being asked to.** What Argus makes for you goes to your Argus folder unless you name
+  another one.
 - **"Done." when nothing had been done.** If the connection to the model broke, for example because the Mac went to
   sleep, the empty answer was reported as success. Argus now picks up where it was, or says that no answer came back.
 - **Answers with more than one line were cut to the first** when Argus worked in apps.

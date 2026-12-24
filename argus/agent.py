@@ -55,6 +55,7 @@ class Agent:
         self.outside = security.Outside()  # outside content in this chat, and where it came from
         self._tools_supported = True
         self.pending = None  # an understood request still waiting for one of its arguments (argus.understand)
+        self.turn = ""  # which message of yours it's working on
         self.plan = None  # a plan you approved for this message (plans.py)
         self._acted = False  # acted (beyond reading) since that plan was approved: no hand-over then
         self.yes_to: set[tuple] = set()  # what one yes of yours covers for this message: (app, why you were asked)
@@ -81,6 +82,16 @@ class Agent:
     @property
     def is_claude_code(self) -> bool:
         return self.model.startswith("claude-code")
+
+    def claude_effort(self, handoff: bool = False) -> str:
+        """How hard Claude thinks before it answers: what you picked in the model menu, or else what fits. Left open, Claude Code takes the
+        level you've set for your own coding, and with a high one you wait minutes for a small thing. "" = leave it to Claude Code."""
+        level = "" if handoff else self.cfg.get("effort")
+        if level in ("low", "medium", "high", "xhigh", "max"):
+            return level
+        if self.cfg.get("team_agent"):  # nobody is waiting for it
+            return "low" if handoff else ""
+        return "low" if handoff or self.cfg.get("aloud") else "high" if self.cfg.get("think") else "medium"
 
     def action_model(self) -> str:
         """The faster model that carries out a plan you approved ("" = the main model does it all). Settings →
@@ -134,7 +145,7 @@ class Agent:
         enabled = skills.enabled_skills(self.cfg)
         if "save_file" in enabled:
             makers = [t for t in MAKERS if t in enabled]
-            base += "\n\n" + SAVE_FILES.format(makers=f", {', '.join(makers)} for documents" if makers else "")
+            base += "\n\n" + SAVE_FILES.format(makers=f", {', '.join(makers)} for documents" if makers else "") + "\n\n" + FOR_THE_EYE
         base += "\n\n" + HONEST_FILES
         if self.cfg.get("spoken"):
             from . import voice
@@ -210,6 +221,7 @@ class Agent:
             from . import desktopctl
 
             desktopctl.asked()
+        self.turn = os.urandom(4).hex()
         self.plan = None  # a new message needs a new plan
         self.yes_to = set()  # a yes to code in an app, or to typing in a web page, is for one message
         if not attachments:
@@ -380,7 +392,7 @@ class Agent:
 
         business.set_context(agent=self.cfg.get("team_agent") or "owner", tainted=self.tainted,
                              run_id=self.cfg.get("team_run"), depth=int(self.cfg.get("team_depth") or 0),
-                             hold=bool(self.cfg.get("hold_review")))
+                             hold=bool(self.cfg.get("hold_review")), sees=self._sees_images(), turn=self.turn)
 
     # ------------------------------------------------------------------ LiteLLM backend
     def _user_content(self, text: str, attachments: list[str]):
@@ -486,7 +498,7 @@ class Agent:
             kw = self._completion_kwargs()
             try:
                 stream = litellm.completion(**kw)
-                chunks = []
+                chunks, writing = [], {}
                 for ch in stream:
                     chunks.append(ch)
                     if not ch.choices:
@@ -497,6 +509,12 @@ class Agent:
                         yield {"type": "reasoning", "text": rc}
                     if getattr(d, "content", None):
                         yield {"type": "text", "text": d.content}
+                    for c in getattr(d, "tool_calls", None) or []:
+                        at = getattr(c, "index", 0)
+                        call = getattr(c, "function", None)
+                        if at not in writing:
+                            writing[at] = Writing(getattr(call, "name", "") or "")
+                        yield from writing[at].more(getattr(call, "arguments", "") or "")
             except Exception as e:
                 msg = security.redact(str(e))
                 if self._tools_supported and "tool" in msg.lower() and "support" in msg.lower():
@@ -755,8 +773,8 @@ class Agent:
         _, _, sub = model.partition("/")
         if sub:
             cmd += [f"--model={sub}"]  # one argv item, so a model name can never be read as another flag
-        if not handoff and self.cfg.get("effort") in ("low", "medium", "high", "xhigh", "max"):
-            cmd += [f"--effort={self.cfg['effort']}"]
+        if effort := self.claude_effort(handoff):
+            cmd += [f"--effort={effort}"]
         if self.claude_session:
             cmd += ["--resume", self.claude_session]
 
@@ -764,10 +782,12 @@ class Agent:
         from .pilot import QUIET_CLAUDE
 
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                cwd=Path(self.cfg["data_dir"]) / "workspace", env={**os.environ, **QUIET_CLAUDE})
+                                cwd=Path(self.cfg["data_dir"]) / "workspace",
+                                # a long text for a tool comes as it's written, not in one piece at the end: see Writing
+                                env={**os.environ, **QUIET_CLAUDE, "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING": "1"})
         proc.stdin.write(text)
         proc.stdin.close()
-        mine, streamed, hidden = [], False, set()  # this process's text (also added to `answer`)
+        mine, streamed, hidden, writing = [], False, set(), Writing()  # mine: this process's text (also added to `answer`)
         try:
             for line in proc.stdout:
                 try:
@@ -778,14 +798,19 @@ class Agent:
                 if ev.get("session_id"):
                     self.claude_session = ev["session_id"]
                 if t == "stream_event":
-                    d = ev.get("event", {}).get("delta", {})
-                    if d.get("type") == "text_delta":
+                    part = ev.get("event", {})
+                    d = part.get("delta", {})
+                    if (part.get("content_block") or {}).get("type") == "tool_use":
+                        writing = Writing(str(part["content_block"].get("name", "")).replace("mcp__argus__", ""))
+                    elif d.get("type") == "input_json_delta":
+                        yield from writing.more(d.get("partial_json", ""))
+                    elif d.get("type") == "text_delta":
                         streamed = True
                         mine.append(d["text"])
                         answer.append(d["text"])
                         yield {"type": "text", "text": d["text"]}
-                    elif d.get("type") == "thinking_delta":
-                        yield {"type": "reasoning", "text": d.get("thinking", "")}
+                    elif d.get("type") == "thinking_delta" and d.get("thinking"):  # it may keep its thoughts to itself
+                        yield {"type": "reasoning", "text": d["thinking"]}
                 elif t == "assistant":
                     for block in ev.get("message", {}).get("content", []):
                         if block.get("type") == "tool_use":
@@ -832,6 +857,27 @@ class Agent:
 
 
 # ---------------------------------------------------------------------------------------------- helpers
+class Writing:
+    """A model writes a page, a drawing or code into a tool call, which only runs once all of it is there. This counts the lines meanwhile,
+    so you see it grow: {"type": "writing", "name": the tool, "file": what it will be called, "lines": so far}, twice a second at most.
+    Steps in an app aren't a text you'd read: those show on the screen."""
+
+    def __init__(self, tool: str = ""):
+        self.name, self.head, self.rest, self.lines, self.size, self.told = tool, "", "", 1, 0, 0.0
+
+    def more(self, part: str) -> Iterator[dict]:
+        """The next piece of the call's arguments (JSON)."""
+        self.head = (self.head + part)[:400]
+        self.size += len(part)
+        escapes = re.findall(r"\\(.?)", self.rest + part, re.S)  # a new line is written as \n; what follows a last \ is still to come
+        self.rest = "\\" if escapes and not escapes[-1] else ""
+        self.lines += escapes.count("n")
+        if self.size > 300 and time.time() - self.told > 0.5 and self.name and not self.name.startswith("desktop_"):
+            self.told = time.time()
+            m = re.search(r'"(?:filename|title)"\s*:\s*"([^"\\]{1,80})"', self.head)
+            yield {"type": "writing", "name": self.name, "file": m.group(1) if m else "", "lines": self.lines}
+
+
 def _once(args: str, reason: str) -> tuple | None:
     """What a yes to this covers for the rest of the message, or None when each step like it asks: (the app, and in a browser the
     site; why it's asked)."""
@@ -866,7 +912,13 @@ MAKER_APPS = {"make_pptx": ("keynote", "microsoft powerpoint"), "make_docx": ("p
 MAKERS = ("make_pdf", "make_docx", "make_xlsx", "make_pptx")
 SAVE_FILES = ("You can create files on the user's computer: save_file for text files (a web page or browser game as one "
               ".html file, notes, CSV, JSON){makers}. When the user wants something to open, play or keep, save it and "
-              "tell them where it is instead of asking them to copy code. Don't say you can't create files.")
+              "tell them where it is instead of asking them to copy code. Don't say you can't create files. "
+              "Leave out save_file's folder unless the user named one in this chat: not even the Desktop counts as asked for.")
+FOR_THE_EYE = ("A drawing, a character or a page is made of what was asked for, by its name. A well-known person becomes a "
+               "friendly cartoon figure of them, like a toy, with what everyone knows them by (hair, beard, clothes, colors, "
+               "number, pose), not someone made up instead, and without a word on what it isn't. Plan the forms and their "
+               "places first, let them join and overlap so that nothing floats, add the details that make it believable, and "
+               "judge the picture you get back like a strict art director.")
 HONEST_FILES = ("When you make a file or change something in an app, tell the user only what the tool result says "
                 "you made or did. Never add design details, features, tests or results it doesn't mention.")
 

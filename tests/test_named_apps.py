@@ -207,3 +207,36 @@ def test_any_app_you_have_can_be_named(monkeypatch, text, apps):
     """Nobody listed these: they're simply installed."""
     monkeypatch.setattr(desktopctl, "installed_apps", lambda: ["Krita", "Sound Lab", "News", "Home", "TextEdit"])
     assert desktopctl.named_apps(text) == apps
+
+
+@pytest.mark.parametrize("text, apps", [
+    ("Draw Leo Messi as a cartoon character in Oinkscape.", ["Inkscape"]), ("open inkscpae", ["Inkscape"]), ("start super colider", ["SuperCollider"]),
+    ("draw a gear in the free cad", ["FreeCAD"]), ("put it into libra office, please", ["LibreOffice"]),
+    ("write about lamps in dark tables", []), ("a call with keepers", []), ("open the previews", []), ("a meeting with the developer", []),
+    ("what does it say in the Developer app", ["Developer"]), ("write it with", []), ("open", []), ("Oinkscape is a funny word", []),
+])
+def test_a_name_that_was_only_just_missed(monkeypatch, text, apps):
+    """Misheard or mistyped; but no everyday word is taken for an app, nor "tables" for Darktable."""
+    monkeypatch.setattr(desktopctl, "installed_apps", lambda: ["Inkscape", "SuperCollider", "FreeCAD", "LibreOffice", "darktable", "Keeper", "Preview",
+                                                               "Developer", "TextEdit"])
+    assert desktopctl.named_apps(text) == apps
+
+
+def test_the_apps_you_added_are_told_apart_from_the_macs_own(monkeypatch):
+    here = {"/Applications": ["krita.app", "Inkscape.app", "notes.txt"], "/System/Applications": ["TextEdit.app"],
+            str(desktopctl.Path.home() / "Applications"): ["Homemade.app", "Inkscape.app"]}
+
+    def listdir(d):
+        if d not in here:
+            raise FileNotFoundError(d)
+        return here[d]
+    monkeypatch.setattr(desktopctl.sys, "platform", "darwin")
+    monkeypatch.setattr(desktopctl.os, "listdir", listdir)
+    monkeypatch.setitem(desktopctl._INSTALLED, "at", 0.0)
+    monkeypatch.setitem(desktopctl._INSTALLED, "names", [])
+    monkeypatch.setitem(desktopctl._INSTALLED, "own", [])
+    assert desktopctl.own_apps() == ["Homemade", "Inkscape", "krita"]
+    assert desktopctl.installed_apps() == ["Finder", "Homemade", "Inkscape", "TextEdit", "krita"]
+    monkeypatch.setattr(desktopctl.sys, "platform", "linux")
+    monkeypatch.setitem(desktopctl._INSTALLED, "at", 0.0)
+    assert desktopctl.own_apps() == [] == desktopctl.installed_apps()

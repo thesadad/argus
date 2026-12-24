@@ -118,6 +118,45 @@ def test_buttons_are_clicked_by_the_words_on_them(canvas, desk, isolated, monkey
     assert "Words in the picture, each with its middle: Export (100 50) · Delete (300 50)" in brain.got[0]
 
 
+def small(monkeypatch):
+    """The app's window is small until somebody enlarges it."""
+    made = []
+    monkeypatch.setattr(desktopctl, "cramped", lambda app: not made)
+    monkeypatch.setattr(desktopctl, "enlarge", lambda app: made.append(app) or "made the window larger")
+    return made
+
+
+def test_a_small_window_is_enlarged_before_the_work_begins(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    made, said = small(monkeypatch), []
+    monkeypatch.setattr(screenctl.overlay, "action", lambda x, y, text, *a, **k: said.append(text))
+    _, events, brain, asked = ask(desk, isolated, monkeypatch, "Draw a house in Canvas", "done Drawn.")
+    assert made == ["Canvas"] and said == ["Making the window larger"] and asked == []
+    assert events[0]["args"] == '{"app": "Canvas", "steps": "enlarge"}' and events[1]["result"] == "Done in Canvas: made the window larger."
+    assert "The app in front is Canvas." in brain.got[0]  # and it can do that itself, for a window that opens later
+    made.clear()
+    ask(desk, isolated, monkeypatch, "What is on the page in Canvas?", "enlarge\ndone Nothing.")
+    assert made == ["Canvas"]
+
+
+def test_a_window_stays_as_it_is_when_nothing_has_to_be_drawn_there(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    made = small(monkeypatch)
+    ask(desk, isolated, monkeypatch, "What is on the page in Canvas?", "done Nothing.")  # a question
+    ask(desk, isolated, monkeypatch, "In the Memo app, add eggs", "done Added.")  # what it says can be read, whatever its size
+    desktopctl.save_settings({"ask_each_step": True})
+    ask(desk, isolated, monkeypatch, "Draw a house in Canvas", "done Drawn.")
+    assert made == []
+
+
+def test_a_window_with_one_size_doesnt_hold_the_work_up(canvas, desk, isolated, monkeypatch):  # noqa: F811
+    small(monkeypatch)
+
+    def fixed(app):
+        raise desktopctl.DesktopError("this window can't be made larger")
+    monkeypatch.setattr(desktopctl, "enlarge", fixed)
+    answer, events, _, _ = ask(desk, isolated, monkeypatch, "Draw a house in Canvas", "done Drawn.")
+    assert "can't be made larger" in events[1]["result"] and answer.strip() == "Drawn."
+
+
 def test_the_pointer_rests_on_a_button_before_it_is_pressed(canvas, desk, isolated, monkeypatch):  # noqa: F811
     """Blender lost three of four clicks on a tab: with the first move it only lets go of the button that was under the pointer before."""
     did, clock = [], [0.0]
@@ -161,6 +200,7 @@ def test_what_it_built_is_looked_at_before_it_says_done(canvas, desk, isolated, 
                                                "done Here is Leo Messi.")
     assert answer.strip() == "Here is Leo Messi." and len(typed) == 2 and looks == ["Checking the result"] * 2
     assert "Not done yet: look at the result first" in brain.got[1] and "A footballer, framed in full." in brain.got[1]
+    assert 'They asked: "In the Canvas app, draw Leo Messi"' in brain.got[1]  # … so it's called what you called it
     assert "legs and all" in brain.got[2] and "never typed" not in brain.got[1]
 
 

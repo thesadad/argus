@@ -24,6 +24,7 @@ from . import overlay, voice
 _cv = threading.Condition()
 S: dict = {"v": 0,
            "on": False, "problem": "",           # listening for "Hey Argus", or why it can't
+           "locked": False,                      # … but not while the screen is locked
            "phase": "idle", "words": "",         # "listening": you're talking to Argus, and these are your words so far
            "wave": [0, []],                      # how loud you are: how many values there have been, and the last ones
            "app": "",                            # the app you were in when you called

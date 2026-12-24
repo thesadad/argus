@@ -159,16 +159,21 @@ def _fit(w: int, h: int) -> tuple[int, int]:
 
 
 def _take(app: str) -> Shot:
-    """The app's front window (the whole screen if it has none) as it is now, not saved anywhere."""
+    """The app's front window as it is now, not saved anywhere."""
     _need_screen(app)
-    plat = platform()
+    plat, k = platform(), desktopctl._key(app)
     if plat.front_is(app) is False:  # a picture of the screen shows what's on top: the app has to be
         with plat.front(app):
             time.sleep(0.15)
-    box = plat.window_bounds(app)
-    win = plat.window_id(app) if box else 0
-    x, y, w, h = box or (0.0, 0.0, *plat.screen_size())
-    img = plat.grab(x, y, w, h)
+    before = max((s for s in (_SHOTS.get(k), _GLANCES.get(k)) if s), key=lambda s: s.at, default=None)
+    for _ in range(4):
+        x, y, w, h = box = plat.window_now(app, (before.x, before.y, before.w, before.h) if before else None)
+        win, img = plat.window_id(app), plat.picture(app, x, y, w, h)
+        if not plat.gone(app, box):
+            break  # otherwise it moved while the picture was taken: that one shows a part of what's behind it
+        before = None
+    else:
+        raise DesktopError(f"{app}'s window keeps moving or changing its size, so there is no picture of it yet. Wait a moment, then look again")
     return Shot(app, x, y, w, h, *_fit(img.width, img.height), at=time.time(), win=win, img=img)
 
 
@@ -239,6 +244,11 @@ class Platform:
 
     def screen_size(self) -> tuple[float, float]: raise self.unsupported("seeing the screen")
     def window_bounds(self, app: str): return None
+    def window_now(self, app: str, last=None):
+        """Where the app's window is, for a picture of it; `last` is where it was in the picture before. The whole screen where that can't be told."""
+        return self.window_bounds(app) or (0.0, 0.0, *self.screen_size())
+    def gone(self, app: str, box) -> bool: return False  # is its window somewhere else now, or away
+    def picture(self, app: str, x, y, w, h): return self.grab(x, y, w, h)
     def window_id(self, app: str) -> int: return 0  # the number of that window, 0 where windows have none
     def window_box(self, win: int): return None  # where the window with that number is now
     def in_sight(self, app: str): return None  # [x, y, width, height] of the app's window if you can see all of it
@@ -368,10 +378,11 @@ class MacPlatform(Platform):
         b = self.Q.CGDisplayBounds(self.Q.CGMainDisplayID())
         return float(b.size.width), float(b.size.height)
 
-    def _windows(self):
+    def _windows(self, hidden=False):
+        """The windows on the screen from front to back; with `hidden` all there are, on the screen or not."""
         Q = self.Q
-        return Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
-                                            Q.kCGNullWindowID) or []
+        return Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionAll if hidden else Q.kCGWindowListOptionOnScreenOnly
+                                            | Q.kCGWindowListExcludeDesktopElements, Q.kCGNullWindowID) or []
 
     @staticmethod
     def _whose(pid: int) -> str:
@@ -387,20 +398,126 @@ class MacPlatform(Platform):
         return tuple(float(b.get(k, 0)) for k in ("X", "Y", "Width", "Height"))
 
     def _front_window(self, app):
-        key = desktopctl._key(app)
-        return next((w for w in self._windows() if desktopctl._key(str(w.get("kCGWindowOwnerName", ""))) == key and w.get("kCGWindowLayer", 1) == 0
-                     and min(self._box(w)[2:]) > 40), None)
+        """The app's window in front, or None: (its number, where it is, is it only passing through). A panel that floats only for an app
+        that has nothing else. While a window changes to full screen or back, macOS shows a nameless one as large as the screen instead."""
+        key, windows = desktopctl._key(app), self._windows()
+        own = [w for w in windows if desktopctl._key(str(w.get("kCGWindowOwnerName", ""))) == key and w.get("kCGWindowAlpha", 1)
+               and min(self._box(w)[2:]) > 40]
+        w = next((w for w in own if w.get("kCGWindowLayer", 1) == 0), None) or max(
+            (w for w in own if 0 < w.get("kCGWindowLayer", 0) < 1000), key=lambda w: self._box(w)[2] * self._box(w)[3], default=None)
+        if w is None:
+            return None
+        wide, high = self.screen_size()
+        return *self._whole(w, windows), not w.get("kCGWindowName") and self._box(w)[2] >= wide - 1 and self._box(w)[3] >= high - 1
+
+    def _whole(self, w, windows):
+        """A window with its other piece: in full screen the toolbar can be a window of its own above the page, or over the top of it."""
+        x, y, wide, high = self._box(w)
+        for o in windows:
+            ox, oy, ow, oh = self._box(o)
+            if (o.get("kCGWindowOwnerPID") == w.get("kCGWindowOwnerPID") and o.get("kCGWindowLayer", 1) == 0 and o.get("kCGWindowAlpha", 1)
+                    and abs(ox - x) <= 2 and abs(ow - wide) <= 2 and 10 < min(oh, high) <= 160 and oy <= y + high + 2 and y <= oy + oh + 2):
+                if oh > high:
+                    w = o  # the number of the bigger one: that is the window
+                y, high = min(y, oy), max(y + high, oy + oh) - min(y, oy)
+        return int(w.get("kCGWindowNumber", 0)), (x, y, wide, high)
 
     def window_bounds(self, app):
-        w = self._front_window(app)
-        return self._box(w) if w is not None else None
+        found = self._front_window(app)
+        return found[1] if found else None
 
     def window_id(self, app):
-        w = self._front_window(app)
-        return int(w.get("kCGWindowNumber", 0)) if w is not None else 0
+        found = self._front_window(app)
+        return found[0] if found else 0
 
     def window_box(self, win):
-        return next((self._box(w) for w in self._windows() if int(w.get("kCGWindowNumber", -1)) == win), None)
+        windows = self._windows()
+        w = next((w for w in windows if int(w.get("kCGWindowNumber", -1)) == win), None)
+        return self._whole(w, windows)[1] if w is not None else None
+
+    def window_now(self, app, last=None):
+        """Once it stays where it is: a window that opens, goes to full screen or changes its size is away for a moment, or only
+        passing through. Never the whole screen instead: that would show everything else you have open."""
+        found = self._front_window(app)
+        since = began = time.time()
+        while found is None or found[1] != last:
+            now = time.time()
+            if found is not None and now - since >= (1.0 if found[2] else 0.06):
+                break  # it has been there for a while: it is what the app shows, like a presentation
+            if now - began > 3.0:
+                if found is None:
+                    raise DesktopError(f"{app} has no window on the screen right now")
+                break
+            time.sleep(0.07)
+            was, found = found, self._front_window(app)
+            if found != was:
+                since = time.time()
+        return found[1]
+
+    def gone(self, app, box):
+        return self.window_bounds(app) != box
+
+    def _parts(self, app, area):
+        """What belongs into a picture of the app's window: the numbers of its own windows there, with its helpers' and what macOS draws
+        in them for it (a save dialog comes from a service, whose window isn't even listed as being on the screen). And the places of
+        what lies over them: a notification, a floating panel, another app."""
+        from . import macax
+
+        ra, key = macax.running(app), desktopctl._key(app)
+        pid, home = (int(ra.processIdentifier()), str(ra.bundleURL().path() if ra.bundleURL() else "")) if ra is not None else (0, "")
+        wide, high = self.screen_size()
+        x, y, w, h = area
+        own, over, boxes, mine = [], [], [], {}  # mine: does what this process shows belong to the app
+        for win in self._windows():  # front to back
+            b, owner, who = self._box(win), int(win.get("kCGWindowOwnerPID", 0)), str(win.get("kCGWindowOwnerName", ""))
+            if not win.get("kCGWindowAlpha", 1) or not win.get("kCGWindowSharingState", 1) or not (
+                    b[0] < x + w and x < b[0] + b[2] and b[1] < y + h and y < b[1] + b[3]):
+                continue  # elsewhere, or in no picture anyway, like what Argus itself draws on the screen
+            if owner not in mine:
+                mine[owner] = owner == pid or desktopctl._key(who) == key or self._helps(owner, home)
+            if mine[owner]:
+                own.append(int(win.get("kCGWindowNumber", 0)))
+                boxes.append(b)
+                if win.get("kCGWindowLayer", 1) == 0 and b[2] * b[3] >= 0.5 * w * h:
+                    break  # the window itself: all that comes now is behind it
+            elif not (who in ("Dock", "WindowManager", "Window Server") and b[2] >= 0.95 * wide and b[3] >= 0.95 * high):  # an invisible cover
+                over.append(b)
+        drawn = [int(win.get("kCGWindowNumber", 0)) for win in self._windows(hidden=True)
+                 if self._box(win) in boxes and win.get("kCGWindowAlpha", 1) and win.get("kCGWindowSharingState", 1)
+                 and int(win.get("kCGWindowOwnerPID", 0)) not in mine and self._serves(int(win.get("kCGWindowOwnerPID", 0)))]
+        return [*drawn, *own], over
+
+    @staticmethod
+    def _process(pid: int):
+        from AppKit import NSRunningApplication
+
+        return NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+
+    def _helps(self, pid: int, home: str) -> bool:
+        """A helper from inside the app, or the service of macOS that shows open and save dialogs in it."""
+        a = self._process(pid)
+        at = str(a.bundleURL().path() if a.bundleURL() else "") if a is not None else ""
+        return bool(home) and at.startswith(home + "/") or a is not None and "savepanel" in str(a.bundleIdentifier() or "").lower()
+
+    def _serves(self, pid: int) -> bool:
+        """A service that has no windows of its own: it draws in the windows of apps."""
+        a = self._process(pid)
+        return a is not None and a.activationPolicy() == 2
+
+    def picture(self, app, x, y, w, h):
+        """The app's window with its dialogs and menus, and nothing else you have open: no notification, no other app, not what is behind."""
+        own, over = self._parts(app, (x, y, w, h))
+        if own and MacPlatform._quick is None:
+            self.grab(x, y, w, h)  # finds out which way works on this Mac
+        img = self._quick_grab(x, y, w, h, own) if own and MacPlatform._quick else None
+        if img is not None:
+            return img
+        img = self.grab(x, y, w, h)  # macOS' own tool takes the area as it is: what lies over the window is covered
+        for bx, by, bw, bh in [*over, *(b for b in self._parts(app, (x, y, w, h))[1] if b not in over)]:
+            sx, sy = img.width / w, img.height / h
+            img.paste((128, 128, 128), (max(0, int((bx - x - 1) * sx)), max(0, int((by - y - 1) * sy)),
+                                        min(img.width, int((bx + bw - x + 1) * sx) + 1), min(img.height, int((by + bh - y + 1) * sy) + 1)))
+        return img
 
     def in_sight(self, app):
         """The window app works in, with its dialogs: the first one from the front, or the bigger one behind it that it belongs to
@@ -464,16 +581,18 @@ class MacPlatform(Platform):
             MacPlatform._quick = _alike(quick, im)
         return im
 
-    def _quick_grab(self, x, y, w, h):
+    def _quick_grab(self, x, y, w, h, only=None):
         """The picture straight from the window server: in a few milliseconds, and without what Argus itself draws on the screen
-        (since macOS 15.4 its screencapture tool shows that). None when that isn't possible."""
+        (since macOS 15.4 its screencapture tool shows that). `only`: just the windows with these numbers. None when that isn't possible."""
         from PIL import Image
 
         Q = self.Q
         try:
             if not Q.CGPreflightScreenCaptureAccess():  # without permission this gives an empty desktop instead of an error
                 return None
-            im = Q.CGWindowListCreateImage(Q.CGRectMake(x, y, w, h), Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID, Q.kCGWindowImageDefault)
+            area = Q.CGRectMake(x, y, w, h)
+            im = Q.CGWindowListCreateImageFromArray(area, only, Q.kCGWindowImageDefault) if only else Q.CGWindowListCreateImage(
+                area, Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID, Q.kCGWindowImageDefault)
             if im is None or Q.CGImageGetBitsPerPixel(im) != 32:
                 return None
             wide, high = Q.CGImageGetWidth(im), Q.CGImageGetHeight(im)
@@ -1259,7 +1378,7 @@ def _point(app: str, s: dict, plat: Platform, show=None, approved: set | None = 
 # --------------------------------------------------------------------------- steps
 
 POINTER_OPS = ("click", "double", "right", "move", "drag", "scroll")
-STEP = re.compile(r"^\s*(click|double|right|move|drag|curve|scroll|type|key|wait|press|open|menu|select)\b\s*(.*)$", re.I | re.S)
+STEP = re.compile(r"^\s*(click|double|right|move|drag|curve|scroll|type|key|wait|press|open|menu|select|enlarge)\b\s*(.*)$", re.I | re.S)
 MAX_SPOTS = 200  # in one stroke
 
 
@@ -1317,6 +1436,8 @@ def parse(steps: str | list) -> list[dict]:
             out.append({"op": "type", "text": text.replace("\\n", "\n"), **({"element": el.group(1)} if el else {})})
         elif op in ("key", "press"):
             out.append({"op": "key", "keys": rest.strip()})
+        elif op == "enlarge":
+            out.append({"op": "enlarge"})
         elif op == "wait":
             out.append({"op": "wait", "seconds": max(0.0, min(nums[0] if nums else 0.5, 5.0))})
         elif op == "open":  # open a document in the app (or just open the app)
@@ -1396,6 +1517,8 @@ def preview(app: str, steps: list[dict], spots: bool = False) -> list[str]:
             out.append(f"open {Path(s['file']).name}" if s.get("file") else f"open {app}")
         elif s["op"] == "menu":
             out.append("choose " + " > ".join(s["path"]))
+        elif s["op"] == "enlarge":
+            out.append("make the window larger")
         elif s["op"] == "select":
             out.append("select " + ", ".join(f"\"{n[:40]}\"" for n in s["names"][:4]) + (f" and {len(s['names']) - 4} more" if len(s["names"]) > 4 else ""))
     return out
@@ -1664,6 +1787,9 @@ def _steps(app: str, steps: list[dict], approved: set, plat: Platform, done: lis
                             said, saved = saved(), None
                 if saved:
                     said = saved()
+            elif op == "enlarge":
+                overlay.action(None, None, "Making the window larger", "size")
+                said = desktopctl.enlarge(app)
             elif op == "wait":
                 if s["seconds"] > 1:
                     overlay.action(None, None, f"Waiting for {app}", "wait")
@@ -1860,7 +1986,7 @@ def desktop_do(app: str, steps: str, look_after: bool = True) -> str:
         field)
         select "photo-*", "notes.txt" (in a list, by what they say; or words in a text) · click [0.3.1]
         click 412 230 · double 412 230 · right 412 230 · drag 100 200 400 200 (more spots: one stroke through all of them) · curve 100 200 150 160 200 200 (one smooth line through its spots) · scroll 400 300 5 (+ down, - up)
-        wait 1
+        wait 1 · enlarge (makes the window as large as the screen allows)
     [id] is a control from desktop_read or desktop_look. x y are pixels in the latest desktop_look picture of this
     app; those steps need "screen and pointer" on in Settings. Example, adding a line to a note and saving:
         open ~/notes/todo.txt

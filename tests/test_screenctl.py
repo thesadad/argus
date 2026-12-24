@@ -204,6 +204,13 @@ def test_a_nudge_isnt_worth_a_word(hand, monkeypatch):
     assert not any("Waiting" in s for s in hand.said)
 
 
+def test_the_window_can_be_made_larger(hand, monkeypatch):
+    done = []
+    monkeypatch.setattr(desktopctl, "enlarge", lambda app: done.append(app) or "made the window larger")
+    out = screenctl.desktop_do("Notes", "enlarge", look_after=False)
+    assert done == ["Notes"] and "made the window larger" in out and screenctl.preview("Notes", screenctl.parse("enlarge")) == ["make the window larger"]
+
+
 def test_the_mouse_is_yours_until_argus_needs_it_again(hand):
     screenctl.capture("Notes")
     a = pic(300, 150)

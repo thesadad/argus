@@ -351,7 +351,7 @@ def follow(events, chat: str, via: str = "chat", wish: str = ""):
                 except (ValueError, AttributeError):
                     app = ""
                 begin(chat, "" if desktopctl.blocked(app) else app, via, wish)
-            if kind == "tool_call" and said.strip() or kind == "text" and ev.get("say"):  # what it says on the way
+            if kind in ("tool_call", "writing") and said.strip() or kind == "text" and ev.get("say"):  # what it says on the way
                 if JOB["chat"] == chat:
                     news(ev["text"] if kind == "text" else said)
                 said = ""

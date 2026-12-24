@@ -23,6 +23,7 @@ Safety, on top of the normal policy:
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -197,14 +198,21 @@ _YOURS = {"safari", "arc", "edge", "brave", "mail", "outlook", "spark", "message
 _WORDS = {"news", "home", "tips", "phone", "journal", "image capture", "siri", "chess", "mirror", "photo booth", "font book", "dashboard",
           "launchpad", "time machine", "games", "magnifier", "digital color meter", "screenshot", "console", "steam", "signal", "things", "line",
           "drafts", "flow", "focus", "sessions", "arcade", "wallet", "health", "fitness", "files", "find my", "shortcuts", "automator",
-          "grapher", "front", "spark", "unity", "zoom", "loom", "notion", "sketch", "bear", "craft", "linear", "cursor", "windows app"}
-_INSTALLED: dict = {"at": 0.0, "names": [], "open_at": 0.0, "open": []}
+          "grapher", "front", "spark", "unity", "zoom", "loom", "notion", "sketch", "bear", "craft", "linear", "cursor", "windows app",
+          "apps", "developer", "mission control", "screen sharing", "system information", "antigravity"}
+_INSTALLED: dict = {"at": 0.0, "names": [], "own": [], "open_at": 0.0, "open": []}
 
 
 def installed_apps() -> list[str]:
     """The apps on this Mac: the .app bundles in the usual folders, re-read every few minutes, and those that are open now, wherever
     they are. Elsewhere: []."""
     return sorted({*_in_folders(), *_open_now()})
+
+
+def own_apps() -> list[str]:
+    """The apps that were added to this Mac, at most 40: names you may mention that a speech model has never heard. Elsewhere: []."""
+    _in_folders()
+    return _INSTALLED["own"][:40]
 
 
 def _open_now() -> list[str]:
@@ -223,20 +231,24 @@ def _in_folders() -> list[str]:
     if time.time() - _INSTALLED["at"] < 300:
         return _INSTALLED["names"]
     names: list[str] = []
+    own: list[str] = []
     if sys.platform == "darwin":
-        for d in ("/Applications", "/Applications/Utilities", "/System/Applications",
-                  "/System/Applications/Utilities", str(Path.home() / "Applications")):
+        for d in (str(Path.home() / "Applications"), "/Applications", "/Applications/Utilities", "/System/Applications",
+                  "/System/Applications/Utilities"):
             try:
                 names += [n[:-4] for n in os.listdir(d) if n.endswith(".app")]
             except OSError:
                 pass
+            if d == "/Applications":
+                own = sorted(set(names), key=str.lower)
         names.append("Finder")  # it lives with the system's own parts, not in Applications
-    _INSTALLED.update(at=time.time(), names=sorted(set(names)))
+    _INSTALLED.update(at=time.time(), names=sorted(set(names)), own=own)
     return _INSTALLED["names"]
 
 
 def as_written(text: str) -> str:
-    """Speech becomes "text edit", "photo shop" or "git hub desktop": the names of apps in one's own spelling again."""
+    """Speech becomes "text edit", "photo shop" or "git hub desktop": the names of apps in one's own spelling again. "In Oinkscape"
+    and "in Inkscpae" are Inkscape, too."""
     names = {re.sub(r"[\W_]+", "", _key(n)): n for n in [*(a for al in _APP_ALIASES.values() for a in al), *WORK_APPS, *installed_apps()]}
     words, out, i = str(text or "").split(" "), [], 0
     while i < len(words):
@@ -252,9 +264,30 @@ def as_written(text: str) -> str:
         else:
             out.append(words[i])
             i += 1
+    for i, w in enumerate(out):
+        at = i + 1 + (out[i + 1:i + 2] in (["the"], ["my"]))
+        for n in (2, 1) if w.lower() in _LEADS else ():  # "in oinkscape", "start super colider"
+            m = re.fullmatch(r"([\w' -]{5,}?)([.,!?;:'’\"”)]*)", " ".join(out[at:at + n]))
+            name = _nearly(re.sub(r"[\W_]+", "", m.group(1).lower())) if m else ""
+            if name:
+                out[at:at + n] = [name + m.group(2)]
+                break
     return " ".join(out)
 
 
+def _nearly(said: str) -> str:
+    """The installed app whose name was only just missed, or "". Never one that's also an everyday word, nor for its plural."""
+    best = (0.84, "")
+    for name in installed_apps():
+        k = re.sub(r"[\W_]+", "", _key(name))
+        if k == said:
+            return ""
+        if len(k) >= 6 and abs(len(k) - len(said)) < 2 and said != k + "s" and _key(name) not in _EVERYDAY | _YOURS | _WORDS:
+            best = max(best, (difflib.SequenceMatcher(None, k, said).ratio(), name))
+    return best[1]
+
+
+_LEADS = {"in", "into", "inside", "using", "via", "with", "open", "launch", "start"}
 _LITTLE = {"a", "an", "the", "in", "on", "at", "to", "of", "for", "my", "your", "with", "and", "or", "is", "it", "i"}
 
 
@@ -377,6 +410,27 @@ def window_count(app: str) -> int | None:
         return int(backend().call("windows", app=app)["windows"])
     except Exception:  # noqa: BLE001
         return None
+
+
+def cramped(app: str) -> bool:
+    """Whether the app's window is much smaller than the screen has room for. False when it can't be told."""
+    ax = _macax()
+    try:
+        return bool(ax and ax.cramped(app))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def enlarge(app: str) -> str:
+    """Make the app's window as large as the screen has room for, and say so."""
+    _need(app)
+    ax = _macax()
+    if ax is None:
+        raise DesktopError("Argus can't change the size of windows here: use the app's own menu or its maximize button")
+    try:
+        return ax.enlarge(app)
+    except ax.AXFail as e:
+        raise DesktopError(str(e)) from None
 
 
 def no_window(app: str) -> str:

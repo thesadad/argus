@@ -15,6 +15,7 @@ the same rules about what needs your OK.
 from __future__ import annotations
 
 import collections
+import contextlib
 import ctypes
 import os
 import queue
@@ -296,6 +297,14 @@ class Listener:
             self.job += 1
             self.start, self.early, self.until, self.called, self.question = None, None, 0, False, False
             self.state(phase="idle", words="")
+
+    def anew(self) -> None:
+        """The microphone was off for a while: what comes next has nothing to do with what was said before."""
+        with self.lock:
+            self.forget()
+            self.sound.clear()
+            self.echoes.clear()
+            self.talk, self.speaking, self.looks, self.raw, self.todo = False, False, [], None, 0
 
     def says(self, said, at: int) -> None:
         """Argus says this from sample `at` on: take it out of the sound. None: there's no telling what it says."""
@@ -667,7 +676,7 @@ def stop() -> None:
 
         NSProcessInfo.processInfo().endActivity_(token)
     voice.PINNED.discard("base")
-    island.put(on=False, phase="idle", words="", problem="")
+    island.put(on=False, phase="idle", words="", problem="", locked=False)
 
 
 def _awake():
@@ -678,6 +687,42 @@ def _awake():
         return NSProcessInfo.processInfo().beginActivityWithOptions_reason_(0x00EFFFFF, "Listening for “Hey Argus”")
     except Exception:  # noqa: BLE001 - it listens anyway
         return None
+
+
+def _locked() -> bool:
+    """While the screen is locked, whoever is in the room may not be you: Argus hears nothing then, and says nothing."""
+    if sys.platform != "darwin":
+        return False
+    from . import macax
+
+    return macax.locked()
+
+
+def _again(mic) -> None:
+    """Start the microphone anew."""
+    mic.stop()
+    mic.start()
+    if _ON["thread"] is not threading.current_thread():  # switched off in this very moment
+        mic.stop()
+
+
+def _pause(mic, ear, blocks: queue.Queue) -> None:
+    """The microphone is off until you unlock the screen. What Argus would have said meanwhile stays on the island for you."""
+    me = threading.current_thread()
+    mic.stop()
+    hush()
+    if ear.yours():
+        island.event("silence", question=False)
+    ear.anew()
+    island.put(locked=True)
+    while _ON["thread"] is me and _locked():
+        time.sleep(0.5)
+    while not blocks.empty():
+        blocks.get_nowait()
+    island.put(locked=False)
+    if _ON["thread"] is me:
+        with contextlib.suppress(OSError):  # then _listen tries again in a moment
+            _again(mic)
 
 
 def _listen() -> None:
@@ -713,6 +758,9 @@ def _listen() -> None:
         island.put(on=False, problem=f"The microphone didn't start: {str(e)[:200]}")
         return
     while _ON["thread"] is me:
+        if _locked():
+            _pause(mic, ear, blocks)
+            continue
         try:
             got = blocks.get(timeout=2)
         except queue.Empty:
@@ -723,8 +771,7 @@ def _listen() -> None:
             if time.time() - mic.at > 4:
                 island.put(problem={"no": NOT_ALLOWED, "ask": "macOS is asking whether Argus may use the microphone."}.get(allowed(), ""))
                 try:
-                    mic.stop()
-                    mic.start()
+                    _again(mic)
                 except OSError as e:
                     island.put(problem=str(e))
                     time.sleep(3)
@@ -773,6 +820,8 @@ def say(text: str, listen: float = 0, question: bool = False, update: bool = Fal
     if sys.platform != "darwin" or not text:
         if listen and _ON["ear"]:
             _ON["ear"].listen(listen, question)
+        return
+    if _locked():  # it waits on the island until you're back
         return
     with _cv:
         _SAY["next"] = [x for x in _SAY["next"] if not x["update"]] + [

@@ -84,6 +84,7 @@
     switch (ev.type) {
       case "conversation": cid = ev.id; break;
       case "text": answerText += ev.text; renderAnswer(); break;
+      case "writing": setStatus(writingText(ev)); break;
       case "tool_call": setStatus(stepText(ev) || `${label(ev.name)}…`); break;
       case "tool_result": if (status) status.textContent = label(ev.name); break;
       case "blocked": setStatus(ev.reason || "Blocked", true); break;

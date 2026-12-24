@@ -143,14 +143,22 @@
     say(me.news, { update: true });
   }
 
+  function goesOn(me) { if (me.buf.trim()) { news(me, me.buf); me.buf = ""; } } // it said this before it went on: news, not the answer
+
   function handle(me, ev) {
     me.alive = true;
     switch (ev.type) {
       case "conversation": me.alive = false; me.cid = cid = ev.id; break;
       case "text": if (ev.say) news(me, ev.text); else me.buf += ev.text; break;
+      case "writing": { // a long text on its way into a tool: one step that counts up
+        const id = `w${me.count}`, i = me.steps.findIndex((s) => s.id === id), one = { id, kind: "write", text: writingText(ev), app: "" };
+        goesOn(me);
+        if (i < 0) step(me, one); else me.steps[i] = one;
+        break;
+      }
       case "tool_call":
-        if (me.buf.trim()) { news(me, me.buf); me.buf = ""; } // it said this before it went on: news, not the answer
-        if (!IN_APPS.test(ev.name)) step(me, { id: `t${++me.count}`, kind: KINDS[typeof toolGroup === "function" ? toolGroup(ev.name) : ""] || "tool", text: label(ev.name), app: "" });
+        goesOn(me); me.count++;
+        if (!IN_APPS.test(ev.name)) step(me, { id: `t${me.count}`, kind: KINDS[typeof toolGroup === "function" ? toolGroup(ev.name) : ""] || "tool", text: label(ev.name), app: "" });
         break;
       case "blocked": step(me, { id: `t${++me.count}`, kind: "no", bad: true, text: ev.reason || "Not allowed", app: "" }); break;
       case "error": me.error = ev.text || "Something went wrong."; break;
@@ -165,7 +173,20 @@
     if (!q) return;
     const card = ask = askCard(q, () => { dealt.add(q.id); if (ask === card) ask = null; if (run) run.said = Date.now(); draw(); }, true);
     card.aloud = q.via === "voice";
-    if (card.aloud) say(question(q) + (q.by_hand ? " Paying needs your click." : ""), { listen: ANSWER, question: true });
+    if (card.aloud) sayQuestion(q);
+  }
+  const sayQuestion = (q) => say(question(q) + (q.by_hand ? " Paying needs your click." : ""), { listen: ANSWER, question: true });
+
+  function back() { // you've unlocked the Mac: what it didn't say out loud meanwhile gets the time to be read
+    if (ask) { if (ask.aloud) sayQuestion(ask.ev); }
+    else if (!run && (was || note)) rest(Math.min(24e3, tidy(note || was.buf).length * 45));
+  }
+
+  function whatNow(at) { // it's on the same thing for a while: what that is
+    const file = /^Writing (.+?)(?:…| · \d+ lines)$/.exec(at ? at.text : "");
+    if (file) return `Still on it, writing ${file[1]}${at.app ? " in " + at.app : ""}.`;
+    if (!at || !at.app) return "Still working on it.";
+    return `Still on it, ${{ write: "writing", draw: "drawing", look: "checking how it looks" }[at.kind] || "working"} in ${at.app}.`;
   }
 
   async function start(text, app, language) {
@@ -183,7 +204,7 @@
       if (at && at.kind === "wait" && /\byou\b/.test(at.text)) me.said = Date.now(); // it waits for you, to let go of the mouse or unlock the Mac
       if (run !== me || ask || ear.speaking || hearing() || Date.now() - me.said < gap) return;
       gap = Math.min(gap * 2, 60e3); me.said = Date.now();
-      say("Still working on it.", { update: true });
+      say(whatNow(at), { update: true });
     }, 1000);
     try {
       const r = await fetch("/api/chat", { method: "POST", signal: me.ctrl.signal, headers: { "content-type": "application/json", "x-argus": "1" },
@@ -239,7 +260,7 @@
   }
   setInterval(() => {
     if (closing) {
-      if (run || ask || ear.speaking || hearing()) closing = Math.max(closing, Date.now() + 2500);
+      if (run || ask || ear.speaking || ear.locked || hearing()) closing = Math.max(closing, Date.now() + 2500);
       else if (Date.now() > closing) close(true);
     }
     if (run || was || note || ask || mine || ear.work) draw(); // some of it only lasts for a while
@@ -277,10 +298,12 @@
       try {
         const r = await fetch(`/api/island?since=${ear.v}&done=${done}`, { cache: "no-store" });
         if (!r.ok) throw new Error(String(r.status));
+        const away = ear.locked;
         ear = await r.json();
         fed();
         for (const e of ear.events) if (e.id > done) { done = e.id; heard(e); }
         questions();
+        if (away && !ear.locked) back();
         view.wave(ear.wave);
         draw();
       } catch (e) {

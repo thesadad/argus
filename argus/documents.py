@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -735,10 +736,14 @@ def _save_folder(name: str) -> Path | None:
     return None
 
 
-def _save_target(filename: str, folder: str) -> Path | None:
-    parent = str(Path(str(filename or "").replace("\\", "/")).parent)
-    if not str(folder or "").strip() and parent not in ("", "."):  # "~/Downloads/game.html": the folder is in the name
-        folder = parent
+def _save_target(filename: str, folder: str, correct: bool = False) -> Path | None:
+    file = Path(str(filename or "").replace("\\", "/"))
+    if not str(folder or "").strip() and str(file.parent) not in ("", "."):  # "~/Downloads/game.html": the folder is in the name
+        folder = str(file.parent)
+    if correct and not str(folder or "").strip():  # a corrected version goes where the first one went
+        draft = _draft_of(safe_name(file.stem or "file", file.suffix.lower())) or _draft_of(file.name)
+        if draft:
+            return draft.parent
     return _save_folder(folder)
 
 
@@ -746,10 +751,15 @@ def save_outside(args_json: str) -> str:
     """For security.decide: the folder a save_file call writes to when that isn't Argus' own folder, else ""."""
     try:
         args = json.loads(args_json or "{}")
-        where = _save_target(str(args.get("filename") or ""), str(args.get("folder") or ""))
+        where = _save_target(str(args.get("filename") or ""), str(args.get("folder") or ""), args.get("correct") is True)
         return where.name if where and where.resolve() != output_dir().resolve() else ""
     except (ValueError, AttributeError, OSError):
         return ""
+
+
+LOOK_FIRST = ("The picture shows how it looks. Compare it with what the user asked for before you tell them it's done: is everything there, "
+              "joined up, in proportion, on the page and recognisable? If not, save the whole corrected drawing as \"{name}\" with "
+              "correct=true.")
 
 
 def _file_kind(ext: str) -> str:
@@ -757,30 +767,97 @@ def _file_kind(ext: str) -> str:
             ".csv": "table", ".tsv": "table", ".json": "data file"}.get(ext, "file")
 
 
-def _write_new(folder: Path, name: str, text: str) -> Path:
-    path = _unique(folder / name)
-    with open(path, "x", encoding="utf-8") as f:  # "x": never replaces a file, even one made a moment ago
-        f.write(text)
+# What save_file wrote just now: {file: {"name": the name it was asked for, "text", "n": how many versions, "at"}}. Only this
+# may be corrected in place.
+_DRAFTS: dict[Path, dict] = {}
+DRAFT_FOR = 1800  # seconds, and only for the same request: later it's a file of yours, and a "corrected" one goes next to it
+
+
+def _turn() -> str:
+    from . import business
+
+    return business.ctx().get("turn") or ""
+
+
+def _draft_of(name: str, folder: Path | None = None) -> Path | None:
+    """The draft that goes by this name, its own or the one it was asked to have. None when that could be two of them."""
+    fits = [path for path, d in list(_DRAFTS.items()) if name in (path.name, d["name"]) and folder in (None, path.parent)
+            and d["turn"] == _turn() and time.monotonic() - d["at"] < DRAFT_FOR]
+    return fits[0] if len(fits) == 1 else None
+
+
+def _write_new(folder: Path, name: str, text: str, correct: bool = False) -> Path:
+    """Write the file: a new one, or, with `correct`, over the version Argus wrote itself and nobody has changed or opened since."""
+    path = _draft_of(name, folder) if correct else None
+    draft = _DRAFTS.pop(path, None) if path else None
+    try:
+        path = path if draft and path.read_text(encoding="utf-8") == draft["text"] else None
+    except (OSError, UnicodeDecodeError):
+        path = None
+    if path:
+        part = path.with_name(f".{path.name}.part")
+        part.write_text(text, encoding="utf-8")
+        part.replace(path)
+    else:
+        path = _unique(folder / name)
+        with open(path, "x", encoding="utf-8") as f:  # "x": never replaces a file, even one made a moment ago
+            f.write(text)
+        draft = None
+    _DRAFTS[path] = {"name": draft["name"] if draft else name, "text": text, "n": draft["n"] + 1 if draft else 1, "at": time.monotonic(),
+                     "turn": _turn()}
+    while len(_DRAFTS) > 20:
+        _DRAFTS.pop(next(iter(_DRAFTS)), None)
     return path
 
 
+def _broken(svg: str) -> str:
+    """What's wrong with this drawing's markup, or ""."""
+    from xml.parsers import expat
+
+    try:
+        expat.ParserCreate().Parse(svg.encode(), True)
+    except expat.ExpatError as e:
+        return str(e)
+    return "" if re.search(r"<(?:\w+:)?svg[\s>]", svg) else "there's no <svg> in it"
+
+
+def _picture_of(drawing: Path) -> Path | None:
+    """The drawing as a picture for the model to look at (and for the chat), or None where that can't be made."""
+    import sys
+
+    if sys.platform != "darwin":
+        return None
+    from . import macax
+
+    folder = Path(_cfg()["data_dir"]) / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    out = _unique(folder / f"drawing-{drawing.stem[:40]}.png")
+    try:
+        return out if macax.draw(drawing, out) else None
+    except Exception:  # noqa: BLE001 - the file is saved either way
+        return None
+
+
 @skill
-def save_file(filename: str, content: str, folder: str = "", open_in: str = "") -> str:
+def save_file(filename: str, content: str, folder: str = "", open_in: str = "", correct: bool = False) -> str:
     """Save text you wrote as a file on the user's computer and give them a link: a web page or small browser game
     (one self-contained .html file with its CSS and JavaScript inside, playable with keys or mouse, with a score and
     a restart), notes (.md, .txt), data (.csv, .json), an SVG and similar. Use it whenever the user wants a file, or
     you wrote a whole page or game they'll open, instead of asking them to copy code. It goes to their Argus folder,
-    or Downloads, Desktop or Documents if they asked, and never overwrites a file.
+    or Downloads, Desktop or Documents if they asked, and never overwrites a file of theirs. For a drawing (.svg) you get
+    a picture of how it looks: check it, and correct what's wrong before you say it's done.
 
     Args:
         filename: the file name with its extension, e.g. "star-catcher.html"
         content: the whole file
-        folder: optional: "Downloads", "Desktop" or "Documents", only when the user asked for that folder
+        folder: leave it out, and the file goes to their Argus folder, where they look for what you made. "Downloads", "Desktop" or
+            "Documents" only if the user named that folder
         open_in: optional app to open it in once it's saved, e.g. "Safari", when the user asked
+        correct: true to put a corrected version in the place of the file you've just saved under this name
     """
     import sys
 
-    from . import security
+    from . import business, security
 
     text = str(content or "")
     fenced = re.fullmatch(r"\s*```[\w+.-]*[ \t]*\n(.*?)\n?```\s*", text, re.S)  # a model that wrapped the file in ```
@@ -803,14 +880,16 @@ def save_file(filename: str, content: str, folder: str = "", open_in: str = "") 
     secret = security.find_secret(text)
     if secret:
         return f"Not saved: it contains something that looks like a secret ({secret})."
-    where = _save_target(filename, folder)
+    where = _save_target(filename, folder, correct is True)
     if where is None:
         return (f"Not saved: Argus saves files in your Argus folder ({str(output_dir()).replace(str(Path.home()), '~', 1)}), "
                 f"{', '.join(SAVE_FOLDERS[:-1])} or {SAVE_FOLDERS[-1]}.")
+    if ext == ".svg" and _broken(text):
+        return f"Not saved: the drawing is broken ({_broken(text)}). Correct it and save it again."
     name = safe_name(Path(fname).stem or "file", ext)
     note = ""
     try:
-        path = _write_new(where, name, text)
+        path = _write_new(where, name, text, correct is True)
     except OSError as e:  # no such folder, or macOS hasn't let Argus use it yet
         if where.resolve() == output_dir().resolve():
             return f"Not saved: {type(e).__name__}: {e}"
@@ -818,12 +897,25 @@ def save_file(filename: str, content: str, folder: str = "", open_in: str = "") 
                "macOS hasn't let Argus use it yet (Settings → Desktop apps → Set up asks for it)" if sys.platform == "darwin"
                else "Argus can't write there")
         note = f"\nNot in {where.name}: {why}. Saved in your Argus folder instead."
-        path = _write_new(output_dir(), name, text)
+        path = _write_new(output_dir(), name, text, correct is True)
     size = path.stat().st_size
     shown = str(path).replace(str(Path.home()), "~", 1)
-    out = f"Saved a {_file_kind(ext)} ({f'{size / 1024:.0f} KB' if size >= 1024 else f'{size} bytes'}): {shown}{note}"
-    if str(open_in or "").strip():
-        out += "\n" + _open_in(str(open_in).strip(), path)
+    kind = _file_kind(ext)
+    out = f"Saved {'an' if kind[0] in 'aeiou' else 'a'} {kind} ({f'{size / 1024:.0f} KB' if size >= 1024 else f'{size} bytes'}): {shown}{note}"
+    app = str(open_in or "").strip()
+    picture = _picture_of(path) if ext == ".svg" else None
+    if picture:
+        out += f"\nImage saved: {picture}"
+    n = _DRAFTS.get(path, {}).get("n", 1)
+    if picture and n < 4 and business.ctx().get("sees"):
+        out += "\n" + LOOK_FIRST.format(name=path.name)
+        if app and n < 2:  # better a minute later than half done
+            app = ""
+            out += (f'\nIt is not open in {open_in} yet. Once the picture is right, open it: desktop_open with app "{open_in}" and file "{path}". '
+                    "A corrected version opens by itself.")
+    if app:
+        out += "\n" + _open_in(app, path)
+        _DRAFTS.pop(path, None)  # it's in the user's hands now
     elif ext in (".html", ".htm"):
         out += "\nTo play or view it, double-click the file: it opens in the browser."
     if path.parent.resolve() == output_dir().resolve():

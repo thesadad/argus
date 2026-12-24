@@ -394,6 +394,17 @@ def begins(m, phrases, heard) -> float:
     return best
 
 
+def _app_names(model: str, language: str) -> str:
+    """How your apps are spelled, for the best model to go by: "open Critter" becomes "open Krita". The small ones glue words together
+    when they're told ("OpenKrita"), and Bangla came out in Latin letters."""
+    if model != "large" or language not in ("en", "de", "es", "fr", "it", "nl", "pt"):
+        return ""
+    from . import desktopctl
+
+    names = _quietly(desktopctl.own_apps)
+    return f"{', '.join(names)}." if names else ""
+
+
 def _short_command(text: str) -> bool:
     """"Stop", "scroll down", "yes": what the small model hears right in a tenth of a second."""
     if is_stop(text) or _YES_NO.match(text):
@@ -428,7 +439,7 @@ def hear(samples, model: str = "", prefix: str = "", cfg: dict | None = None, wa
                     return {"text": "", "language": "", "sure": 0.0, "skipped": True, **out}
                 lang = cfg["language"] or _which_language(e["model"], said)
                 segs = list(e["model"].transcribe(said, language=lang, beam_size=1, prefix=prefix or None,
-                                                  condition_on_previous_text=False, without_timestamps=len(said) < 28 * RATE)[0])
+                                                  initial_prompt=_app_names(name, lang) or None, condition_on_previous_text=False, without_timestamps=len(said) < 28 * RATE)[0])
                 if prefix and len(said) < 28 * RATE and e["model"].heard[1] is not None:
                     out["begins"] = begins(e["model"], (prefix.rstrip(",. "),), e["model"].heard[1])
             break

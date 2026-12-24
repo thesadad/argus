@@ -48,13 +48,13 @@ LOCAL_WAIT = 120      # seconds a model on this computer gets for its first comm
 COUNTS = 0.35         # seconds between two counts of the lines it is writing
 FOLLOW_UP = 900       # seconds in which "now make it bold" still means the app you were just in
 
-COMMANDS = ("app", "open", "menu", "key", "press", "type", "select", "click", "double", "right", "drag", "curve", "scroll", "move", "wait",
+COMMANDS = ("app", "open", "menu", "key", "press", "type", "select", "click", "double", "right", "drag", "curve", "scroll", "move", "enlarge", "wait",
             "look", "see", "say", "ask", "done", "pass")
 LINE = re.compile(rf"^\s*(?:[-*•]\s+|\d+[.)]\s+)?({'|'.join(COMMANDS)})\b[:\s]*(.*)$", re.I | re.S)
 
 BUILT = 5             # strokes after which it has drawn something worth a check; a script counts as that many
 
-CHECK = """Not done yet: look at the result first, in this picture, as the user will see it. {gone}Go through the request and what you were going to say ("{answer}"). Is each of these things really there to see? Is all of it in view, with nothing cut off at an edge or by a frame? Is every part where it belongs and joined to the next one, nothing floating, sunk in, covered or in the wrong color? Would people see at once who or what it is? Put the two or three worst things right now, then "done" again. If all is well, just "done". Either way call it what the user called it, and claim only what can be seen."""
+CHECK = """Not done yet: look at the result first, in this picture, as the user will see it. {gone}They asked: "{wish}". You were going to say: "{answer}". Is each of these things really there to see? Is all of it in view and as large as the window can show it, with nothing cut off at an edge or by a frame? Is every part where it belongs and joined to the next one, nothing floating, sunk in, covered or in the wrong color? Would people see at once who or what it is? Put the two or three worst things right now, then "done" again. If all is well, just "done". Either way call it by the name in the request (asked for Einstein, it's "your cartoon Einstein", not "a professor"), and claim only what can be seen."""
 
 SYSTEM = """You work in apps on the user's {computer} for them, quickly and precisely. You get their request and the window of the app in front. Reply ONLY with commands, one per line, and no other text. Each line runs the moment you finish writing it.
 
@@ -75,8 +75,9 @@ click 412 230 (or double, right) - at that spot in the picture
 drag 100 200 400 200 - from one spot to another; more spots make one stroke through all of them
 curve 100 200 150 160 200 200 - the same as one smooth line, for drawing. A circle: 8 spots around it, ending where it began. The same spot twice is a corner
 scroll 400 300 5 - at that spot; + is down, - is up
-wait 3 - seconds, only for something slow like a page: Argus already waits after every step until the app has reacted, and after saving until the file is there
-look - get the window as it is now, then go on
+enlarge - make this window as large as the screen allows
+wait 3 - seconds, only for something slow like a page: after each step Argus waits by itself until the app has reacted or the file is saved
+look - get the window as it is now
 see - the same with a picture
 say TEXT - tell the user something while you work (rarely, unless they hear you)
 ask QUESTION - stop and ask the user, only when you can't go on without the answer
@@ -90,13 +91,13 @@ How to work
 - In a sheet, type over a whole block at once from its first cell: a tab between cells, a new line for each row. Totals by month, person or product, and charts of them, need no formulas: click the table, make a pivot table from the menu, tick its fields, and insert the chart while that one is selected.
 - Of an app that draws its own window you get a picture, and the words in it with their positions. Keys often go to the part the pointer is over, so click there first.
 - Many apps can be scripted from the inside: a script or macro editor, a console, a command line, formulas. For work that would take dozens of clicks (building a scene or a drawing, changing many cells, layers or files) that is how an expert does it: open the app's own editor, type the script as a block, run it with the app's shortcut or button, then look at the result and at any error. Keep to the app itself: a script that names files, programs or the network, or hides what it does (exec, eval), has to wait for the user's OK, one that doesn't runs at once.
-- No scripting in this app, or the user wants it done by hand? Then design as a person does: its shape and fill tools, exact numbers in its fields, copy, mirror and align, and strokes for what is left. Plan the picture first (the lines it begins and ends at inside the page, then each part's place, size and color), draw the big forms, then what lies on top of them, and "see" after each part: a tool or color you didn't really pick spoils all that follows.
+- No scripting in this app, or the user wants it done by hand? Design as a person does: its shape and fill tools, exact numbers in its fields, copy, mirror, align, and strokes for what is left. Plan it first (where it begins and ends inside the page, then each part's place, size and color), draw the big forms, overlapping where they join, then what lies on top, and "see" after each part: a tool or color you didn't really pick spoils all that follows.
 - The user watches what you build grow, so show something new every few seconds. Go in stages, each with one short "say" and a short script of its own: 10 to 40 lines that add one part you can see (first the rough form of the whole, then its parts, colors, light, details). The first one also turns the view to the result: all of it, large, in color, a face or a front from the front. Run it, "see", put right what is off, then select all and type the next one over it: what earlier ones made is still there, so don't write it again. (Only where the text itself is the work, go to its end and add.) When it's finished, show it where the app gives it the most room, like another tab or view, and look at it there.
 - Make what was asked for, by its name. A well-known person becomes a friendly cartoon figure of them, like a toy: with what everyone knows them by (hair, beard, clothes, colors, number, pose), not someone made up instead, and without a word on what it isn't.
 - Something made for the eye (a drawing, a scene, a character, a page) deserves care. Decide first what makes it appealing: a clear idea, good proportions, colors that go together, light, a pose with life. A handful of basic shapes is a sketch, not a result: join and round the forms, and add the details that make it believable. Judge each picture like a strict art director (what is missing, cut off, floating, covered, stiff or dull?), put that right, and end with the best view of it on screen.
 - Something in the way that isn't about the request (an update, an offer, a tip): take the answer that settles nothing, like Later or Close. Installing, skipping or never asking again is for the user to decide.
 - If a step didn't work you get the reason and the window. Try another way. After two tries, say what didn't work with "done".
-- Do what was asked and leave the rest as it is. A new document that has no file yet can stay open unsaved: only save it, export it or close windows when the user asked for that.
+- Do what was asked and leave the rest as it is. A new document without a file can stay open unsaved: only save, export or close when the user asked for it.
 - "say", "ask" and "done" are in the language of the request itself: an English request gets English, whatever language the app, its text or a name is in. "done" says only what happened or what you saw.
 - Before anything is sent, bought, deleted or published, the user is asked automatically: write that step on its own line. If they say no, don't look for another way: finish with "done".
 - Never type passwords, codes or card numbers.
@@ -890,20 +891,24 @@ class Run:
         if not self.app or not desktopctl.works_alone():
             return
         main = self.app
-        for app, path in to_open(self.request, main):
-            args = json.dumps({"app": app, "steps": f"open {path}"}, ensure_ascii=False)
-            yield {"type": "tool_call", "name": "desktop_do", "args": args}
-            try:
-                self.app = app
-                said = self._do("open", path)
-            except (screenctl.Stopped, _Declined):
-                raise
-            except (_No, DesktopError, OSError, subprocess.SubprocessError) as e:
-                yield {"type": "tool_result", "name": "desktop_do", "result": f"Didn't work: {e}"}
-                continue
-            self.opened.append((app, path))
-            yield {"type": "tool_result", "name": "desktop_do", "result": f"Done in {app}: {said}."}
+        for self.app, path in to_open(self.request, main):
+            if (yield from self._ahead("open", path)):
+                self.opened.append((self.app, path))
         self.app = self.opened[-1][0] if self.opened else main
+
+    def _ahead(self, op: str, rest: str = "") -> Iterator[dict]:
+        """A step Argus takes by itself, before the model has seen anything. Returns whether it worked."""
+        app = self.app
+        yield {"type": "tool_call", "name": "desktop_do", "args": json.dumps({"app": app, "steps": f"{op} {rest}".strip()}, ensure_ascii=False)}
+        try:
+            said = self._do(op, rest)
+        except (screenctl.Stopped, _Declined):
+            raise
+        except (_No, DesktopError, OSError, subprocess.SubprocessError) as e:
+            yield {"type": "tool_result", "name": "desktop_do", "result": f"Didn't work: {e}"}
+            return False
+        yield {"type": "tool_result", "name": "desktop_do", "result": f"Done in {app}: {said}."}
+        return True
 
     def is_open(self) -> bool:
         return bool(self.app) and desktopctl._key(self.app) in {desktopctl._key(a["name"]) for a in desktopctl.list_apps()}
@@ -913,17 +918,20 @@ class Run:
         instead of saying that it has to be opened."""
         if not (is_order(self.request, self.app) and desktopctl.works_alone()) or self.is_open():
             return
-        if desktopctl._key(self.app) not in {desktopctl._key(n) for n in desktopctl.installed_apps()}:
+        if desktopctl._key(self.app) in {desktopctl._key(n) for n in desktopctl.installed_apps()}:
+            yield from self._ahead("app", self.app)
+
+    def _make_room(self) -> Iterator[dict]:
+        """An order for an app that draws its own window, and that window is small: make it as large as the screen first. The model works
+        by what it sees there, and in a small window half the tools are folded away."""
+        if not (is_order(self.request, self.app) and desktopctl.works_alone() and desktopctl.cramped(self.app)):
             return
-        yield {"type": "tool_call", "name": "desktop_do", "args": json.dumps({"app": self.app, "steps": f"app {self.app}"}, ensure_ascii=False)}
         try:
-            said = self._do("app", self.app)
-        except (screenctl.Stopped, _Declined):
-            raise
-        except (_No, DesktopError, OSError, subprocess.SubprocessError) as e:
-            yield {"type": "tool_result", "name": "desktop_do", "result": f"Didn't work: {e}"}
+            seen = _only_seen(desktopctl.read(self.app)["items"])
+        except DesktopError:
             return
-        yield {"type": "tool_result", "name": "desktop_do", "result": f"Done in {self.app}: {said}."}
+        if seen:
+            yield from self._ahead("enlarge")
 
     def _read(self, app: str, file: str = "") -> None:
         """The model is shown this window (or this document of the app): if others wrote what is in it, that is remembered."""
@@ -939,7 +947,7 @@ class Run:
         gone = (f"One of your scripts was never typed, so what it was for is missing: {self.missing}. Do it now, or say in \"done\" what is "
                 "missing. ") if self.missing else ""
         self.missing = ""
-        return CHECK.format(answer=self.answer[:400].replace("\n", " ") or "Done.", gone=gone)
+        return CHECK.format(wish=" ".join(self.request.split())[:400], answer=self.answer[:400].replace("\n", " ") or "Done.", gone=gone)
 
     def _writing(self, lines: list[str]) -> None:
         """The model is writing a longer text or script: say how far it is, so you see that something is happening."""
@@ -1144,6 +1152,7 @@ class Run:
     def _go(self) -> Iterator[dict]:
         yield from self._open_named()
         yield from self._open_first()
+        yield from self._make_room()
         message, shot = self._opening()
         prose = 0
         for _ in range(MAX_TURNS):

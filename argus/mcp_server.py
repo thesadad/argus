@@ -147,7 +147,8 @@ def build_server() -> FastMCP:
             if not ok:
                 return f"Refused by Argus policy: {reason}"
             business.set_context(agent=cfg.get("team_agent") or "owner", tainted=bool(outside),
-                                 run_id=cfg.get("team_run"), depth=int(cfg.get("team_depth") or 0), hold=bool(cfg.get("hold_review")))
+                                 run_id=cfg.get("team_run"), depth=int(cfg.get("team_depth") or 0), hold=bool(cfg.get("hold_review")),
+                                 sees=argus_runs_it)  # every Claude can look at pictures; of other clients nobody knows
             started = time.time()
             if name == "describe_image" and argus_runs_it and not cfg.get("vision_model"):
                 result, shots = look_yourself(str(kwargs.get("path") or ""), str(kwargs.get("question") or ""))

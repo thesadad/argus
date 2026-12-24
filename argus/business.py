@@ -91,14 +91,17 @@ _ctx = threading.local()
 
 
 def set_context(agent: str = "owner", tainted: bool = False, run_id: str | None = None, depth: int = 0,
-                hold: bool = False) -> None:
+                hold: bool = False, sees: bool = False, turn: str = "") -> None:
     """`hold`: the run is a goal step that a teammate reviews first, so what it drafts waits for that review before
-    it reaches Approvals."""
-    _ctx.v = {"agent": agent, "tainted": bool(tainted), "run_id": run_id, "depth": depth, "hold": bool(hold)}
+    it reaches Approvals. `sees`: the model that uses the tools gets the pictures they take. `turn`: which message of
+    which chat it works on."""
+    _ctx.v = {"agent": agent, "tainted": bool(tainted), "run_id": run_id, "depth": depth, "hold": bool(hold), "sees": bool(sees),
+              "turn": turn}
 
 
 def ctx() -> dict:
-    return getattr(_ctx, "v", None) or {"agent": "owner", "tainted": False, "run_id": None, "depth": 0, "hold": False}
+    return getattr(_ctx, "v", None) or {"agent": "owner", "tainted": False, "run_id": None, "depth": 0, "hold": False, "sees": False,
+                                     "turn": ""}
 
 
 def _clean(value, limit: int = 300) -> str:

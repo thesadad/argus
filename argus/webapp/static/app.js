@@ -253,7 +253,7 @@ $("brainBtn").onclick = async () => {
   }
   openBrainMenu();
 };
-const EFFORTS = [["", "Auto", "The model decides"], ["low", "Low", "Fastest answers"], ["medium", "Medium", "Balanced"],
+const EFFORTS = [["", "Auto", "Quick by voice, balanced in a chat"], ["low", "Low", "Fastest answers"], ["medium", "Medium", "Balanced"],
   ["high", "High", "Thinks harder"], ["xhigh", "Extra high", "Claude only; others use High"], ["max", "Max", "Deepest and slowest; Claude only"]];
 const PROVIDER_ICON = { claude: "sparkles", chatgpt: "globe", local: "cpu" };
 const openBrainMenu = () => openMenu($("brainMenu"), () => {
@@ -420,14 +420,19 @@ function assistantMsg(t) {
   const m = { el, t: { content: "", steps: [], images: [], ...t }, stepEls: [], reasoningText: "" };
 
   m.updateSteps = () => {
-    const steps = m.t.steps; if (!steps.length) return; stepsBox.classList.remove("hidden");
+    const steps = m.t.steps; stepsBox.classList.toggle("hidden", !steps.length); if (!steps.length) return;
     const running = steps.find(s => s.status === "running"); const srcCount = steps.reduce((n, s) => n + (s.sources || []).length, 0);
     const [ic, done, doing] = toolInfo((running || steps[steps.length - 1]).name);
     stepsHead.replaceChildren(...[running ? h("span", { class: "spin" }) : icon(ic, "sm"),
-      h("span", { text: running ? doing + "…" : steps.length === 1 ? done : `${done} and ${steps.length - 1} more step${steps.length > 2 ? "s" : ""}` }),
+      h("span", { text: running ? running.writing || doing + "…" : steps.length === 1 ? done : `${done} and ${steps.length - 1} more step${steps.length > 2 ? "s" : ""}` }),
       srcCount ? h("span", { class: "tag", text: `${srcCount} source${srcCount === 1 ? "" : "s"}` }) : null, h("span", { class: "chev" }, icon("chevron", "sm"))].filter(Boolean));
     stepsBody.replaceChildren(...steps.map(stepRow));
   };
+  m.writing = (ev) => { // a long text on its way into a tool: a step that counts its lines until the tool runs
+    const now = m.t.steps.find(s => s.writing) || m.t.steps[m.t.steps.push({ name: ev.name, status: "running" }) - 1];
+    now.writing = writingText(ev); m.updateSteps();
+  };
+  m.written = () => { m.t.steps = m.t.steps.filter(s => !s.writing); };
   m.addText = (txt) => { m.t.content += txt; schedule(m); };
   m.render = () => {
     const { think, answer } = splitThink(m.t.content);
@@ -440,7 +445,7 @@ function assistantMsg(t) {
   m.error = (txt) => { errBox.textContent = txt; errBox.classList.remove("hidden"); };
   m.approval = (ev) => approvals.append(approvalCard(ev));
   m.finish = () => {
-    m.done = true; typing.classList.add("hidden"); m.render(); m.setImages();
+    m.done = true; typing.classList.add("hidden"); m.written(); m.updateSteps(); m.render(); m.setImages();
     const text = splitThink(m.t.content).answer;
     actions.replaceChildren(...[
       h("button", { class: "icon-btn", title: "Copy", onclick: () => { navigator.clipboard.writeText(text); toast("Copied"); } }, icon("copy", "sm")),
@@ -456,7 +461,7 @@ function assistantMsg(t) {
 function stepRow(s) {
   const [ic, done, doing] = toolInfo(s.name);
   const row = h("div", { class: "step " + s.status }, h("span", { class: "ic" }, s.status === "running" ? h("span", { class: "spin" }) : icon(s.status === "blocked" ? "alert" : ic, "sm")));
-  const col = h("div", {}, h("div", { class: "step-title", text: s.status === "running" ? doing + "…" : s.status === "blocked" ? "Blocked: " + doing.charAt(0).toLowerCase() + doing.slice(1) : done }),
+  const col = h("div", {}, h("div", { class: "step-title", text: s.writing || (s.status === "running" ? doing + "…" : s.status === "blocked" ? "Blocked: " + doing.charAt(0).toLowerCase() + doing.slice(1) : done) }),
     argSummary(s.args) ? h("div", { class: "step-arg", text: argSummary(s.args) }) : null,
     s.reason ? h("div", { class: "step-reason", text: s.reason }) : null);
   // A plan that went ahead without an approval card (you let Argus work without asking each step) still shows its steps.
@@ -594,7 +599,8 @@ function handle(ev, m) {
     case "text": m.addText(ev.text); break;
     case "reasoning": m.addReasoning(ev.text); break;
     case "model": m.t.model = ev.model; break; // who really answered, when that isn't the brain you picked
-    case "tool_call": m.t.steps.push({ name: ev.name, args: ev.args, status: "running" }); m.updateSteps(); scrollDown(); break;
+    case "writing": m.writing(ev); scrollDown(); break;
+    case "tool_call": m.written(); m.t.steps.push({ name: ev.name, args: ev.args, status: "running" }); m.updateSteps(); scrollDown(); break;
     case "tool_result": { const s = m.t.steps.find(s => s.status === "running");
       if (s) Object.assign(s, { status: "done", preview: ev.preview, sources: ev.sources }); m.t.images.push(...(ev.images || [])); m.setImages(); m.updateSteps(); break; }
     case "blocked": { const s = m.t.steps.find(s => s.status === "running"); if (s) Object.assign(s, { status: "blocked", reason: ev.reason }); m.updateSteps(); break; }

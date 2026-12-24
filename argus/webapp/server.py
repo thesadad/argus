@@ -1005,7 +1005,7 @@ async def chat(request: Request):
                 if t == "text":
                     turn["content"] += ev["text"]
                     q.put(ev)
-                elif t == "reasoning":
+                elif t in ("reasoning", "writing"):
                     q.put(ev)
                 elif t == "model":  # work in an app was done by another model than the one you chat with
                     turn["model"] = ev["model"]

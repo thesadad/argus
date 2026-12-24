@@ -54,6 +54,11 @@ const TOOL_LABELS = {
 const mcpParts = (t) => { const m = /^mcp__(.+?)__(.+)$/.exec(t); return m ? [m[1], m[2]] : null; };
 function toolLabel(t) { const m = mcpParts(t); if (m) return `${m[0]}: ${m[1].replace(/_/g, " ")}`; return (TOOL_LABELS[t] || [t.replace(/_/g, " ")])[0]; }
 function toolGroup(t) { if (mcpParts(t)) return "Connected apps"; return (TOOL_LABELS[t] || [])[1] || "Other"; }
+/* A long text the model is still writing: "Writing game.html · 120 lines". */
+function writingText(ev) {
+  const what = ev.file || (/^(?:Code|Apps)$/.test(toolGroup(ev.name)) ? "code" : "");
+  return `Writing${what ? " " + what : ""}${ev.lines > 2 ? ` · ${ev.lines} lines` : "…"}`;
+}
 /* A grouped picker. Returns { el, selected: Set }. */
 function toolPicker(all, chosen) {
   const sel = new Set(chosen);

@@ -210,6 +210,24 @@ def test_when_the_graphics_chip_gives_up_the_processor_does_it(heard):
         voice.hear(heard["sound"], "base")
 
 
+def test_the_best_model_is_told_how_your_apps_are_spelled(heard, monkeypatch):
+    """"Open Critter" was Krita. The small model glues words together when it's told, and Bangla came out in Latin letters."""
+    from argus import desktopctl
+
+    told, write = [], Model.transcribe
+    monkeypatch.setattr(Model, "transcribe", lambda self, *a, **more: told.append((self.name, more["initial_prompt"])) or write(self, *a, **more))
+    monkeypatch.setattr(desktopctl, "own_apps", lambda: ["Inkscape", "Krita"])
+    heard["texts"].update(base="Open critter.", large="Open Krita.")
+    assert voice.hear(heard["sound"])["text"] == "Open Krita." and told == [("base", None), ("large", "Inkscape, Krita.")]
+    monkeypatch.setattr(voice, "_which_language", lambda m, s: "bn")
+    voice.hear(heard["sound"], "large")
+    monkeypatch.setattr(voice, "_which_language", lambda m, s: "en")
+    monkeypatch.setattr(desktopctl, "own_apps", lambda: [])
+    voice.hear(heard["sound"], "large")
+    monkeypatch.setattr(desktopctl, "own_apps", lambda: 1 / 0)
+    assert voice.hear(heard["sound"], "large")["text"] == "Open Krita." and told[2:] == [("large", None)] * 3
+
+
 def test_only_the_newest_part_of_a_recording_is_worth_it(isolated, monkeypatch):
     monkeypatch.setattr(voice, "local_available", lambda: True)
     monkeypatch.setattr(voice, "_NEWEST", {})

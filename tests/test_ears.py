@@ -307,6 +307,19 @@ def test_news_is_only_worth_hearing_while_its_new(mouth):
 
 
 @mac
+def test_with_the_screen_locked_it_keeps_the_answer_to_itself(mouth, monkeypatch):
+    ear = Room().ear
+    monkeypatch.setitem(ears._ON, "ear", ear)
+    monkeypatch.setattr(ears, "_locked", lambda: True)
+    ears.say("Your doctor's appointment is at three.")
+    ears.say("Shall I move it?", listen=9, question=True)
+    assert ears._SAY["thread"] is None and mouth == [] and not ear.yours()
+    monkeypatch.setattr(ears, "_locked", lambda: False)
+    ears.say("Done.")
+    assert spoken(mouth, 1) == ["Done."]
+
+
+@mac
 def test_after_a_question_it_listens(mouth, monkeypatch):
     r = Room()
     monkeypatch.setitem(ears._ON, "ear", r.ear)
@@ -406,21 +419,22 @@ def test_where_it_cant_work_it_says_why(monkeypatch):
     assert ("not in a browser" if sys.platform == "darwin" else "Mac app only") in ears.supported()
 
 
-def test_the_microphone_from_start_to_end(pill, monkeypatch):
-    """Permission, start, a request through the microphone, another microphone, off."""
+@pytest.fixture
+def mic(pill, monkeypatch):
+    """"Hey Argus" switched on, with a pretend microphone: what it hears is what the test hands over."""
     r = Room()
-    mics, allowed = [], ["no", "yes"]
+    r.mics, r.allowed, r.sleeps, r.locked = [], ["yes"], [], False
 
     class Mic:
         def __init__(self, take):
             self.take, self.runs, self.at = take, 0, time.time()
-            mics.append(self)
+            r.mics.append(self)
 
         def start(self):
             self.runs += 1
 
         def stop(self):
-            self.runs -= 1
+            self.runs = 0
 
     def listener(tell):
         r.tell = lambda what, **more: tell(what, **more)
@@ -429,33 +443,71 @@ def test_the_microphone_from_start_to_end(pill, monkeypatch):
     monkeypatch.setattr(ears, "Mic", Mic)
     monkeypatch.setattr(ears, "Listener", listener)
     monkeypatch.setattr(ears, "_awake", lambda: None)
-    monkeypatch.setattr(ears, "allowed", lambda: allowed.pop(0) if len(allowed) > 1 else allowed[0])
+    monkeypatch.setattr(ears, "_locked", lambda: r.locked)
+    monkeypatch.setattr(ears, "allowed", lambda: r.allowed.pop(0) if len(r.allowed) > 1 else r.allowed[0])
     monkeypatch.setattr(ears, "fit", lambda sound, name="base": 0.0)
     monkeypatch.setattr(ears, "_heard", lambda what, **more: island.event(what, **more))
     monkeypatch.setattr(voice, "_engine", lambda name: {})
     monkeypatch.setattr(voice, "on_disk", lambda name: "here")
     monkeypatch.setattr(ears, "_ON", {**ears._ON, "thread": None, "mic": None, "ear": None, "busy": False})
-    sleeps, sleep = [], time.sleep
-    monkeypatch.setattr(ears.time, "sleep", lambda s: (sleeps.append((s, island.S["problem"])), sleep(min(s, 0.01))))
-    t = ears._ON["thread"] = threading.Thread(target=ears._listen, daemon=True)
-    t.start()
+    sleep = time.sleep
+    monkeypatch.setattr(ears.time, "sleep", lambda s: (r.sleeps.append((s, island.S["problem"])), sleep(min(s, 0.01))))
 
-    def until(what):
-        end = time.time() + 5
+    def until(what, secs=5):
+        end = time.time() + secs
         while not what() and time.time() < end:
             sleep(0.01)
         return what()
-    assert until(lambda: island.S["on"] and mics and mics[0].runs == 1)
-    assert sleeps[0] == (2, ears.NOT_ALLOWED)  # it said what's missing and waited for you
-    r.lines[1] = "Hey Argus, open my notes"
-    tones = np.concatenate([np.full(int(1.7 * RATE), 0.001), np.zeros(int(1.5 * RATE))]).astype("float32")
-    for i in range(0, len(tones) - 1536, 1536):  # macOS hands over a tenth of a second at a time
-        mics[0].take(tones[i:i + 1536])
-    assert until(lambda: any(e["what"] == "request" for e in island._EVENTS))
+
+    def start():
+        r.thread = ears._ON["thread"] = threading.Thread(target=ears._listen, daemon=True)
+        r.thread.start()
+        assert until(lambda: island.S["on"] and r.mics and r.mics[0].runs == 1)
+
+    def said(text, quiet=1.5):  # macOS hands over a tenth of a second at a time
+        tone = len(r.lines) + 1
+        r.lines[tone] = text
+        tones = np.concatenate([np.full(int(1.7 * RATE), tone / 1000), np.zeros(int(quiet * RATE))]).astype("float32")
+        for i in range(0, len(tones) - 1536, 1536):
+            r.mics[0].take(tones[i:i + 1536])
+    r.start, r.until, r.said = start, until, said
+    yield r
+    ears.stop()
+    r.thread.join(5)
+
+
+def test_the_microphone_from_start_to_end(mic):
+    """Permission, start, a request through the microphone, off."""
+    mic.allowed[:] = ["no", "yes"]
+    mic.start()
+    assert mic.sleeps[0] == (2, ears.NOT_ALLOWED)  # it said what's missing and waited for you
+    mic.said("Hey Argus, open my notes")
+    assert mic.until(lambda: any(e["what"] == "request" for e in island._EVENTS))
     assert island._EVENTS[-1]["text"] == "Open my notes"
     ears.stop()
-    t.join(5)
-    assert not t.is_alive() and mics[0].runs == 0 and island.S["on"] is False and "base" not in voice.PINNED
+    mic.thread.join(5)
+    assert not mic.thread.is_alive() and mic.mics[0].runs == 0 and island.S["on"] is False and "base" not in voice.PINNED
+
+
+def test_nobody_can_ask_it_anything_while_the_screen_is_locked(mic):
+    mic.start()
+    mic.said("Hey Argus, read me the", 0)
+    assert mic.until(lambda: mic.now.get("phase") == "listening")
+    mic.locked = True
+    assert mic.until(lambda: island.S["locked"]) and mic.mics[0].runs == 0  # the microphone is off, not only ignored
+    assert mic.now["phase"] == "idle" and island._EVENTS[-1]["what"] == "silence"  # the pill goes away
+    mic.said("Hey Argus, what's in my last email")  # nothing comes from a microphone that is off; if it did, nobody would listen
+    mic.locked = False
+    assert mic.until(lambda: not island.S["locked"] and mic.mics[0].runs == 1)
+    assert not mic.until(lambda: any(e["what"] == "request" for e in island._EVENTS), 0.3)
+    mic.said("Hey Argus, open my notes")
+    assert mic.until(lambda: any(e["what"] == "request" for e in island._EVENTS))
+    assert island._EVENTS[-1]["text"] == "Open my notes"  # and nothing of what was said before the lock
+    mic.locked = True
+    assert mic.until(lambda: island.S["locked"])
+    ears.stop()  # switched off while it's locked: the microphone stays off
+    mic.thread.join(5)
+    assert not mic.thread.is_alive() and mic.mics[0].runs == 0 and island.S["locked"] is False
 
 
 def test_a_microphone_that_doesnt_start_is_explained(pill, monkeypatch):

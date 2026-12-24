@@ -39,6 +39,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setitem(desktopctl._INSTALLED, "open", [])
 
     monkeypatch.setattr(desktopctl, "locked", lambda: False)  # tests also run while nobody is at the computer
+    monkeypatch.setattr(desktopctl, "cramped", lambda app: False)  # nobody looks at, or resizes, the windows of an app that is really open here
     monkeypatch.setattr(desktopctl, "may_see_apps", lambda: True)  # whatever this Mac allows: tests of the asking say so
     monkeypatch.setattr(eyes, "read", lambda picture, size: [])  # tests that need words in a picture say which
     if sys.platform == "darwin":  # a test that goes wrong must not press keys, click or change the clipboard on the Mac it runs on

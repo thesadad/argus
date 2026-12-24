@@ -164,6 +164,30 @@ def icon(app: str, size: int = 96) -> bytes:
     return bytes(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, None) or b"")
 
 
+def draw(svg, out, longest: int = 1000) -> bool:
+    """A drawing (SVG) as a PNG on white paper, to look at. The Mac draws it itself and loads nothing the drawing points to."""
+    import AppKit
+    import objc
+
+    with objc.autorelease_pool():
+        im = AppKit.NSImage.alloc().initWithContentsOfFile_(str(svg))
+        if im is None or not im.isValid():
+            return False
+        size = im.size()
+        k = longest / max(size.width, size.height, 1)
+        w, h = (max(1, round(x * k)) for x in (size.width, size.height))
+        rep = AppKit.NSBitmapImageRep.alloc().initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel_(
+            None, w, h, 8, 4, True, False, AppKit.NSDeviceRGBColorSpace, 0, 0)
+        paper = ((0, 0), (w, h))
+        AppKit.NSGraphicsContext.saveGraphicsState()
+        AppKit.NSGraphicsContext.setCurrentContext_(AppKit.NSGraphicsContext.graphicsContextWithBitmapImageRep_(rep))
+        AppKit.NSColor.whiteColor().set()
+        AppKit.NSRectFill(paper)
+        im.drawInRect_(paper)
+        AppKit.NSGraphicsContext.restoreGraphicsState()
+        return bool(rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {}).writeToFile_atomically_(str(out), True))
+
+
 _IDS: dict[str, str] = {}  # app key -> its bundle id
 
 
@@ -309,6 +333,54 @@ def _not_front(app: str, what: str, extra: str = "") -> AXFail:
                       "Unlock it, then ask again.")
     return AXFail(f"macOS kept another app in front, so Argus couldn't {what} in {app}. Click {app}'s window once, "
                   "then ask again" + extra + ".")
+
+
+def _room(x: float, y: float) -> tuple[float, float, float, float]:
+    """What windows may fill of the screen with this spot, without its menu bar and Dock: (x, y, width, height) from the top left corner."""
+    import AppKit
+
+    screens = list(AppKit.NSScreen.screens())
+    top = screens[0].frame().size.height  # AppKit counts from the bottom of the first screen
+
+    def has(s) -> bool:
+        f = s.frame()
+        return f.origin.x <= x < f.origin.x + f.size.width and f.origin.y < top - y <= f.origin.y + f.size.height
+    v = next((s for s in screens if has(s)), screens[0]).visibleFrame()
+    return v.origin.x, top - v.origin.y - v.size.height, v.size.width, v.size.height
+
+
+def _to_enlarge(app: str):
+    """The window that is worked in and the room there is for it. None when it fills the screen already or has one size only."""
+    for w in windows(app, retry=False):
+        if _get(w, "AXSubrole") not in ("AXStandardWindow", None):
+            continue
+        at, size = _get(w, "AXPosition"), _get(w, "AXSize")
+        if not at or not size or _get(w, "AXFullScreen") or not _settable(w, "AXSize"):
+            return None
+        return w, size, _room(at[0] + size[0] / 2, at[1] + size[1] / 2)
+    return None
+
+
+def cramped(app: str) -> bool:
+    """Whether its window is much smaller than it could be."""
+    found = _to_enlarge(app)
+    return bool(found) and (found[1][0] < 0.75 * found[2][2] or found[1][1] < 0.75 * found[2][3])
+
+
+def enlarge(app: str) -> str:
+    """Give the app's window all the room there is on the screen, without going to full screen."""
+    found = _to_enlarge(app)
+    if found is None:
+        raise AXFail("this window can't be made larger")
+    w, size, (x, y, wide, high) = found
+    for attr, kind, value in (("AXPosition", AS.kAXValueCGPointType, (x, y)), ("AXSize", AS.kAXValueCGSizeType, (wide, high)),
+                              ("AXPosition", AS.kAXValueCGPointType, (x, y))):  # again: with its old size it may not have been allowed there
+        AS.AXUIElementSetAttributeValue(w, attr, AS.AXValueCreate(kind, value))
+    time.sleep(0.4)  # an app that draws its own window needs a moment for a new size
+    now = _get(w, "AXSize") or size
+    if now[0] <= size[0] + 1 and now[1] <= size[1] + 1:
+        raise AXFail("this window can't be made larger")
+    return "made the window larger"
 
 
 def activate(app: str, wait: float = 1.5) -> bool:

@@ -894,16 +894,22 @@ def test_programs_without_a_window_do_not_take_the_keyboard():
 
 # --------------------------------------------------------------------------- the window as you see it, and pictures of it
 
-def _windows(monkeypatch, *shown):
-    """A Mac screen of 1000 × 600 with these windows, front to back: (app, process id, x, y, width, height[, layer])."""
+def _windows(monkeypatch, *shown, hidden=()):
+    """A Mac screen of 1000 × 600 with these windows, front to back: (app, process id, x, y, width, height[, layer[, what is special
+    about it]]), or a function that gives them. `hidden`: windows macOS doesn't list as being on the screen."""
     from argus import macax
+
+    def listed(them, first=1):
+        return [{"kCGWindowOwnerName": app, "kCGWindowOwnerPID": pid, "kCGWindowLayer": more[0] if more else 0, "kCGWindowAlpha": 1,
+                 "kCGWindowNumber": n, "kCGWindowName": f"{app} window", "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h},
+                 **(more[1] if more[1:] else {})} for n, (app, pid, x, y, w, h, *more) in enumerate(them, first)]
 
     mac = object.__new__(screenctl.MacPlatform)
     monkeypatch.setattr(screenctl.MacPlatform, "screen_size", lambda self: (1000.0, 600.0))
-    monkeypatch.setattr(screenctl.MacPlatform, "_windows", lambda self: [
-        {"kCGWindowOwnerName": app, "kCGWindowOwnerPID": pid, "kCGWindowLayer": layer[0] if layer else 0, "kCGWindowAlpha": 1, "kCGWindowNumber": n,
-         "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h}} for n, (app, pid, x, y, w, h, *layer) in enumerate(shown, 1)])
-    monkeypatch.setattr(macax, "running", lambda app: SimpleNamespace(processIdentifier=lambda: 200) if app == "Notes" else None)
+    monkeypatch.setattr(screenctl.MacPlatform, "_windows", lambda self, hidden_too=False, **kw: [
+        *listed(shown[0]() if shown and callable(shown[0]) else shown), *(listed(hidden, 101) if hidden_too or kw.get("hidden") else [])])
+    monkeypatch.setattr(macax, "running", lambda app: SimpleNamespace(
+        processIdentifier=lambda: 200, bundleURL=lambda: SimpleNamespace(path=lambda: "/Applications/Notes.app")) if app == "Notes" else None)
     return mac
 
 
@@ -929,6 +935,124 @@ def test_a_full_screen_window_in_pieces_is_one(monkeypatch):
     assert _windows(monkeypatch, ("Notes", 200, 0, 0, 1000, 80), ("Notes", 200, 0, 80, 1000, 520)).in_sight("Notes") == [0, 0, 1000, 600]
     apart = _windows(monkeypatch, ("Notes", 200, 0, 0, 300, 200), ("Notes", 200, 600, 300, 300, 200))
     assert apart.in_sight("Notes") == [0, 0, 300, 200]  # two windows: the one in front
+
+
+def test_a_full_screen_window_in_pieces_is_seen_and_worked_in_as_one(monkeypatch):
+    """The strip with the toolbar is in front, but the page is what the picture and the clicks are about."""
+    mac = _windows(monkeypatch, ("Notes", 200, 0, 0, 1000, 44), ("Notes", 200, 0, 0, 1000, 600), ("Chrome", 7, 0, 0, 1000, 600))
+    assert mac.window_bounds("Notes") == (0, 0, 1000, 600) and mac.window_id("Notes") == 2
+    mac = _windows(monkeypatch, ("Notes", 200, 0, 30, 1000, 50), ("Notes", 200, 0, 80, 1000, 520))  # one above the other
+    assert mac.window_bounds("Notes") == (0, 30, 1000, 570) and mac.window_id("Notes") == 2
+    assert mac.window_box(1) == mac.window_box(2) == (0, 30, 1000, 570) and mac.window_box(9) is None
+    mac = _windows(monkeypatch, ("Notes", 200, 0, 30, 1000, 300), ("Notes", 200, 0, 330, 1000, 270))  # two windows, not a strip and its page
+    assert mac.window_bounds("Notes") == (0, 30, 1000, 300)
+    mac = _windows(monkeypatch, ("Chrome", 7, 0, 30, 1000, 50), ("Notes", 200, 0, 80, 1000, 520))  # somebody else's strip
+    assert mac.window_bounds("Notes") == (0, 80, 1000, 520)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(screenctl, "time", SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    return now
+
+
+def test_a_picture_waits_until_the_window_has_arrived(monkeypatch, clock):
+    small, full = ("Notes", 200, 10, 30, 400, 300), ("Notes", 200, 0, 30, 1000, 570)
+    passing = ("Notes", 200, 0, 0, 1000, 600, 0, {"kCGWindowName": ""})  # what macOS shows while a window goes to full screen
+
+    def then(*steps):
+        clock[0], begun = 100.0, 100.0
+        return _windows(monkeypatch, lambda: next(w for until, w in reversed(steps) if clock[0] - begun >= until))
+
+    mac = then((0, [small]))
+    assert mac.window_now("Notes", (10, 30, 400, 300)) == (10, 30, 400, 300) and clock[0] == 100.0  # where it was before: no waiting
+    assert mac.window_now("Notes") == (10, 30, 400, 300) and clock[0] < 100.2
+    assert then((0, [passing]), (0.5, [full])).window_now("Notes", (10, 30, 400, 300)) == (0, 30, 1000, 570)
+    assert then((0, []), (0.4, [small])).window_now("Notes") == (10, 30, 400, 300)  # away for a moment
+    grows = then(*((n / 20, [("Notes", 200, 10, 30, 400 + 60 * n, 300)]) for n in range(8)))
+    assert grows.window_now("Notes") == (10, 30, 820, 300)  # it's still getting larger
+    slides = then((0, [passing]))  # a presentation or a game: that is what the app shows
+    assert slides.window_now("Notes") == (0, 0, 1000, 600) and 101.0 <= clock[0] < 101.2
+    was = clock[0]
+    assert slides.window_now("Notes", (0, 0, 1000, 600)) == (0, 0, 1000, 600) and clock[0] == was  # known from the picture before
+
+
+def test_no_window_means_no_picture_never_the_whole_screen(monkeypatch, clock):
+    mac = _windows(monkeypatch, ("Chrome", 7, 0, 0, 1000, 600))
+    with pytest.raises(desktopctl.DesktopError, match="Notes has no window on the screen"):
+        mac.window_now("Notes")
+    assert clock[0] < 104
+
+
+def test_what_belongs_into_a_picture_of_the_window(monkeypatch):
+    """Its dialogs, menus and helpers do, and what macOS draws into its dialogs. What lies over it doesn't, and the rest doesn't matter."""
+    def process(path, policy=0, bundle="test.app"):
+        return SimpleNamespace(bundleURL=lambda: SimpleNamespace(path=lambda: path), bundleIdentifier=lambda: bundle, activationPolicy=lambda: policy)
+
+    procs = {7: process("/Applications/Chrome.app"), 21: process("/Applications/Notes.app/Contents/Helpers/Paste.app", 1),
+             22: process("/System/Library/Panel.xpc", 2, "com.apple.appkit.xpc.openAndSavePanelService"),
+             23: process("/System/Library/Other.xpc", 2, "com.apple.other"), 24: process("/Applications/Notes.app-other/X.app")}
+    monkeypatch.setattr(screenctl.MacPlatform, "_process", staticmethod(procs.get))
+    note, area = ("Notes", 200, 100, 50, 400, 300), (100, 50, 400, 300)
+    mac = _windows(
+        monkeypatch,
+        ("Notification Center", 30, 700, 20, 300, 80, 25),  # 1: elsewhere
+        ("Reminder", 31, 450, 40, 300, 80, 25),  # 2: over a corner of it
+        ("Argus", 32, 0, 0, 1000, 600, 25, {"kCGWindowSharingState": 0}),  # 3: what Argus draws on the screen is in no picture
+        ("Dock", 5, 0, 0, 1000, 600, 20),  # 4: an invisible cover
+        ("Ghost", 33, 0, 0, 1000, 600, 3, {"kCGWindowAlpha": 0}),  # 5: nothing to see
+        ("Notes", 200, 120, 60, 80, 200, 101),  # 6: its open menu
+        ("Paste", 21, 130, 60, 60, 60, 3),  # 7: its helper's panel
+        ("Notes", 200, 200, 90, 200, 160),  # 8: its save dialog
+        ("X", 24, 300, 100, 50, 50, 3),  # 9: another app with a name that only looks like it
+        note,  # 10: the window
+        ("Chrome", 7, 0, 0, 1000, 600),  # 11: behind it
+        hidden=(("Save Panel", 22, 200, 90, 200, 160), ("Save Panel", 22, 0, 0, 90, 90), ("Other", 23, 1, 1, 90, 90), ("Chrome", 7, 200, 90, 200, 160)))
+    own, over = mac._parts("Notes", area)
+    assert own == [101, 6, 7, 8, 10] and over == [(450, 40, 300, 80), (300, 100, 50, 50)]
+
+
+def test_a_picture_holds_only_the_apps_own_windows(monkeypatch):
+    from PIL import Image
+
+    asked = []
+    whole, alone = Image.new("RGB", (800, 600), "red"), Image.new("RGB", (800, 600), "white")
+    mac = _windows(monkeypatch, ("Reminder", 31, 450, 40, 300, 80, 25), ("Notes", 200, 100, 50, 400, 300))
+    monkeypatch.setattr(screenctl.MacPlatform, "_process", staticmethod(lambda pid: None))
+    monkeypatch.setattr(screenctl.MacPlatform, "_quick_grab", lambda self, x, y, w, h, only=None: asked.append(only) or (alone if only else whole))
+    monkeypatch.setattr(screenctl.MacPlatform, "_slow_grab", lambda self, *a: asked.append("slow") or whole.copy())
+    monkeypatch.setattr(screenctl.MacPlatform, "_quick", None)
+    assert mac.picture("Notes", 100, 50, 400, 300) is alone and asked == [None, "slow", [2]]  # first: does the quick way work here
+    asked.clear()
+    assert mac.picture("Notes", 100, 50, 400, 300) is alone and asked == [[2]]
+    asked.clear()
+    monkeypatch.setattr(screenctl.MacPlatform, "_quick", False)  # only macOS' own tool: it takes the area as it is
+    im = mac.picture("Notes", 100, 50, 400, 300)
+    assert asked == ["slow"] and im.getpixel((750, 20)) == (128, 128, 128) and im.getpixel((100, 400)) == (255, 0, 0)
+
+
+def test_a_picture_is_taken_again_when_the_window_moved_meanwhile(monkeypatch):
+    from PIL import Image
+
+    boxes, taken = [(10.0, 10.0, 400.0, 300.0)], []
+
+    class Moving(screenctl.Platform):
+        def window_now(self, app, last=None): return boxes[-1]
+        def gone(self, app, box): return boxes[-1] != box
+        def picture(self, app, x, y, w, h):
+            taken.append(x)
+            if moves[0]:
+                moves[0] -= 1
+                boxes.append((boxes[-1][0] + 5, 10.0, 400.0, 300.0))
+            return Image.new("RGB", (800, 600), "white")
+    monkeypatch.setattr(screenctl, "_need_screen", lambda app: None)
+    monkeypatch.setattr(screenctl, "platform", lambda: here)
+    here, moves = Moving(), [2]
+    assert screenctl._take("Notes").x == 20 and taken == [10, 15, 20]
+    moves[0] = 99
+    with pytest.raises(desktopctl.DesktopError, match="keeps moving"):
+        screenctl._take("Notes")
 
 
 def test_the_quick_picture_is_used_only_when_it_shows_the_same(monkeypatch):
@@ -981,6 +1105,69 @@ def test_windows_of_menu_bar_apps_count_but_not_the_systems_own(monkeypatch):
         {"kCGWindowOwnerPID": pid, "kCGWindowLayer": layer, "kCGWindowBounds": {"Width": w, "Height": h}}
         for pid, layer, w, h in ((1, 0, 400, 300), (2, 25, 400, 300), (3, 0, 30, 20), (4, 0, 400, 300), (5, 0, 400, 300))])
     assert [a.localizedName() for a in macax.from_menu_bar()] == ["Memo"]
+
+
+@pytest.fixture
+def frames(monkeypatch):
+    """Windows whose size can be set. The screen has room for 1000 × 560 below its menu bar."""
+    from argus import macax
+
+    wins, front = {}, []
+
+    def window(name, x, y, w, h, **more):
+        wins[name] = {"AXSubrole": "AXStandardWindow", "AXPosition": (x, y), "AXSize": (w, h), "settable": True, "most": (9999, 9999), **more}
+        front.append(name)
+        return wins[name]
+
+    def put(el, attr, value):
+        wins[el][attr] = tuple(min(a, b) for a, b in zip(value, wins[el]["most"])) if attr == "AXSize" else value
+
+    monkeypatch.setattr(macax, "windows", lambda app, retry=True: front)
+    monkeypatch.setattr(macax, "_get", lambda el, attr: wins[el].get(attr))
+    monkeypatch.setattr(macax, "_settable", lambda el, attr: wins[el]["settable"])
+    monkeypatch.setattr(macax, "_room", lambda x, y: (0.0, 40.0, 1000.0, 560.0))
+    monkeypatch.setattr(macax.AS, "AXValueCreate", lambda kind, value: value)
+    monkeypatch.setattr(macax.AS, "AXUIElementSetAttributeValue", put)
+    monkeypatch.setattr(macax.time, "sleep", lambda s: None)
+    return window
+
+
+def test_a_window_gets_all_the_room_there_is(frames):
+    from argus import macax
+
+    w = frames("page", 300, 200, 600, 270)
+    assert macax.cramped("Canvas") and macax.enlarge("Canvas") == "made the window larger"
+    assert (w["AXPosition"], w["AXSize"]) == ((0.0, 40.0), (1000.0, 560.0)) and not macax.cramped("Canvas")
+    with pytest.raises(macax.AXFail, match="can't be made larger"):
+        macax.enlarge("Canvas")
+
+
+@pytest.mark.parametrize("window", [
+    {"x": 0, "y": 40, "w": 800, "h": 430}, {"x": 9, "y": 90, "w": 300, "h": 200, "settable": False}, {"x": 0, "y": 0, "w": 500, "h": 300, "AXFullScreen": True},
+    {"x": 9, "y": 90, "w": 300, "h": 200, "AXSubrole": "AXDialog"}])
+def test_windows_that_stay_the_size_they_are(frames, window):
+    """Large enough, of one size, in full screen (or half of it), a dialog."""
+    from argus import macax
+
+    frames("one", **window)
+    assert not macax.cramped("Canvas")
+
+
+def test_the_screen_a_window_is_on_counts(monkeypatch):
+    import AppKit
+
+    from argus import macax
+
+    def screen(x, y, w, h, bar=0, dock=0):
+        box = lambda y, h: SimpleNamespace(origin=SimpleNamespace(x=x, y=y), size=SimpleNamespace(width=w, height=h))  # noqa: E731
+        return SimpleNamespace(frame=lambda: box(y, h), visibleFrame=lambda: box(y + dock, h - dock - bar))
+
+    screens = [screen(0, 0, 1000, 600, 30, 50), screen(1000, 200, 800, 400), screen(0, 600, 1200, 900, 30)]  # counted from the bottom, like macOS does
+    monkeypatch.setattr(AppKit, "NSScreen", SimpleNamespace(screens=lambda: screens))
+    assert macax._room(500, 300) == (0, 30, 1000, 520)
+    assert macax._room(1500, 100) == (1000, 0, 800, 400)  # to the right of it
+    assert macax._room(500, -300) == (0, -870, 1200, 870)  # above it
+    assert macax._room(5000, 5000) == (0, 30, 1000, 520)  # on none: the first
 
 
 # --------------------------------------------------------------------------- where a document is from

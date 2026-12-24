@@ -156,7 +156,7 @@ const SET_FN = {
     lang.onchange = () => save({ language: lang.value.trim() });
     return h("div", {},
       h("p", { class: "muted", text: "Press the mic (or ⌘M / Ctrl+M) in the chat or the Argus bar and speak. Argus starts when you've finished your sentence. Say “stop” to stop whatever it's doing." }),
-      setRow("“Hey Argus”", d.wake_cant || "Say it in any app, and what you want. A small window shows what Argus does, tells you how it's going, and goes away again. The microphone stays on for this (macOS shows an orange dot); the listening happens on this Mac. Closing Argus' window then keeps it running.",
+      setRow("“Hey Argus”", d.wake_cant || "Say it in any app, and what you want. A small window shows what Argus does, tells you how it's going, and goes away again. The microphone stays on for this (macOS shows an orange dot), except while the screen is locked; the listening happens on this Mac. Closing Argus' window then keeps it running.",
         d.wake_cant ? null : switchEl(!!d.wake, (v) => save({ wake: v }))),
       d.wake && !d.wake_cant && !d.wake_on ? h("p", { class: d.wake_problem ? "small wake-bad" : "small muted", text: d.wake_problem || "“Hey Argus” is starting…" }) : null,
       d.wake_cant ? null : setRow("Say how it's going", "After “Hey Argus”, Argus also says what it's working on. Off: it only shows it, and says the answer.", switchEl(!!d.updates, (v) => save({ updates: v }))),
