@@ -274,6 +274,11 @@
       case "nothing": case "silence": mine = false; if (!run && !ask) (was || note ? rest(-2500) : close()); break;
       case "stop": mine = false; if (ask) ask.answer(false, { spoken: true }); if (run) stop(); else { stop(); close(); } break;
       case "note": if (!run && !ask) { mine = false; was = null; note = e.text; bad = false; say(e.text, {}); rest(4000); } break;
+      case "remind": // a reminder is due: it waits until you've finished speaking, and goes in between while Argus works
+        if (hearing()) { setTimeout(() => heard(e), 1000); break; }
+        if (e.aloud) say(e.text, {});
+        if (!run && !ask) { was = null; note = e.text; bad = false; draw(); rest(15e3); }
+        break;
       case "problem": mine = false; note = `I couldn’t turn that into text: ${e.text}`; bad = true; say("Sorry, I couldn’t turn that into text."); rest(); break;
       case "answer":
         mine = false;

@@ -476,7 +476,7 @@ ALOUD = ("They hear your answer instead of reading it: one or two short, natural
          "paths. If you need something from them, end with one short question; they can answer it right away.")
 UPDATES = ("They also hear how it's going. When something takes more than a few steps, first tell them in at most ten words what you're "
            "about to do, and tell them again when the next part begins or when there is something to see. Talk like a person at work, "
-           "not about menus, keys or code.")
+           "not about tools, menus, keys or code.")
 
 
 def told(cfg: dict, app_work: bool = False) -> str:

@@ -202,3 +202,27 @@ def test_word_excel_powerpoint(isolated, tmp_path):
     assert "Saved the PowerPoint deck (3 slides)" in documents.make_pptx("Pitch", "# Problem\n- No-shows\nNotes: slow\n---\n# Fix\n- Reminders")
     prs = Presentation(str(tmp_path / "out" / "Pitch.pptx"))
     assert prs.slides[1].shapes.title.text == "Problem" and "slow" in prs.slides[1].notes_slide.notes_text_frame.text
+
+
+@pytest.mark.parametrize("sheets", [
+    [{"name": "Costs", "rows": [["Item", "Taka"], ["Rent", 500], ["Food", 300]]}],
+    {"title": "Costs", "rows": [{"Item": "Rent", "Taka": 500}, {"Item": "Food", "Taka": 300}]},
+    [{"sheet": "Costs", "columns": ["Item", "Taka"], "data": [["Rent", 500], ["Food", "300"]]}],
+    {"Costs": [{"Item": "Rent", "Taka": 500}, {"Item": "Food", "Taka": 300}]}])
+def test_a_workbook_however_the_model_writes_it(isolated, tmp_path, sheets):
+    from openpyxl import load_workbook
+
+    isolated["output_dir"] = str(tmp_path / "out")
+    skills.configure(isolated)
+    assert "Saved the Excel" in documents.make_xlsx(json.dumps(sheets), "costs")
+    ws = load_workbook(str(tmp_path / "out" / "costs.xlsx"))["Costs"]
+    assert [[c.value for c in row] for row in ws.iter_rows()] == [["Item", "Taka"], ["Rent", 500], ["Food", 300]]
+
+
+def test_a_sheet_with_an_odd_cell_is_still_saved(isolated, tmp_path):
+    from openpyxl import load_workbook
+
+    isolated["output_dir"] = str(tmp_path / "out")
+    skills.configure(isolated)
+    documents.make_xlsx(json.dumps({"data": [["Tags"], [["a", "b"]]]}), "odd")
+    assert load_workbook(str(tmp_path / "out" / "odd.xlsx"))["data"]["A2"].value == '["a", "b"]'

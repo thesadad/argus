@@ -49,8 +49,9 @@ def _serve() -> str:
             break
         time.sleep(0.05)
     threading.Thread(target=agentskills.ensure_installed, daemon=True).start()
-    from . import updater
+    from . import reminders, updater
 
+    reminders.background()
     updater.background()  # checks GitHub for a new version now and then (Settings > General > Updates)
     return link
 

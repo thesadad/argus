@@ -668,6 +668,8 @@ def enabled_skills(cfg: dict | None = None) -> dict[str, typing.Callable]:
         out.pop("run_shell", None)
     if not cfg.get("allow_python", True):
         out.pop("run_python", None)
+    if not cfg.get("image_model") and not cfg.get("pollinations_fallback"):
+        out.pop("generate_image", None)  # nothing here makes images: the model draws it itself (see personas.PICTURES)
     for name in cfg.get("disabled_tools") or []:
         out.pop(name, None)
     if cfg.get("only_tools"):  # a team agent sees only the tools of its role
@@ -712,6 +714,7 @@ from . import graph  # noqa: E402,F401  (registers the Personal Intelligence Gra
 from . import goals  # noqa: E402,F401  (long-running goals)
 from . import watches  # noqa: E402,F401  (watches and alerts)
 from . import recipes  # noqa: E402,F401  (saved multi-step automations)
+from . import reminders  # noqa: E402,F401  (reminders and timers)
 from . import evidence  # noqa: E402,F401  (claims, confidence, contradictions)
 from . import skillfactory  # noqa: E402,F401  (drafting and testing new skills)
 from . import vectors  # noqa: E402,F401  (semantic search over everything)

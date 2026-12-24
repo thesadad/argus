@@ -159,6 +159,15 @@ def goodbye() -> None:
         event("note", text="I’m still here: say “Hey Argus” whenever you need me. To quit me, right-click my icon in the Dock.")
 
 
+def remind(text: str) -> None:
+    """A reminder is due (reminders.py). It's said out loud if "Hey Argus" is on; the notification makes its own sound."""
+    from . import ears
+
+    if WINDOW is not None:
+        window("show")
+        event("remind", text=text, aloud=ears.on())
+
+
 # --------------------------------------------------------------------------- what an app looks like
 
 _ICONS: dict[str, bytes] = {}

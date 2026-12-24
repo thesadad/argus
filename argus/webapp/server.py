@@ -35,7 +35,7 @@ import uvicorn
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from .. import agentskills, auth, business, connectors, documents, firstrun, limits, models, reports, runtime, sandbox, security, skills, social, team
+from .. import agentskills, auth, business, connectors, documents, firstrun, limits, models, reminders, reports, runtime, sandbox, security, skills, social, team
 from ..agent import Agent
 from ..config import load_config
 from ..personal import PROFILE_FIELDS
@@ -3710,6 +3710,7 @@ def main() -> None:
     if not a.no_browser and not a.public_url:
         threading.Timer(1.2, lambda: runtime.open_browser(link)).start()
     agentskills.ensure_installed()  # first run: Anthropic's open-source skills, pinned (in the background)
+    reminders.background()
     uvicorn.run(app, host=a.host, port=a.port, server_header=False, log_level="warning")
 
 

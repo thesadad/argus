@@ -291,7 +291,35 @@ def _cell(v):
             return int(s)
         if re.fullmatch(r"-?\d+\.\d+", s):
             return float(s)
-    return v
+    return json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+
+
+def _workbook(data):
+    """{"Sheet name": rows}, also from the other ways a model writes a workbook: only rows, or [{"name": "Costs", "rows": [...]}]."""
+    def one(d) -> bool:
+        return isinstance(d, dict) and isinstance(d.get("rows", d.get("data")), list) and any(
+            isinstance(d.get(k), str) for k in ("name", "title", "sheet"))
+
+    if one(data):
+        data = [data]
+    if not isinstance(data, list):
+        return data
+    if not data or not all(map(one, data)):
+        return {"Sheet1": data}
+    out: dict = {}
+    for d in data:
+        head = d.get("headers") or d.get("columns")
+        name = next(d[k] for k in ("name", "title", "sheet") if isinstance(d.get(k), str))
+        out[name] = [*([head] if isinstance(head, list) else []), *_table(d.get("rows", d.get("data")))]
+    return out
+
+
+def _table(rows: list) -> list:
+    """Rows as lists: [{"Item": "Rent", "Cost": 500}, ...] gets its header row."""
+    if not rows or not all(isinstance(r, dict) for r in rows):
+        return rows
+    head = list(dict.fromkeys(k for r in rows for k in r))
+    return [head, *([r.get(k, "") for k in head] for r in rows)]
 
 
 @skill
@@ -315,9 +343,7 @@ def make_xlsx(sheets: str, filename: str = "workbook", title: str = "", open_in:
     from openpyxl.utils import get_column_letter
 
     try:
-        data = json.loads(sheets)
-        if isinstance(data, list):
-            data = {"Sheet1": data}
+        data = _workbook(json.loads(sheets))
     except (json.JSONDecodeError, TypeError):
         data = {"Sheet1": list(csv.reader(io.StringIO(sheets or "")))}
     if not isinstance(data, dict) or not data or not all(isinstance(v, list) for v in data.values()):
@@ -327,6 +353,7 @@ def make_xlsx(sheets: str, filename: str = "workbook", title: str = "", open_in:
     wb = Workbook()
     wb.remove(wb.active)
     for name, rows in list(data.items())[:50]:
+        rows = _table(rows)
         ws = wb.create_sheet(re.sub(r"[\[\]:*?/\\]", "", str(name))[:31] or "Sheet")
         for row in rows:
             vals = [_cell(v) for v in (row if isinstance(row, list) else [row])]

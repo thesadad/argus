@@ -242,6 +242,7 @@ TOOL_RISK = {
     "repo_write": "workspace", "repo_edit": "workspace", "repo_run": "sandbox",
     "gh_draft_issue": "queue", "gh_draft_comment": "queue", "propose_pr": "queue", "slack_draft": "queue",
     "propose_meeting": "queue",
+    "remind_me": "record", "my_reminders": "record",  # reminders.py: a note to yourself that comes up later
     "make_pdf": "workspace",  # writes a new file to your output folder; runs no code
     # team memory (reports.py): reports were written after reading the web, so they come back fenced
     "find_report": "net", "read_report": "net", "find_files": "net",

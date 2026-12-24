@@ -161,6 +161,7 @@ const TOOLS = {
   read_email: ["mail", "Read an email", "Reading an email"], draft_email: ["mail", "Drafted an email", "Drafting an email"],
   draft_post: ["megaphone", "Drafted a post", "Drafting a post"], ask_owner: ["help", "Asked you a question", "Asking you"],
   delegate: ["users", "Handed off a task", "Handing off a task"],
+  remind_me: ["bell", "Set a reminder", "Setting a reminder"], my_reminders: ["bell", "Checked your reminders", "Checking your reminders"],
   use_skill: ["sparkles", "Used a skill", "Loading a skill"], read_skill_file: ["sparkles", "Read a skill file", "Reading a skill file"],
   share_file: ["file", "Shared a file", "Sharing a file"], make_docx: ["file", "Made a Word document", "Making a Word document"],
   make_xlsx: ["file", "Made a spreadsheet", "Making a spreadsheet"], make_pptx: ["file", "Made a slide deck", "Making a slide deck"], save_file: ["file", "Saved a file", "Saving a file"], team_reports: ["activity", "Read team reports", "Reading team reports"],

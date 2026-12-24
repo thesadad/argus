@@ -249,3 +249,17 @@ def test_esc_counts_and_the_display_stays_on_for_the_whole_request(monkeypatch):
     monkeypatch.setitem(screenctl.STATE, "busy", 1)
     screenctl._watch_esc()
     assert seen[0] == "on" and seen[-1] == "off" and seen.count("esc?") >= 4
+
+
+def test_a_drawing_needs_no_image_generator(isolated):
+    """"Hey Argus, draw Leo Messi": without an image model Argus once asked whether it may make an image, and then couldn't."""
+    from argus import skills
+
+    cfg = {**isolated, "model": "claude-code/opus", "image_model": None, "pollinations_fallback": False}
+    assert "generate_image" not in skills.enabled_skills(cfg)
+    told = Agent(cfg).system()
+    assert "draw it yourself as an SVG" in told and "generate_image" not in told
+    cfg["image_model"] = "openai/gpt-image-1"
+    assert "generate_image" in skills.enabled_skills(cfg)
+    told = Agent(cfg).system()
+    assert "-> generate_image" in told and "draw it yourself" not in told

@@ -24,6 +24,10 @@ It also brings everything from 0.5.1 below, which never came out as a download.
   After that it knows how well your voice fits, which helps with an accent it hardly noticed before. It keeps a few
   numbers and how it wrote its own name, never the sound. You can also do it later, or have it forgotten, in Settings →
   Voice → **Your voice**.
+- **Reminders and timers.** "Remind me to call Anna tomorrow at nine", "set a timer for ten minutes", "every weekday at half
+  past nine, remind me of the stand-up". When it's time Argus shows a notification and the pill, and says it out loud if
+  "Hey Argus" is on. It has to be running for that; what came due while it was closed comes up when you open it again.
+  "Which reminders do I have?" lists them.
 - **Watch Argus work.** Whenever it works in your apps, the pill shows the app's icon and what it's doing right now
   ("Writing code · 25 lines"), with all steps when you point at it. The app itself gets a frame, a pointer that moves to
   where the work is, and a short note on each step. With "Hey Argus" it also tells you how it's going (**Say how it's
@@ -250,6 +254,13 @@ It also brings everything from 0.5.1 below, which never came out as a download.
 - **A message in the corner of the screen could leave a crash report** when a scheduled job outside the app sent it.
 - **Argus tried to draw in a window far too small for it.** It now makes such a window larger before it begins, also in
   apps that take a new size only bit by bit.
+- **"I'll remind you" was an empty promise.** With Claude Code as the model, the reminder went to Claude Code's own scheduler,
+  which ends together with the answer. Argus now keeps reminders itself. It also starts Claude Code without any of its
+  built-in tools, more than twenty of which had passed Argus' rules by; `claude_code.allow_builtin_tools` still adds those
+  you name.
+- **Asked for a drawing, Argus said that no image generator is set up.** Now it draws it itself and saves an SVG. Only for
+  what must look like a photo does it need one.
+- **A spreadsheet could fail with "Cannot convert…"** when the model listed the sheets by name or gave rows as records.
 - **Asked to draw someone famous, Argus made up somebody else.** Now it draws a friendly cartoon of the person you named.
 - **Files went to the Desktop without being asked to.** What Argus makes for you goes to your Argus folder unless you name
   another one.

@@ -135,10 +135,11 @@ class Agent:
                         "claim to. Use the company's tools, teammates and reports.")
         else:
             personal = skills.personal().context_block()
-        base = system_prompt(self.cfg.get("persona", "witty"), self.cfg.get("personas"), personal)
+        enabled = skills.enabled_skills(self.cfg)
+        base = system_prompt(self.cfg.get("persona", "witty"), self.cfg.get("personas"), personal, images="generate_image" in enabled)
         if self.cfg.get("purpose"):  # a chat the owner set up for one purpose, from their own menu
             base += "\n\n## What this chat is for (set by the owner)\n" + str(self.cfg["purpose"])[:2000]
-        if "propose_plan" in skills.enabled_skills(self.cfg) and not self.cfg.get("team_agent"):
+        if "propose_plan" in enabled and not self.cfg.get("team_agent"):
             from . import desktopctl, plans
 
             if desktopctl.settings()["enabled"]:
@@ -146,7 +147,6 @@ class Agent:
         apps = [] if self.cfg.get("team_agent") else self._named_apps()
         if apps:
             base += "\n\n" + app_hint(apps)
-        enabled = skills.enabled_skills(self.cfg)
         if "save_file" in enabled:
             makers = [t for t in MAKERS if t in enabled]
             base += "\n\n" + SAVE_FILES.format(makers=f", {', '.join(makers)} for documents" if makers else "") + "\n\n" + FOR_THE_EYE
@@ -155,7 +155,7 @@ class Agent:
             from . import voice
 
             base += "\n\n## Spoken\n" + voice.told(self.cfg)
-        return base + ("\n" + prompt_block() if "use_skill" in skills.enabled_skills(self.cfg) else "")
+        return base + ("\n" + prompt_block() if "use_skill" in enabled else "")
 
     def _user_texts(self, last: int = 3) -> list[str]:
         """The user's own last messages, newest first (not the screenshots or hand-over notes Argus adds)."""
@@ -774,12 +774,16 @@ class Agent:
                    # browser steps and saves are decided call by call; with nobody to ask they stay pre-approved
                    # and the MCP server refuses the calls that would ask
                    and not (bridge and security.per_call(n))]
-        allowed += cc.get("allow_builtin_tools", [])
+        builtin = [str(t) for t in cc.get("allow_builtin_tools") or []]
+        allowed += builtin
+        names = {t.split("(")[0] for t in builtin}
+        blocked = [t for t in ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
+                               "Task") if t not in names]
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
                "--append-system-prompt", self.system(),
-               "--allowedTools", ",".join(allowed),
-               "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Read,Glob,Grep,Task",
+               # nothing of Claude Code's own but what you allowed. A reminder it sets itself, for one, is gone when the answer ends
+               "--tools", ",".join(sorted(names)), "--allowedTools", ",".join(allowed), "--disallowedTools", ",".join(blocked),
                *cc.get("extra_args", [])]
         if bridge:
             cmd += ["--permission-prompt-tool", "mcp__argus__approve_tool_use"]
@@ -935,7 +939,7 @@ MAKER_APPS = {"make_pptx": ("keynote", "microsoft powerpoint"), "make_docx": ("p
               "make_xlsx": ("numbers", "microsoft excel")}
 MAKERS = ("make_pdf", "make_docx", "make_xlsx", "make_pptx")
 SAVE_FILES = ("You can create files on the user's computer: save_file for text files (a web page or browser game as one "
-              ".html file, notes, CSV, JSON){makers}. When the user wants something to open, play or keep, save it and "
+              ".html file, a drawing as .svg, notes, CSV, JSON){makers}. When the user wants something to open, play or keep, save it and "
               "tell them where it is instead of asking them to copy code. Don't say you can't create files. "
               "Leave out save_file's folder unless the user named one in this chat: not even the Desktop counts as asked for.")
 FOR_THE_EYE = ("A drawing, a character or a page is made of what was asked for, by its name. A well-known person becomes a "

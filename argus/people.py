@@ -314,7 +314,8 @@ def allowed(user: dict, method: str, path: str) -> bool:
 # Tools that touch the owner's personal side: never in anyone else's chats.
 PERSONAL_TOOLS = {"remember", "recall", "forget", "get_profile", "update_profile", "search_my_notes", "search_everything",
                   "run_shell", "read_file", "check_inbox", "read_email", "calendar_agenda", "briefing", "meeting_prep",
-                  "graph_search", "graph_about", "graph_path", "graph_remember", "x_dms", "fb_messages", "ask_owner"}
+                  "graph_search", "graph_about", "graph_path", "graph_remember", "x_dms", "fb_messages", "ask_owner",
+                  "remind_me", "my_reminders"}
 PERSONAL_PREFIXES = ("browser_", "desktop_")
 
 

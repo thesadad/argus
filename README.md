@@ -327,9 +327,10 @@ straightforward choice.
 | Read files | `read_file`, `@file` attachments | PDF, Word, Excel, PowerPoint, HTML, YouTube transcripts, audio and more ([MarkItDown](https://github.com/microsoft/markitdown)) |
 | Understand images | `describe_image`, image attachments | With any vision-capable model |
 | **Think mode** | `-t`, `/think`, the Think toggle | Turns on the model's step-by-step reasoning |
-| Create images | `generate_image` | Through your provider's image model (OpenAI, xAI, Gemini...) |
+| Create images | `generate_image` | Through your provider's image model (OpenAI, xAI, Gemini...). Without one, Argus draws it itself and saves an SVG |
 | Run code | `run_python` (and opt-in `run_shell`) | Always in a sandbox with no network and no access to your files |
 | Make documents | `make_pdf`, `make_docx`, `make_xlsx`, `make_pptx`, `save_file` | PDF reports, Word, Excel and PowerPoint files, saved to `~/Documents/Argus`, and text files such as a browser game as one `.html` file, saved there or in Downloads, Desktop or Documents. Decks are designed (cards, light, dark or colourful themes, single-page slides), and a file you asked for in Keynote, Pages or Numbers opens there |
+| Reminders and timers | `remind_me`, `my_reminders` | "Remind me to call Anna tomorrow at nine": once, or every day, weekday, week or month. It comes as a notification and on the pill, and out loud with "Hey Argus". Argus has to be running; a missed one comes up when you open it |
 | Read aloud | `/speak` | macOS `say` or espeak |
 | Personas | witty (default), fun, regular, researcher, coder, teacher | Add your own in the config, e.g. one that always answers in Bangla |
 
@@ -1167,6 +1168,7 @@ argus/
   island.py         the pill at the top of the screen (island_mac.py: its window, at the notch)
   voice.py          speech to text, and which model does it
   ears.py           "Hey Argus": listening on this Mac, learning how you say it, speaking, and hearing you while it speaks
+  reminders.py      reminders and timers: kept, repeated, shown and said when it's time
   bridges.py        media tools, creative-app scripts and project commands
   plans.py          a plan before longer work in apps
   drive.py          Drive: one index over reports, documents and attachments

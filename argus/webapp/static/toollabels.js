@@ -8,7 +8,7 @@ const TOOL_LABELS = {
   news_search: ["News search", "Research"], image_search: ["Image search", "Research"], fetch_url: ["Read a web page", "Research"],
   hn_search: ["Hacker News search", "Research"], check_site: ["Check a website is up", "Research"], check_claims: ["Fact-check claims", "Research", "Checks statements against sources"],
   evidence_for: ["Find evidence", "Research", "Sources for or against a claim"], describe_image: ["Describe an image", "Research"],
-  get_datetime: ["Date and time", "Other"],
+  get_datetime: ["Date and time", "Other"], remind_me: ["Set a reminder", "Other", "Reminders and timers"], my_reminders: ["Your reminders", "Other"],
   browser_open: ["Open a page", "Browser"], browser_read: ["Read the page", "Browser"], browser_snapshot: ["See the page's buttons and fields", "Browser"],
   browser_observe: ["Watch the page change", "Browser"], browser_screenshot: ["Screenshot the page", "Browser"], browser_click: ["Click", "Browser"],
   browser_click_xy: ["Click a spot", "Browser"], browser_type: ["Type into a field", "Browser"], browser_press: ["Press a key", "Browser"],

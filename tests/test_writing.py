@@ -86,12 +86,13 @@ def test_a_file_claude_code_writes_grows_before_your_eyes(isolated, tmp_path, cl
     exe = tmp_path / "claude"
     exe.write_text(CLAUDE)
     real = subprocess.Popen
-    env = {}
+    env, started = {}, []
 
     def popen(cmd, **kw):
         if cmd[0] != str(exe):
             return real(cmd, **kw)
         env.update(kw["env"])
+        started.append(cmd)
         return real([sys.executable, *cmd], **kw)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
@@ -108,6 +109,13 @@ def test_a_file_claude_code_writes_grows_before_your_eyes(isolated, tmp_path, cl
     assert said == ["I'll write it."]  # you hear that when it starts to write, not when the file is done
     assert "reasoning" not in {e["type"] for e in events}  # no "Thought process" with nothing in it
     assert env["CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING"] == "1"  # without it the whole text comes at the end
+    # Claude Code brings a scheduler and twenty more tools of its own. They pass Argus by, and its reminders end with the answer.
+    assert started[0][started[0].index("--tools") + 1] == "" and "WebSearch" in started[0][started[0].index("--disallowedTools") + 1]
+    list(Agent({**isolated, "model": "claude-code/opus", "claude_code": {"allow_builtin_tools": ["WebSearch", "Bash(git log:*)"]}})._claude_run(
+        str(exe), "hi", "claude-code/opus", []))
+    after = lambda flag: started[1][started[1].index(flag) + 1].split(",")  # noqa: E731
+    assert after("--tools") == ["Bash", "WebSearch"] and {"WebSearch", "Bash(git log:*)"} <= set(after("--allowedTools"))
+    assert not {"WebSearch", "Bash"} & set(after("--disallowedTools")) and "Write" in after("--disallowedTools")
 
 
 def test_an_api_models_long_text_grows_too(isolated, clock, monkeypatch):

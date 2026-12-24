@@ -132,6 +132,7 @@ All modules live in `argus/`.
 | `bip/policy.py` | ~180 | Network guard, allowed/blocked/ask site lists, download rules, card detection, the "asks first" rules |
 | `goals.py` | ~730 | Long-running goals: a planned list of steps, a checkpoint saved after every step, budgets (runs, hours, model spend), waits (hours, approvals, an email from someone), review by another teammate with drafts held until approved, temporary teams; `tick()` advances them from the daemon |
 | `watches.py` | ~480 | Monitoring: page, news, web search, inbox and graph watches; diffs against the last check; relevance scoring from the graph, goals and company profile (plus the helper model); alerts that become graph events or goals |
+| `reminders.py` | ~210 | Reminders and timers: what "tomorrow at 9am" means, once or repeated, kept encrypted; a clock in the running app shows and says them |
 | `evidence.py` | ~400 | Claims (subject, attribute, value) with sources; confidence from independent sources weighted by kind; conflict detection with number and synonym normalisation; your confirm/reject; extraction from reports and notes |
 | `skillfactory.py` | ~350 | Drafts skills from a run, a browser recording, a description or feedback; tests the helper script in the sandbox; installs only after approval through the outbox |
 | `router.py` | ~290 | Model routing: cheap/strong/local tiers per kind of work, privacy modes, cooldown of failing models, fall-back, and metering of calls, tokens and cost per day, model, kind and goal |

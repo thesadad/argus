@@ -896,6 +896,10 @@ def supported() -> str:
     return voice.local_missing()
 
 
+def on() -> bool:
+    return _ON["ear"] is not None
+
+
 def sync() -> None:
     """Listen or stop listening, as the settings say. Called at the start and after every change."""
     want = bool(voice.settings()["wake"]) and not supported()
