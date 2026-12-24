@@ -361,6 +361,7 @@ def test_how_loud_it_is_moment_by_moment():
 
 
 def test_a_bangla_answer_gets_a_bangla_voice(monkeypatch):
+    monkeypatch.setattr(ears, "natural", lambda: [])
     voices = "Daniel              en_GB    # Hello! My name is Daniel.\nPiya                bn_IN    # নমস্কার\n"
     monkeypatch.setattr(ears.subprocess, "run", lambda *a, **k: type("P", (), {"stdout": voices})())
     assert ears._voice_for("আপনার ছবি তৈরি।", "Daniel") == ["-v", "Piya"]
@@ -696,3 +697,8 @@ def test_a_lesson_with_the_microphone(mic, lesson, monkeypatch):
     ears._ON["ear"].asked = 0
     assert mic.until(lambda: ears._ON["ear"] is usual) and ears._YOURS["limit"] == 0.025  # … and nobody finished it
     assert ears.lesson("forget")["taught"] is None and ears._YOURS["limit"] == ears.LIMIT
+
+
+def test_it_speaks_with_the_most_natural_voice(monkeypatch):
+    monkeypatch.setattr(ears, "natural", lambda: [{"id": "x.Piya.premium", "lang": "bn-IN"}, {"id": "x.Tara.premium", "lang": "en-IN"}])
+    assert ears._voice_for("Ready.", "") == ["-v", "x.Tara.premium"] and ears._voice_for("Ready.", "Daniel") == ["-v", "Daniel"]

@@ -1368,10 +1368,35 @@ OFF_MSG = ("desktop app control is off. Only the owner can turn it on, in this A
 
 def perm_msg(which: str) -> str:
     """What to tell the owner when macOS hasn't allowed Accessibility or Screen Recording yet."""
-    name = {"accessibility": "Accessibility", "screen": "Screen Recording"}[which]
-    return (f"macOS hasn't allowed {name} for Argus yet. In Argus, Settings → Desktop apps → Set up "
-            f"opens the right page with Argus already listed. Or: System Settings → Privacy & Security → {name}, "
-            f"then turn on {host_app()}. If it isn't listed, press + and add it.")
+    old, name = {"accessibility": "Accessibility", "screen": "Screen Recording"}[which], page_names()[which]
+    also = f" (macOS called this page {old} before; tell the owner the new name)" if name != old else ""
+    return (f"macOS hasn't allowed {name} for Argus yet{also}. In Argus, Settings → Desktop apps → Set up "
+            f"opens the right page. Or: System Settings → Privacy & Security → {name}, "
+            f"then turn on {host_app()}. If it isn't listed, press + below the list and choose it in Applications.")
+
+
+_NAMES: dict[str, str] = {}
+
+
+def page_names() -> dict[str, str]:
+    """What this Mac calls the two pages in Privacy & Security. macOS 27 renamed Accessibility to "Device Control and Data
+    Access", so the names come from System Settings itself."""
+    if not _NAMES:
+        import platform
+        import plistlib
+
+        new = int((platform.mac_ver()[0] or "0").split(".")[0]) >= 27
+        got = {"accessibility": "Device Control and Data Access" if new else "Accessibility", "screen": "Screen Recording"}
+        try:
+            with open("/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex/Contents/Resources/Localizable.loctable", "rb") as f:
+                en = plistlib.load(f)["en"]
+            for k, key in (("accessibility", "ACCESSIBILITY"), ("screen", "SCREENANDAUDIOCAPTURE")):
+                if isinstance(en.get(key), str) and en[key]:
+                    got[k] = en[key]
+        except Exception:  # noqa: BLE001 - another system, or Apple moved the file
+            pass
+        _NAMES.update(got)
+    return dict(_NAMES)
 
 
 def host_app() -> str:

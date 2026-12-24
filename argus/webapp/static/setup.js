@@ -44,7 +44,7 @@ window.openSetup = (from) => {
       async access() {
         const rows = {}, hint = h("p", { class: "su-hint" }), next = btn("Allow everything", () => begin(), true), later = btn("Skip", () => go("voice"));
         const list = h("div", { class: "su-rows" }, ...SU_ACCESS.map(([k, name, why]) => rows[k] = h("div", { class: "su-row" }, h("span", { class: "su-mark" }),
-          h("div", { class: "grow" }, h("b", { text: name }), h("small", { text: why })), h("button", { class: "btn small hidden", onclick: () => post("ask:" + k) }, "Open"))));
+          h("div", { class: "grow" }, h("b", { text: macPage(k, name) }), h("small", { text: why })), h("button", { class: "btn small hidden", onclick: () => post("ask:" + k) }, "Open"))));
         show(0, "Let Argus use your apps", "macOS asks once for each of these. After that, Argus works in your apps on its own, and only asks before things like sending, buying or deleting.",
           list, hint, buttons(later, h("span", { class: "spacer" }), next));
         let began = false, alive = true;
@@ -61,7 +61,7 @@ window.openSetup = (from) => {
             h("button", { class: "link", onclick: () => post("reveal") }, "show me Argus"), " and drag it in. On already? Take Argus out with − and add it again."]
             : d.now ? [h("b", { text: "macOS is asking: " }), "press Allow or OK."]
             : !left.length ? [h("b", { text: "That’s everything. " }), "You won’t be asked again."]
-            : began || d.step === "access" ? ["Still off: " + SU_ACCESS.filter(([k]) => left.includes(k)).map((x) => x[1]).join(", ") + ". You can go on and do it later; Argus tells you when it needs it."] : []));
+            : began || d.step === "access" ? ["Still off: " + SU_ACCESS.filter(([k]) => left.includes(k)).map((x) => macPage(x[0], x[1])).join(", ") + ". You can go on and do it later; Argus tells you when it needs it."] : []));
           face(d.now ? "ask" : left.length ? "rest" : "done");
           next.disabled = !!d.now;
           next.replaceChildren(...(d.now ? [h("span", { class: "spin" }), sw ? "Waiting for the switch…" : "Answer macOS…"] : [!left.length ? "Continue" : began ? "Try again" : "Allow everything"]));

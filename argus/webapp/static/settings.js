@@ -149,7 +149,8 @@ const SET_FN = {
     if (d.getting && !d.getting.error || d.wake && !d.wake_cant && !d.wake_on) setTimeout(() => { if (SET.sec === "voice" && T.view === "settings") renderSettings(true); }, 2000);
     const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
     if (window.speechSynthesis && !voices.length) speechSynthesis.addEventListener("voiceschanged", () => { if (SET.sec === "voice" && T.view === "settings") renderSettings(true); }, { once: true });
-    const vsel = h("select", { class: "input ap-time" }, h("option", { value: "", text: "System default" }),
+    const vsel = h("select", { class: "input ap-time" }, h("option", { value: "", text: d.natural && d.natural.length ? `Most natural (${d.natural[0].name})` : "System default" }),
+      ...(d.natural || []).map((v) => h("option", { value: v.id, text: `${v.name}, natural (${v.lang})` })),
       ...voices.filter((v) => !d.language || v.lang.toLowerCase().startsWith(d.language)).map((v) => h("option", { value: v.name, text: `${v.name} (${v.lang})` })));
     vsel.value = d.voice || ""; vsel.onchange = () => save({ voice: vsel.value });
     const lang = h("input", { class: "input ap-time", value: d.language || "", placeholder: "auto", maxlength: 3, style: "width:70px" });
@@ -163,6 +164,7 @@ const SET_FN = {
         setBtn(d.taught ? "Teach again" : "Teach Argus", "mic", () => window.openSetup("voice"), !d.taught),
         d.taught ? setBtn("Forget", "trash", async () => { await api("/api/voice/lesson", { method: "POST", body: { do: "forget" } }); renderSettings(true); }) : null),
       d.wake_cant ? null : setRow("Say how it's going", "After “Hey Argus”, Argus also says what it's working on. Off: it only shows it, and says the answer.", switchEl(!!d.updates, (v) => save({ updates: v }))),
+      d.wake_cant ? null : setRow("Keep the conversation going", "After an answer, Argus listens for a few seconds more, so you can go on without “Hey Argus”. Say “thanks” or nothing to end it.", switchEl(!!d.follow, (v) => save({ follow: v }))),
       setRow("Speech to text", where, stt),
       d.local ? setRow("Speech model", speechModel(d), sel([["auto", "Best for this computer"], ...["large", "small", "base", "tiny"].map((n) => [n, `${n[0].toUpperCase()}${n.slice(1)} (${mb(d.models[n].mb)}${d.models[n].here ? "" : ", not downloaded"})`])], d.local_model, "local_model")) : null,
       d.better && !(d.getting && !d.getting.error) ? h("div", { class: "row gap" }, setBtn(`Get the better model (${mb(d.models[d.better].mb)})`, "download", async () => {

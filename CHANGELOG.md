@@ -6,6 +6,15 @@ include breaking changes.
 
 ## [Unreleased]
 
+### Added
+- **A real conversation.** After an answer, Argus keeps listening for eight seconds, so you can go on without "Hey Argus".
+  Say "that's all", or nothing, to end it. Settings → Voice → Keep the conversation going.
+- **A natural voice.** Argus speaks with the best Premium, Siri or Enhanced voice on your Mac instead of the small robotic
+  one, and words its spoken answers like a person would. Settings → Voice.
+
+### Fixed
+- macOS 27 calls the Accessibility page "Device Control and Data Access". Argus now uses the name your Mac shows.
+
 ## [0.6.0] - 2026-12-24
 
 It also brings everything from 0.5.1 below, which never came out as a download.

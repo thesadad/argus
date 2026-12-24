@@ -645,6 +645,12 @@ def state(request: Request):
     return out
 
 
+def _mac_pages() -> dict:
+    from argus import desktopctl
+
+    return desktopctl.page_names()
+
+
 def _state():
     groups = models.picker()
     prof = skills.personal().profile()
@@ -664,7 +670,7 @@ def _state():
         "kb_count": len(skills.personal().kb_sources()),
         "memory_count": len(skills.personal().memories()),
         "outbox_pending": sum(1 for i in business.outbox() if i["status"] == "pending"),
-        "password_chosen": password_chosen(), "desktop": bool(STATE.get("desktop")), "setup": firstrun.wanted(bool(STATE.get("desktop"))),
+        "password_chosen": password_chosen(), "desktop": bool(STATE.get("desktop")), "mac_pages": _mac_pages(), "setup": firstrun.wanted(bool(STATE.get("desktop"))),
         "effort": (st().get("prefs", {}) or {}).get("effort", ""),
         "efforts": list(auth.EFFORTS),
         "menu": _menu(),

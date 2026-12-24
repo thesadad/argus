@@ -170,8 +170,13 @@ def test_set_up_stays_within_reach_until_everything_is_allowed(app, set_up, allo
     card = page[page.index("const AP_ACCESS"):page.index("/* Check setup")]
     data = {"platform": "macos", "set_up": set_up, "host_app": "Argus", "access": dict.fromkeys(("accessibility", "automation", "screen", "files"), allowed)}
     out = subprocess.run(["node", "-e", f"""
-        const S = {{ state: {{ desktop: {json.dumps(app)} }} }}, texts = [], window = {{ openSetup() {{}} }}, setTimeout = () => {{}};
+        const S = {{ state: {{ desktop: {json.dumps(app)} }} }}, texts = [], macPage = (k, name) => name, window = {{ openSetup() {{}} }}, setTimeout = () => {{}};
         const h = (tag, attrs, ...kids) => {{ if (tag === "button") texts.push(kids.join("")); return {{ dataset: {{}}, append() {{}} }}; }};
         {card}
         apAccess({json.dumps(data)}); console.log(JSON.stringify(texts));"""], capture_output=True, text=True, timeout=20)
     assert ("Set up" in json.loads(out.stdout)) is button, out.stderr
+
+
+def test_the_page_has_the_name_this_macos_gives_it(monkeypatch):
+    monkeypatch.setattr(desktopctl, "_NAMES", {"accessibility": "Device Control and Data Access", "screen": "Screen Recording"})
+    assert "Privacy & Security → Device Control and Data Access," in desktopctl.perm_msg("accessibility")

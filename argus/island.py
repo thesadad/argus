@@ -127,7 +127,8 @@ def do(body: dict) -> dict:
     if what == "say":
         update = bool(body.get("update"))
         if not update or voice.settings()["updates"]:
-            ears.say(str(body.get("text") or ""), min(30.0, float(body.get("listen") or 0)), bool(body.get("question")), update)
+            wait = 0 if body.get("follow") and not voice.settings()["follow"] else min(30.0, float(body.get("listen") or 0))
+            ears.say(str(body.get("text") or ""), wait, bool(body.get("question")), update)
     elif what == "busy":  # while Argus works, "stop" needs no "Hey Argus"
         ears.busy(bool(body.get("on")))
     elif what == "hush":

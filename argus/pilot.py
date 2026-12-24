@@ -454,7 +454,7 @@ def _access(agent, app: str, need: str = "accessibility") -> bool:
     if agent.approver is not None:
         why = ACCESS_WHY if need == "accessibility" else (
             f"For this I have to see {app}'s window: what it shows can't be read any other way. macOS asks you once whether Argus may. Press "
-            "Set up, then turn on Argus under Screen Recording. If macOS wants to reopen Argus, let it: I'll go on with your request afterwards.")
+            f"Set up, then turn on Argus under {desktopctl.page_names()['screen']}. If macOS wants to reopen Argus, let it: I'll go on with your request afterwards.")
         agent.approver(ACCESS, json.dumps({"app": app, "need": need}), why)
         agent.audit.record(ACCESS, need=need, app=app, allowed=allowed_now())
     return allowed_now()

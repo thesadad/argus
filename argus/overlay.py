@@ -421,7 +421,8 @@ def bar_prompt(mode: str, app: str, aloud: bool = False) -> str:
     if aloud:
         return (f"The user said this to Argus while {f'{app} was' if app else 'another app was'} in front, and wants it done, not explained. "
                 f"If it's about what is on their screen, look at that app first (desktop_look{f'({app!r})' if app else ''}) and do it "
-                "there with desktop_do; otherwise leave that app alone and use what fits.")
+                "there with desktop_do; otherwise leave that app alone and use what fits. Your answer is read out loud in a conversation: "
+                "talk like a warm, friendly person, in one to three short everyday sentences, without lists, symbols or stiff phrases.")
     where = f"over {app}" if app else "from another app"
     if mode == "show":
         return (f"The user opened the Argus bar {where} and wants to be SHOWN how, not to have it done for them. "

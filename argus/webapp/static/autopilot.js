@@ -699,7 +699,7 @@ function apAccess(d) {
     const r = await api("/api/desktop/setup", { method: "POST", body: {} });
     if (r.error) { toast(r.error, true); return refresh(); }
     const left = AP_ACCESS.filter(([k]) => !(r.access && r.access[k]));
-    toast(left.length ? `Almost there: in System Settings, turn on ${d.host_app} for ${left.map(x => x[1]).join(" and ")}` : "All set: Argus works in your apps on its own");
+    toast(left.length ? `Almost there: in System Settings, turn on ${d.host_app} for ${left.map(x => macPage(x[0], x[1])).join(" and ")}` : "All set: Argus works in your apps on its own");
     refresh();
   };
   // While a switch is still off, look again every few seconds, so the row turns green once you flip it.
@@ -722,7 +722,7 @@ function apAccess(d) {
         h("small", { class: "muted", text: d.set_up ? `Turn on ${d.host_app} for the ones below in System Settings. If it isn't listed, press + and add it.`
           : "Argus asks macOS for everything it needs in one go. Answer each question once, and Argus works in your apps without asking each step." })),
       d.set_up && !S.state.desktop ? null : h("button", { class: "btn primary", onclick: (e) => setup(e.currentTarget) }, "Set up")), // the Mac app's set-up goes on where it's needed
-    ...AP_ACCESS.map(([k, name, why]) => h("div", { class: "ap-access-row" },
+    ...AP_ACCESS.map(([k, n, why]) => [k, macPage(k, n), why]).map(([k, name, why]) => h("div", { class: "ap-access-row" },
       h("span", { class: "ap-dot " + (a[k] === true ? "ok" : a[k] === false ? "no" : "") }),
       h("div", { class: "grow" }, h("b", { text: name }), h("small", { class: "muted", text: why })),
       a[k] === true ? h("small", { class: "muted", text: "Allowed" })

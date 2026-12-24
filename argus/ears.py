@@ -1045,11 +1045,37 @@ def _listen() -> None:
 
 # --------------------------------------------------------------------------- speaking
 
+_FIRST = ("Ava", "Zoe", "Tara", "Evan", "Jamie", "Serena")  # when several are equally good
+_NATURAL: dict = {"at": 0.0, "voices": []}
+
+
+def natural() -> list[dict]:
+    """The Mac's voices that sound like a person (Premium, Siri and Enhanced ones), best first. The others are the small robotic ones."""
+    if sys.platform != "darwin" or _NATURAL["at"] and time.time() - _NATURAL["at"] < 300:
+        return _NATURAL["voices"]
+    found = []
+    try:
+        from AppKit import NSSpeechSynthesizer as Speech
+
+        for vid in map(str, Speech.availableVoices()):
+            good = 2 if "premium" in vid.lower() else 1 if "enhanced" in vid.lower() else 0
+            if good:
+                about = Speech.attributesForVoice_(vid)
+                found.append({"id": vid, "good": good, "name": str(about.get("VoiceName") or vid).split(" (")[0],
+                              "lang": str(about.get("VoiceLocaleIdentifier") or "").replace("_", "-")})
+    except Exception:  # noqa: BLE001 - then it's the Mac's normal voice
+        pass
+    found.sort(key=lambda v: (-v["good"], _FIRST.index(v["name"]) if v["name"] in _FIRST else 99, v["name"]))
+    _NATURAL.update(at=time.time(), voices=found)
+    return found
+
+
 def _voice_for(text: str, name: str) -> list[str]:
     """`say` options: the voice from the settings, or one that can read this script (a Bangla answer needs a Bangla voice)."""
     letters = [c for c in text if c.isalpha()]
     foreign = [c for c in letters if ord(c) > 0x24F]
     if len(foreign) * 2 < len(letters):
+        name = name or next((v["id"] for v in natural() if v["lang"].startswith("en")), "")
         return ["-v", name] if name else []
     want = {0x980: "bn", 0x900: "hi", 0x600: "ar", 0x400: "ru", 0x4E00: "zh", 0x3040: "ja", 0xAC00: "ko", 0x370: "el", 0x590: "he",
             0xE00: "th", 0xB80: "ta"}

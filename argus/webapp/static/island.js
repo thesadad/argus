@@ -12,6 +12,8 @@
   const FRESH = 4500;     // news keeps the island open this long; then it's one line again
   const STAYS = 5000;     // how long it stays after the last word
   const ANSWER = 9;       // seconds in which you can answer a question without "Hey Argus"
+  const TALK = 8;         // … and go on talking after any other answer
+  const BYE = /^\W*(?:(?:no|ok(?:ay)?|alright|great)\W+)*(?:no|thanks?|thank you|that(?:[’']?s| is| will be) (?:all|it)|nothing(?: else)?|(?:good)?bye|i[’']?m (?:good|done))(?:\W+(?:thanks?|thank you|so much|very much|for now|argus|bye))*\W*$/i;
   const ALONE = 20;       // work that belongs to no chat (Claude Code) is over after so many seconds without a step
   const LISTENS = { id: "ear", kind: "", text: "I’m listening…" };
   const INSTEAD = /^\W*(?:no|not|wait|actually|instead|rather|i meant?)\b/i; // you correct what it's doing: it changes course at once
@@ -96,6 +98,7 @@
       return { look: small(ask) ? "pill" : "open", tone: "ask", mood: says ? "talk" : hears ? "listen" : "ask", word: "Question", lane, app, request: run ? run.text : job ? job.wish : "",
         text: question(q), ask: ask.el, hint: !ask.aloud ? "" : q.by_hand ? "Paying needs your click" : hears && ear.words ? `“${ear.words}”` : "Say “yes” or “no”" };
     }
+    if (hearing() && !mine && !run && was && !tidy(ear.words)) { const a = answer(was, false, note, bad); return { ...a, look: a.look === "line" ? "pill" : a.look, lane: "you", mood: "listen", word: "Listening", hint: "Go on, I’m listening" }; } // the answer stays while it's your turn
     if (hearing()) {
       const text = tidy(ear.words).replace(/[\s.!…–-]+$/, "").replace(/^\p{Ll}/u, (c) => c.toUpperCase()), before = !run && was ? asked(was) : "";
       return { look: text || before ? "pill" : "line", line: LISTENS, tone: "hear", mood: now - called < 700 ? "called" : "listen", word: "Listening", lane: "you", text: text || LISTENS.text, waiting: !text,
@@ -229,8 +232,8 @@
     tell("busy", { on: false });
     const text = me.buf.trim();
     if (me.stopped) { note = "Stopped."; if (!later.length) say("Stopped."); }
-    else if (me.error) { note = me.error; bad = true; say(`That didn’t work. ${me.error}`); }
-    else { note = ""; say(text || empty(me), !later.length && /\?\W*$/.test(text) ? { listen: ANSWER } : {}); }
+    else if (me.error) { note = me.error; bad = true; say(`That didn’t work. ${me.error}`, { listen: TALK, follow: true }); }
+    else { note = ""; say(text || empty(me), later.length ? {} : /\?\W*$/.test(text) ? { listen: ANSWER } : { listen: TALK, follow: true }); }
     if (later.length) {
       const n = later.shift();
       if (!me.stopped && !me.error) told.push({ me, words: aloud(text || empty(me)), at: Date.now(), heard: false });
@@ -289,6 +292,7 @@
       case "request":
         mine = false;
         if (ask && e.question) { say("Just yes or no, please.", { listen: ANSWER, question: true }); break; }
+        if (!run && !ask && was && BYE.test(e.text)) { close(); break; }
         if (!run) { start(e.text, e.app, e.language); break; }
         if (INSTEAD.test(e.text)) { later.unshift({ text: e.text, app: e.app, language: e.language }); stop(); break; }
         later.push({ text: e.text, app: e.app, language: e.language });

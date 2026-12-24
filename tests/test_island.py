@@ -275,3 +275,13 @@ def test_closing_the_window_keeps_argus_listening_and_says_so(monkeypatch):
     assert comp._closing() is False
     monkeypatch.setattr(voice, "settings", lambda: {"wake": False})
     assert comp._closing() is True
+
+
+def test_going_on_without_hey_argus_can_be_switched_off(isolated, monkeypatch):
+    got = []
+    monkeypatch.setattr(ears, "say", lambda text, listen, *a: got.append(listen))
+    for on in (True, False):
+        voice.save_settings({"follow": on})
+        island.do({"do": "say", "text": "Done.", "listen": 8, "follow": True})
+        island.do({"do": "say", "text": "Which one?", "listen": 9})
+    assert got == [8, 9, 0, 9]

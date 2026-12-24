@@ -32,8 +32,9 @@ from pathlib import Path
 from . import runtime, skills
 
 # wake: listen for "Hey Argus" (None: you haven't been asked yet). updates: say out loud what it's doing then.
+# follow: after an answer you can go on talking without "Hey Argus".
 DEFAULTS = {"stt": "auto", "speak": False, "voice": "", "rate": 1.0, "local_model": "auto", "language": "",
-            "live_model": "gpt-realtime-2.1", "live_voice": "marin", "wake": None, "updates": True,
+            "live_model": "gpt-realtime-2.1", "live_voice": "marin", "wake": None, "updates": True, "follow": True,
             "taught": None,  # what a lesson learned about how you say "Hey Argus" (ears.Lesson): numbers and spellings, no sound
             "stays": False}  # wake: None until you've decided about "Hey Argus"; stays: you know that Argus runs on without its window
 STT_CHOICES = ("auto", "local", "cloud")
@@ -101,7 +102,7 @@ def save_settings(patch: dict) -> dict:
         if not re.fullmatch(r"gpt-realtime[\w.\-]*", m):
             raise VoiceError("live_model must be an OpenAI realtime model, e.g. gpt-realtime-2.1")
         cur["live_model"] = m
-    for k in ("wake", "updates", "stays"):
+    for k in ("wake", "updates", "follow", "stays"):
         if k in patch:
             cur[k] = bool(patch[k])
     skills.store().put("voice_settings", {**cur, "v": 2})
@@ -166,7 +167,7 @@ def status() -> dict:
     missing = local_missing()
     return {**settings(), "wake_cant": ears.supported(), "wake_on": island.S["on"], "wake_problem": island.S["problem"],
             "local": not missing, "local_missing": missing, "cloud": c[1] if c else "",
-            "live": bool(os.environ.get("OPENAI_API_KEY")), "live_voices": list(LIVE_VOICES),
+            "live": bool(os.environ.get("OPENAI_API_KEY")), "live_voices": list(LIVE_VOICES), "natural": ears.natural(),
             "model": "" if missing else model_now(), "better": "" if missing else better(), "getting": getting(),
             "models": {n: {"mb": mb, "here": bool(on_disk(n))} for n, (_, mb) in MODELS.items()}}
 

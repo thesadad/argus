@@ -509,13 +509,14 @@ function approvalCard(ev) {
 }
 /* macOS hasn't let Argus into your apps yet. The question stays open while you turn the switches on, and Argus goes on by
    itself once they are (server.py: _wait_for_macos). */
+const macPage = (k, name) => (S.state && S.state.mac_pages || {})[k] || name; // what this macOS calls the page
 function accessCard(ev) {
   let o = {}; try { o = JSON.parse(ev.args) || {}; } catch (_) {}
   const card = h("div", { class: "approval access", id: "ap-" + ev.id }), decide = decider(ev, card);
   const row = (name, what) => { const dot = h("span", { class: "ap-dot" }), says = h("small", { class: "muted", text: "" });
     return { set: (on) => { dot.className = "ap-dot " + (on ? "ok" : "no"); says.textContent = on ? "On" : "Off"; },
       el: h("div", { class: "ap-access-row" }, dot, h("div", { class: "grow" }, h("b", { text: name }), h("small", { class: "muted", text: what })), says) }; };
-  const rows = { accessibility: row("Accessibility", "Click, type and read in your apps"), screen: row("Screen Recording", "See apps that draw their own buttons") };
+  const rows = { accessibility: row(macPage("accessibility", "Accessibility"), "Click, type and read in your apps"), screen: row(macPage("screen", "Screen Recording"), "See apps that draw their own buttons") };
   const go = h("button", { class: "btn primary" }, icon("check", "sm"), "Set up"), no = h("button", { class: "btn", onclick: () => decide(false) }, "Not now");
   const hint = h("small", { class: "muted access-hint", text: "" });
   go.onclick = async () => {

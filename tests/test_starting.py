@@ -108,7 +108,7 @@ def test_without_permission_it_is_macos_that_gets_the_blame(mac, monkeypatch):  
     macax, _ = mac()
     monkeypatch.setattr(macax, "trusted", lambda: False)
     for go in (macax.no_window, macax.windows, macax.read):
-        with pytest.raises(macax.AXFail, match="macOS hasn't allowed Accessibility"):
+        with pytest.raises(macax.AXFail, match="macOS hasn't allowed .*Accessibility"):
             go("Desk")
 
 
@@ -160,7 +160,7 @@ def test_seeing_is_asked_for_only_when_an_app_says_nothing_and_once(desk, isolat
     monkeypatch.setattr(desk, "call", lambda op, **a: {"title": "x", "items": []} if op == "read" else read(op, **a))
     desktopctl.save_settings({"screen": True})
     said, _, brain, asked = ask(desk, isolated, monkeypatch, "In the Memo app add eggs", "look", "done Ok.")
-    assert len(asked) == 1 and "Screen Recording" in asked[0] and "macOS hasn't allowed Screen Recording" in brain.got[-1]
+    assert len(asked) == 1 and desktopctl.page_names()["screen"] in asked[0] and "macOS hasn't allowed" in brain.got[-1]
 
 
 # --------------------------------------------------------------------------- the question in the chat
