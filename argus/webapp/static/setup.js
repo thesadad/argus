@@ -94,7 +94,10 @@ window.openSetup = (from) => {
         const paint = (s) => {
           if (!alive || s.error) return;
           if (!s.step && s.on) return; // it's about to begin
-          if (s.problem) { say.textContent = "The microphone isn’t on"; react.textContent = s.problem; face("bad"); return; }
+          if (s.problem) {
+            const soon = s.problem.startsWith("Getting"); // the speech model, the first time
+            say.textContent = soon ? "One moment…" : "The microphone isn’t on"; react.textContent = s.problem; face(soon ? "rest" : "bad"); return;
+          }
           if (!s.on) { say.textContent = "One moment…"; react.textContent = s.allowed === "ask" ? "macOS is asking whether Argus may use the microphone." : "Getting the microphone ready."; face("rest"); return; }
           const name = s.step === "name";
           checks.replaceChildren(...Array.from({ length: s.need }, (_, i) => h("i", { class: !name || i < s.good ? "on" : i === s.good && s.talking ? "now" : "" }, icon("check", "sm"))));

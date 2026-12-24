@@ -28,7 +28,10 @@ def mac(isolated, monkeypatch):
     def asks(what):
         return lambda ask=True: answer(what, "asks") if ask and m.allows[what] is None else m.allows[what]
     monkeypatch.setattr(desktopctl, "may_prompt", lambda: True)
-    monkeypatch.setattr(desktopctl, "_automation", asks("automation"))
+    # As on a real Mac: "no" as long as macOS hasn't asked. Only its number tells that from your own no.
+    monkeypatch.setattr(desktopctl, "_automation", lambda ask=True: bool(asks("automation")(ask)))
+    monkeypatch.setattr(desktopctl, "_macax", lambda: types.SimpleNamespace(
+        automation_allowed=lambda app: {True: 0, False: -1743, None: -1744}[m.allows["automation"]]))
     monkeypatch.setattr(desktopctl, "_files", asks("files"))
     monkeypatch.setattr(notify, "allowed", lambda ask=False: asks("notifications")(ask))
     monkeypatch.setattr(ears, "ask", asks("microphone"))

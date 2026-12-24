@@ -18,6 +18,7 @@ QUESTIONS = ("microphone", "notifications", "files", "automation")  # macOS asks
 SWITCHES = ("accessibility", "screen")  # these are switches in System Settings
 NEEDED = ("accessibility", "screen", "automation", "files", "microphone")
 PATIENCE = 600  # seconds it waits for one switch
+NOT_ASKED = -1744  # errAEEventWouldRequireUserConsent
 _WALK: dict = {"thread": None, "now": "", "switch": False, "seen": 0.0}  # switch: System Settings is open for it
 
 
@@ -28,6 +29,8 @@ def access() -> dict:
     got = desktopctl.access()
     if got["screen"] is False:  # a running program hears "no" until it starts again; a new one hears the truth
         got["screen"] = desktopctl.may_see_apps()
+    if got["automation"] is False and desktopctl._macax().automation_allowed("com.apple.systemevents") == NOT_ASKED:
+        got["automation"] = None  # nobody said no yet: macOS will ask
     return {**got, "microphone": {"yes": True, "no": False}.get(ears.allowed()), "notifications": notify.allowed()}
 
 
