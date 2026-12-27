@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import __version__
 
-REPO = "masterbase-creator/argus"
+REPO = "thesadad/argus"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases"
 SUMS = "SHA256SUMS.txt"

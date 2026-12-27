@@ -24,7 +24,7 @@ class _Resp(io.BytesIO):
 
 
 def _fake_github(monkeypatch, version="9.9.0", blob=BLOB, sums=None, assets=True):
-    base = "https://github.com/masterbase-creator/argus/releases/download/v" + version + "/"
+    base = "https://github.com/thesadad/argus/releases/download/v" + version + "/"
     rel = {"tag_name": "v" + version, "body": "## New\n- things", "html_url": "https://github.com/x/releases/v" + version,
            "published_at": "2026-12-20T00:00:00Z", "draft": False, "prerelease": False,
            "assets": [{"name": NAME, "browser_download_url": base + NAME},

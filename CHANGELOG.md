@@ -4,22 +4,15 @@ All notable changes to Argus are listed here. The format follows [Keep a Changel
 and versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. Before 1.0, minor versions may
 include breaking changes.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-27
+
+It also brings everything from 0.5.1 below, which never came out as a download.
 
 ### Added
 - **A real conversation.** After an answer, Argus keeps listening for eight seconds, so you can go on without "Hey Argus".
   Say "that's all", or nothing, to end it. Settings → Voice → Keep the conversation going.
 - **A natural voice.** Argus speaks with the best Premium, Siri or Enhanced voice on your Mac instead of the small robotic
   one, and words its spoken answers like a person would. Settings → Voice.
-
-### Fixed
-- macOS 27 calls the Accessibility page "Device Control and Data Access". Argus now uses the name your Mac shows.
-
-## [0.6.0] - 2026-12-24
-
-It also brings everything from 0.5.1 below, which never came out as a download.
-
-### Added
 - **"Hey Argus" (Mac app).** Say it in any app, and what you want: "Hey Argus, add milk to my list". A small pill opens at
   the top of the screen, around the notch if your Mac has one, also over full-screen apps. It shows your words while you
   speak, says what it's about to do, and goes away again when it's done; you never need Argus' own window. You can cut in
@@ -250,6 +243,9 @@ It also brings everything from 0.5.1 below, which never came out as a download.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- macOS 27 calls the Accessibility page "Device Control and Data Access". Argus now uses the name your Mac shows.
+- The website, the update check and all links use the project's address on GitHub, github.com/thesadad/argus. The website is
+  new, with a comparison with ChatGPT Skydive and a guide to voice control.
 - **"Blender is running but won't give me a window."** macOS hadn't allowed Argus to control apps yet, and Argus took the
   empty answers for an app without a window. It now says what is missing, with a **Set up** button right there, and goes
   on by itself once you've allowed it. Set up also explains the **+** under Apple's list, for when Argus isn't in it.
@@ -528,7 +524,7 @@ version number (and the first version that updates itself).
   readable on GitHub without signing in.
 
 ### Added
-- A website: https://masterbase-creator.github.io/argus/
+- A website: https://thesadad.github.io/argus/
 
 ## [0.4.0] - 2026-12-12
 
@@ -696,15 +692,15 @@ First public release.
 - No telemetry; LiteLLM's model list is read from the bundled copy.
 - About 200 security, behaviour and web tests.
 
-[Unreleased]: https://github.com/masterbase-creator/argus/compare/v0.6.0...HEAD
-[0.6.0]: https://github.com/masterbase-creator/argus/compare/v0.5.0...v0.6.0
-[0.5.1]: https://github.com/masterbase-creator/argus/compare/v0.5.0...052e8cb3c0f2fb2a649e1f15358f9532c8d45215
-[0.5.0]: https://github.com/masterbase-creator/argus/compare/v0.4.3...v0.5.0
-[0.4.3]: https://github.com/masterbase-creator/argus/compare/v0.4.1...v0.4.3
-[0.4.1]: https://github.com/masterbase-creator/argus/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/masterbase-creator/argus/compare/v0.2.0...v0.4.0
-[0.3.0]: https://github.com/masterbase-creator/argus/compare/v0.2.0...v0.4.0
-[0.2.0]: https://github.com/masterbase-creator/argus/compare/v0.1.2...v0.2.0
-[0.1.2]: https://github.com/masterbase-creator/argus/compare/v0.1.1...v0.1.2
-[0.1.1]: https://github.com/masterbase-creator/argus/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/masterbase-creator/argus/releases/tag/v0.1.0
+[Unreleased]: https://github.com/thesadad/argus/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/thesadad/argus/compare/v0.5.0...v0.6.0
+[0.5.1]: https://github.com/thesadad/argus/compare/v0.5.0...052e8cb3c0f2fb2a649e1f15358f9532c8d45215
+[0.5.0]: https://github.com/thesadad/argus/compare/v0.4.3...v0.5.0
+[0.4.3]: https://github.com/thesadad/argus/compare/v0.4.1...v0.4.3
+[0.4.1]: https://github.com/thesadad/argus/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/thesadad/argus/compare/v0.2.0...v0.4.0
+[0.3.0]: https://github.com/thesadad/argus/compare/v0.2.0...v0.4.0
+[0.2.0]: https://github.com/thesadad/argus/compare/v0.1.2...v0.2.0
+[0.1.2]: https://github.com/thesadad/argus/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/thesadad/argus/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/thesadad/argus/releases/tag/v0.1.0

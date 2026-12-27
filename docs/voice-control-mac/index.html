@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control your Mac by voice with Claude: set-up guide for Argus</title>
+<meta name="description" content="How to control your Mac with your voice and Claude: install Argus, allow it in macOS, teach it “Hey Argus”, and try your first commands. Free and open source.">
+<link rel="canonical" href="https://thesadad.github.io/argus/voice-control-mac/">
+<link rel="icon" href="../assets/argus-logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Argus">
+<meta property="og:title" content="Control your Mac by voice with Claude: set-up guide for Argus">
+<meta property="og:description" content="How to control your Mac with your voice and Claude: install Argus, allow it in macOS, teach it “Hey Argus”, and try your first commands. Free and open source.">
+<meta property="og:url" content="https://thesadad.github.io/argus/voice-control-mac/">
+<meta property="og:image" content="https://thesadad.github.io/argus/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Argus, the open-source Skydive alternative for Claude">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Argus", "item": "https://thesadad.github.io/argus/"}, {"@type": "ListItem", "position": 2, "name": "Control your Mac by voice", "item": "https://thesadad.github.io/argus/voice-control-mac/"}]}</script>
+</head>
+<body>
+<header class="wrap nav"><a class="logo" href="../"><img src="../assets/argus-logo.svg" width="34" height="34" alt="">Argus</a>
+<nav aria-label="Main"><a href="../skydive-alternative/">Argus and Skydive</a><a href="../voice-control-mac/">Voice guide</a><a href="https://github.com/thesadad/argus">GitHub</a><a class="keep" href="../#download">Download</a></nav></header>
+<main>
+<article class="wrap article" style="padding-top:44px"><h1>Control your Mac by voice, with Claude</h1>
+<p class="lead">Set up Argus once, say “Hey Argus”, and Claude works in your Mac’s apps while you watch.</p>
+<section><h2>Set it up</h2><ol><li><a href="../#download">Download Argus</a> and drag it to Applications. If macOS stops it the first time, choose Open Anyway in System Settings → Privacy &amp; Security.</li><li>Connect Claude in Settings: the Claude plan you use with Claude Code, or an Anthropic API key.</li><li>Follow the set-up that opens by itself. macOS asks for the microphone and a few other things.</li><li>Turn on Argus in the two System Settings pages it opens: Accessibility and Screen Recording. macOS 27 calls the first one Device Control and Data Access.</li><li>Teach Argus your voice: say “Hey Argus” three times, then one sentence.</li></ol></section>
+<section><h2>Try these first</h2><ul class="plain"><li>“Hey Argus, open Safari.”</li><li>“Hey Argus, set a timer for ten minutes.”</li><li>“Hey Argus, make a table of five fruits with prices in Numbers.”</li><li>Then, without the name: “Now make the header green.”</li><li>“That’s all” ends the conversation.</li></ul></section>
+<section><h2>Make the voice sound natural</h2><p>Argus uses the best voice on your Mac. For a better one, download a voice marked Premium in your Mac’s voice settings, then pick it in Argus under Settings → Voice.</p></section>
+<section><h2>If Argus can’t work in your apps</h2><p>If the switch in System Settings is on but Argus says it’s off, macOS may still have the permission of an older version. Quit Argus, clear that one entry in Terminal, then open Argus and run Set up again:</p><pre>tccutil reset Accessibility dev.argus.desktop</pre></section>
+<section><h2>What leaves your Mac</h2><p>Your voice doesn’t: speech becomes text on your Mac. Your request, and what Argus needs from the app it works in, goes to the AI model you chose. On a Mac, a picture only shows the window Argus is working in.</p></section>
+<div class="cta" style="margin-top:44px"><a class="btn pri" href="../#download">Download Argus</a><a class="btn" href="../skydive-alternative/">Compare with Skydive</a></div></article>
+</main>
+<footer><div class="wrap"><nav aria-label="More"><a href="https://github.com/thesadad/argus">Source code</a><a href="https://github.com/thesadad/argus/releases">All versions</a><a href="../skydive-alternative/">Skydive alternative</a><a href="../voice-control-mac/">Control your Mac by voice</a><a href="https://github.com/thesadad/argus/blob/main/docs/USE_CASES.md">Use cases</a><a href="https://github.com/thesadad/argus/blob/main/SECURITY.md">Security</a><a href="https://github.com/thesadad/argus/issues">Report a problem</a></nav>
+<p>Argus is open source under the AGPL-3.0 and supported by <a href="https://recentriq.com">recentriq</a>. It is an independent project, not made or endorsed by Anthropic or OpenAI. Claude is a trademark of Anthropic; ChatGPT and Skydive belong to OpenAI.</p></div></footer>
+</body>
+</html>

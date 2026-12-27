@@ -1,8 +1,8 @@
 [project]
 name = "argus"
 version = "0.6.0"
-description = "Open-source AI agent team and personal AI assistant that runs on your computer: research, browsing, writing and code on a schedule, with Claude, ChatGPT, any API or a local model. Nothing goes out without your OK."
-keywords = ["ai-agent", "ai-assistant", "multi-agent", "self-hosted", "local-llm", "ollama", "claude", "chatgpt", "llm", "browser-automation", "personal-assistant", "privacy", "desktop-app", "mcp"]
+description = "The open-source Skydive alternative for Claude: say \"Hey Argus\" and it works in your apps while you watch. Also an AI agent team on your computer, with Claude, ChatGPT, any API or a local model."
+keywords = ["skydive-alternative", "computer-use", "voice-assistant", "voice-control", "mac-automation", "ai-agent", "ai-assistant", "multi-agent", "self-hosted", "local-llm", "ollama", "claude", "chatgpt", "llm", "browser-automation", "personal-assistant", "privacy", "desktop-app", "mcp"]
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE"]
@@ -47,12 +47,12 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://masterbase-creator.github.io/argus/"
-Source = "https://github.com/masterbase-creator/argus"
-Issues = "https://github.com/masterbase-creator/argus/issues"
-Download = "https://github.com/masterbase-creator/argus/releases/latest"
-Documentation = "https://github.com/masterbase-creator/argus#readme"
-Changelog = "https://github.com/masterbase-creator/argus/blob/main/CHANGELOG.md"
+Homepage = "https://thesadad.github.io/argus/"
+Source = "https://github.com/thesadad/argus"
+Issues = "https://github.com/thesadad/argus/issues"
+Download = "https://github.com/thesadad/argus/releases/latest"
+Documentation = "https://github.com/thesadad/argus#readme"
+Changelog = "https://github.com/thesadad/argus/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest", "pip-audit"]

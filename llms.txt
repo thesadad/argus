@@ -1,11 +1,25 @@
 # Argus
 
-> Argus is a free, open-source (AGPL-3.0) Personal Digital Workforce and Personal Intelligence Graph: an AI
-> assistant and AI team that work for you, plus one connected, sourced graph of the people, companies, projects,
-> documents, sites, facts and events in your work. It runs on your own computer, with the AI model you choose. It works with a Claude or ChatGPT subscription (no API key needed), API keys for
-> Anthropic, OpenAI, Gemini, xAI, Mistral, DeepSeek, Qwen, Kimi, GLM, MiniMax, Doubao, Tencent, Groq and
-> OpenRouter, or free, fully private local models through Ollama or LM Studio. It is built for one person
-> (solo use): founders, freelancers, developers and researchers who want a capable assistant they own and control.
+> Argus is a free, open-source (AGPL-3.0) alternative to ChatGPT Skydive that works with Claude. Say "Hey Argus" and
+> what you want, and it works in the apps on your computer while you watch. Independent project, not made or endorsed by
+> Anthropic or OpenAI.
+
+Voice and app control:
+
+- "Hey Argus" is in the Mac app. Speech becomes text on the Mac; no sound is kept or sent. A pill at the notch shows the
+  words and each step, and the conversation goes on without the name.
+- App control works on macOS and Windows, and is basic on Linux. It reads controls and menus, and looks at the window
+  where an app has none. Best with Claude (a Claude plan through Claude Code, or an Anthropic API key).
+- It asks before it sends, buys, pays, deletes or publishes.
+- Comparison with Skydive: https://thesadad.github.io/argus/skydive-alternative/
+- Voice set-up guide: https://thesadad.github.io/argus/voice-control-mac/
+
+Argus is also a Personal Digital Workforce and Personal Intelligence Graph: an AI
+assistant and AI team that work for you, plus one connected, sourced graph of the people, companies, projects,
+documents, sites, facts and events in your work. It runs on your own computer, with the AI model you choose. It works with a Claude or ChatGPT subscription (no API key needed), API keys for
+Anthropic, OpenAI, Gemini, xAI, Mistral, DeepSeek, Qwen, Kimi, GLM, MiniMax, Doubao, Tencent, Groq and
+OpenRouter, or free, fully private local models through Ollama or LM Studio. It is built for one person
+(solo use): founders, freelancers, developers and researchers who want a capable assistant they own and control.
 
 Argus helps you complete work systematically, in an organised structure, with any AI. A chat assistant does
 research, files, documents and code in a sandbox, and operates a real browser (Chrome via Playwright: it reads
@@ -18,10 +32,10 @@ Key facts:
 
 - Runs locally on macOS (Apple Silicon and Intel), Windows 10/11 and Linux. One-click desktop downloads with Python
   included (it runs in its own window with a menu bar; also reachable at http://127.0.0.1:7860):
-  - Mac, Apple Silicon (M1-M5): https://github.com/masterbase-creator/argus/releases/latest/download/Argus-macOS-AppleSilicon.dmg
-  - Mac, Intel: https://github.com/masterbase-creator/argus/releases/latest/download/Argus-macOS-Intel.dmg
-  - Windows: https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Windows-Setup.exe
-  - Linux (x86-64 AppImage): https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Linux-x86_64.AppImage
+  - Mac, Apple Silicon (M1-M5): https://github.com/thesadad/argus/releases/latest/download/Argus-macOS-AppleSilicon.dmg
+  - Mac, Intel: https://github.com/thesadad/argus/releases/latest/download/Argus-macOS-Intel.dmg
+  - Windows: https://github.com/thesadad/argus/releases/latest/download/Argus-Windows-Setup.exe
+  - Linux (x86-64 AppImage): https://github.com/thesadad/argus/releases/latest/download/Argus-Linux-x86_64.AppImage
 - Developer install from source: Python 3.12+, `git clone`, `./install.sh`, then `argus-web`.
 - No Argus account, no telemetry, no outside server. Data is encrypted on disk with the key in the OS keychain.
 - Security: code runs in a sandbox (Docker, macOS Seatbelt or Linux bubblewrap) with no network; prompt-injection
@@ -32,7 +46,7 @@ Key facts:
   factory that tests new skills in the sandbox and installs them after your approval; a model router (cheap, strong
   and local tiers, privacy modes, fall-back, cost per goal); a daily briefing with meeting prep and goal deadlines;
   semantic search over memories, notes, the graph and reports; learning from your approvals, edits and rejections;
-  and native desktop app control (off by default, every action asks).
+  and native desktop app control (off by default; asks before it sends, buys, pays, deletes or publishes).
 - Interfaces: web app, terminal (`argus`), MCP tools for Claude Code, an OpenAI-compatible API, and a Python library.
 - Connections: email (IMAP/SMTP), GitHub, Stripe payment links, Slack, calendar, Reddit, Hacker News, X,
   Facebook and Instagram. All tokens stay encrypted and are never sent to a model.
@@ -56,7 +70,7 @@ with a local model. Not a fit: shared team workspaces or hosted SaaS.
 - [Security](SECURITY.md): threat model, the defences with the tests that prove them, and the limits
 - [Remote access](docs/REMOTE.md): using Argus from your phone or another computer safely
 - [Changelog](CHANGELOG.md): what changed in each version
-- [Downloads](https://github.com/masterbase-creator/argus/releases/latest): the desktop app for Mac, Windows and Linux
+- [Downloads](https://github.com/thesadad/argus/releases/latest): the desktop app for Mac, Windows and Linux
 
 ## Optional
 

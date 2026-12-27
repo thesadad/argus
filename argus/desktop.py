@@ -22,7 +22,7 @@ import threading
 import time
 
 PORT = int(os.environ.get("ARGUS_PORT") or 7860)
-REPO = "https://github.com/masterbase-creator/argus"
+REPO = "https://github.com/thesadad/argus"
 
 
 def _running(port: int) -> bool:

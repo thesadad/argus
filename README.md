@@ -2,24 +2,23 @@
   <img src="docs/assets/argus-logo.svg" width="112" alt="Argus logo: a friendly owl">
 </p>
 
-<h1 align="center">Argus</h1>
+<h1 align="center">Argus: the open-source Skydive alternative for Claude</h1>
 
 <p align="center">
-  <b>Your Personal Digital Workforce and Personal Intelligence Graph, on your computer, with the AI model you choose.</b><br>
-  An open-source, self-hosted AI agent team that researches, browses, writes and codes on a schedule, sharing one
-  connected, sourced picture of your world, and asking before anything goes out. Free desktop app for Mac, Windows
-  and Linux; works with Claude, ChatGPT, any API or a local model (Ollama, LM Studio).
+  <b>Say "Hey Argus" and what you want. Claude works in your apps while you watch.</b><br>
+  Free and open source. Voice in the Mac app; app control on Mac and Windows, basic on Linux.<br>
+  Use your Claude plan or an API key. ChatGPT, other APIs and local models work too.
 </p>
 
-<p align="center"><a href="https://masterbase-creator.github.io/argus/"><b>Website</b></a> ·
-<a href="https://github.com/masterbase-creator/argus/releases/latest"><b>Download</b></a> ·
+<p align="center"><a href="https://thesadad.github.io/argus/"><b>Website</b></a> ·
+<a href="https://github.com/thesadad/argus/releases/latest"><b>Download</b></a> ·
 <a href="#quick-start-10-minutes"><b>Quick start</b></a> ·
 <a href="docs/USE_CASES.md"><b>Use cases</b></a></p>
 
 <p align="center">
-  <a href="https://github.com/masterbase-creator/argus/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/masterbase-creator/argus/actions/workflows/tests.yml/badge.svg"></a>
-  <a href="https://github.com/masterbase-creator/argus/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/masterbase-creator/argus?color=6d5ef6"></a>
-  <a href="https://github.com/masterbase-creator/argus/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/masterbase-creator/argus?style=flat&color=f59e0b"></a>
+  <a href="https://github.com/thesadad/argus/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/thesadad/argus/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/thesadad/argus/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thesadad/argus?color=6d5ef6"></a>
+  <a href="https://github.com/thesadad/argus/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/thesadad/argus?style=flat&color=f59e0b"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-7c6cff"></a>
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-2dd4bf">
   <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Windows%20%7C%20Linux-64748b">
@@ -28,23 +27,59 @@
 <p align="center"><sub>Supported by <a href="https://recentriq.com">recentriq</a></sub></p>
 
 <p align="center">
-  <img src="docs/screenshots/demo.gif" width="860" alt="Argus in action: a chat with a launch plan, the model picker, the Board, the AI team, Approvals and dark mode">
+  <a href="https://thesadad.github.io/argus/"><img src="docs/assets/social-preview.png" width="860" alt="Argus listens at the top of the Mac screen: Hey Argus, make a table in Numbers"></a>
 </p>
 
 <h3 align="center">Download Argus</h3>
 
 <p align="center">
-  <a href="https://github.com/masterbase-creator/argus/releases/latest/download/Argus-macOS-AppleSilicon.dmg"><img alt="Download for Mac (Apple Silicon)" src="https://img.shields.io/badge/Mac-Apple%20Silicon%20(M1%E2%80%93M5)-111827?style=for-the-badge&logo=apple&logoColor=white"></a>
-  <a href="https://github.com/masterbase-creator/argus/releases/latest/download/Argus-macOS-Intel.dmg"><img alt="Download for Mac (Intel)" src="https://img.shields.io/badge/Mac-Intel-374151?style=for-the-badge&logo=apple&logoColor=white"></a>
-  <a href="https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Windows-Setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white"></a>
-  <a href="https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Linux-AppImage-E95420?style=for-the-badge&logo=linux&logoColor=white"></a>
+  <a href="https://github.com/thesadad/argus/releases/latest/download/Argus-macOS-AppleSilicon.dmg"><img alt="Download for Mac (Apple Silicon)" src="https://img.shields.io/badge/Mac-Apple%20Silicon%20(M1%E2%80%93M5)-111827?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/thesadad/argus/releases/latest/download/Argus-macOS-Intel.dmg"><img alt="Download for Mac (Intel)" src="https://img.shields.io/badge/Mac-Intel-374151?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/thesadad/argus/releases/latest/download/Argus-Windows-Setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/thesadad/argus/releases/latest/download/Argus-Linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Linux-AppImage-E95420?style=for-the-badge&logo=linux&logoColor=white"></a>
 </p>
 
-<p align="center"><sub>Free and open source. One click, nothing else to install. <a href="#download-the-app">Which one do I need?</a> · <a href="https://github.com/masterbase-creator/argus/releases">All versions</a></sub></p>
+<p align="center"><sub>Free and open source. One click, nothing else to install. <a href="#download-the-app">Which one do I need?</a> · <a href="https://github.com/thesadad/argus/releases">All versions</a></sub></p>
 
 > In Greek myth, **Argus Panoptes** was the hundred-eyed giant who never slept. Some of his eyes always stayed open, so
 > nothing escaped him. This Argus keeps an eye on the web, your inbox, your projects and your code, and never acts
 > behind your back.
+
+---
+
+## Talk to your computer, with Claude
+
+- **By voice.** "Hey Argus, make a table of my five biggest costs in Numbers." Then just go on: "Now make the header
+  green." Your Mac turns the speech into text itself; no sound is kept or sent.
+- **On your screen.** A small pill at the notch shows your words and each step. The app Argus works in gets a frame and a
+  pointer, so you see what it does.
+- **In any app.** Argus reads an app's controls and menus. Where there are none, as in 3D and drawing apps, it looks at
+  the window and uses mouse and keyboard.
+- **You stay in charge.** It asks before it sends, buys, pays, deletes or publishes. Press Esc twice and it stops.
+
+[Set up voice on your Mac](https://thesadad.github.io/argus/voice-control-mac/) · [How app control works](#10-autopilot-goals-watches-evidence-skills-models)
+
+### Argus and ChatGPT Skydive
+
+| | Argus | ChatGPT Skydive |
+|---|---|---|
+| **Price** | Free; you pay only for your AI model | Part of ChatGPT Pro and Business Premium |
+| **AI model** | Claude works best; ChatGPT, APIs and local models too | OpenAI's GPT-6 family |
+| **Voice** | Mac | Mac and Windows |
+| **Works in apps on** | Mac and Windows, basic on Linux | Mac (macOS 26 or later) and Windows |
+| **Asks first** | Before it sends, buys, pays, deletes or publishes | Before certain actions, such as sending a message |
+| **Source code** | Public, AGPL-3.0 | Not public, as far as we could find |
+
+Checked in December 2026 on [OpenAI's page](https://openai.com/index/meet-skydive/). The
+[full comparison](https://thesadad.github.io/argus/skydive-alternative/) also says where Skydive is better. Argus is an
+independent project, not made or endorsed by Anthropic or OpenAI.
+
+It also works when you're not talking: Argus comes with a team of AI teammates that research, sort your inbox, write and
+code on a schedule.
+
+<p align="center">
+  <img src="docs/screenshots/demo.gif" width="860" alt="Argus in action: a chat with a launch plan, the model picker, the Board, the AI team, Approvals and dark mode">
+</p>
 
 ---
 
@@ -87,9 +122,10 @@
 
 ## What is Argus?
 
-Argus is two things that make each other better, running on **your** computer with the AI model you pick (Claude,
+Argus is three things that make each other better, running on **your** computer with the AI model you pick (Claude,
 ChatGPT, Gemini, Grok, a free local model, and many more):
 
+- **An assistant you talk to.** Say what you want, and it works in your apps while you watch.
 - **A Personal Digital Workforce.** An assistant plus an AI team that does real work: researches, operates a real
   browser, reads and drafts email, keeps the CRM, writes code and reports back, on schedules, with safe tools.
 - **A Personal Intelligence Graph.** One connected picture of the people, companies, projects, documents, sites,
@@ -114,6 +150,8 @@ no telemetry and no outside server involved. Your data stays encrypted on your m
 | | |
 |---|---|
 | 🧠 **Any model** | Your Claude or ChatGPT subscription (no API key), API keys for Anthropic, OpenAI, Gemini, xAI, Mistral, DeepSeek, Qwen, Kimi, GLM, MiniMax, Doubao, Tencent, Groq and OpenRouter, or free local models in Ollama and LM Studio |
+| 🎙️ **Hey Argus** | Ask by voice on a Mac, keep talking without the name, hear the answer, and watch each step in the pill |
+| 🖱️ **Works in your apps** | Clicks, types, draws and uses menus in the apps on your computer; asks before it sends, buys, pays, deletes or publishes |
 | 🔎 **Real-time research** | Web, news, images, X, multi-round DeepSearch with sources, any link or file |
 | 🌐 **Operates a real browser** | Opens sites in Chrome, reads them, clicks, types, fills forms, uses tabs and takes screenshots; asks before buying, sending or submitting |
 | 🕸️ **Personal Intelligence Graph** | People, companies, projects, documents, sites, facts and events, connected, each with its sources; agents query it, you correct it |
@@ -165,10 +203,10 @@ app. Python is included; you don't need to install anything else.
 
 | Your computer | Download | Then |
 |---|---|---|
-| **Mac with Apple Silicon** (M1, M2, M3, M4, M5) | [Argus-macOS-AppleSilicon.dmg](https://github.com/masterbase-creator/argus/releases/latest/download/Argus-macOS-AppleSilicon.dmg) | Open it, drag **Argus** to **Applications** |
-| **Mac with Intel** | [Argus-macOS-Intel.dmg](https://github.com/masterbase-creator/argus/releases/latest/download/Argus-macOS-Intel.dmg) | Open it, drag **Argus** to **Applications** |
-| **Windows 10 or 11** (64-bit) | [Argus-Windows-Setup.exe](https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Windows-Setup.exe) | Run it; Argus is added to the Start menu |
-| **Linux** (x86-64, most distributions) | [Argus-Linux-x86_64.AppImage](https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Linux-x86_64.AppImage) | `chmod +x` it, then double-click or run it |
+| **Mac with Apple Silicon** (M1, M2, M3, M4, M5) | [Argus-macOS-AppleSilicon.dmg](https://github.com/thesadad/argus/releases/latest/download/Argus-macOS-AppleSilicon.dmg) | Open it, drag **Argus** to **Applications** |
+| **Mac with Intel** | [Argus-macOS-Intel.dmg](https://github.com/thesadad/argus/releases/latest/download/Argus-macOS-Intel.dmg) | Open it, drag **Argus** to **Applications** |
+| **Windows 10 or 11** (64-bit) | [Argus-Windows-Setup.exe](https://github.com/thesadad/argus/releases/latest/download/Argus-Windows-Setup.exe) | Run it; Argus is added to the Start menu |
+| **Linux** (x86-64, most distributions) | [Argus-Linux-x86_64.AppImage](https://github.com/thesadad/argus/releases/latest/download/Argus-Linux-x86_64.AppImage) | `chmod +x` it, then double-click or run it |
 
 **Which Mac do I have?** Apple menu > **About This Mac**. "Chip: Apple M…" means Apple Silicon; "Processor: Intel"
 means Intel.
@@ -196,7 +234,7 @@ it. (From version 0.4.3 on; earlier versions need one manual download.)
 research, documents and your team all work, but running code is turned off.
 
 Every download is built from this repository by GitHub Actions and listed with its SHA-256 checksum on the
-[releases page](https://github.com/masterbase-creator/argus/releases). Prefer the terminal, or want to change the code? Use the
+[releases page](https://github.com/thesadad/argus/releases). Prefer the terminal, or want to change the code? Use the
 quick start below.
 
 ---
@@ -220,7 +258,7 @@ instead.
 ### Install
 
 ```bash
-git clone https://github.com/masterbase-creator/argus.git
+git clone https://github.com/thesadad/argus.git
 cd argus
 ./install.sh
 ```
@@ -994,7 +1032,7 @@ Argus is built for one owner. Each person should run their own copy, on their ow
 data and password. A shared multi-user workspace isn't a goal of this project.
 
 #### Does Argus work on Windows?
-Yes. [Download Argus-Windows-Setup.exe](https://github.com/masterbase-creator/argus/releases/latest/download/Argus-Windows-Setup.exe) and run it (Windows 10 or 11, 64-bit). To let
+Yes. [Download Argus-Windows-Setup.exe](https://github.com/thesadad/argus/releases/latest/download/Argus-Windows-Setup.exe) and run it (Windows 10 or 11, 64-bit). To let
 Argus run code, install [Docker Desktop](https://www.docker.com/products/docker-desktop/): Windows has no built-in
 sandbox like macOS and Linux do, so without Docker, running code stays off and everything else works. Developers
 can also use WSL2 and follow the Linux steps.
