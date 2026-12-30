@@ -63,7 +63,7 @@ def test_arguments_are_checked_before_anything_runs(area):
     with pytest.raises(bridges.BridgeError, match="full path"):
         bridges.check_args("ffmpeg", ["-i", a], "out.mp4")
     with pytest.raises(bridges.BridgeError, match="outside"):
-        bridges.check_args("ffmpeg", ["-i", a], "/tmp/out.mp4")
+        bridges.check_args("ffmpeg", ["-i", a], str(area.parent / "out.mp4"))
 
 
 def test_media_run_asks_and_refuses_bad_calls(area):

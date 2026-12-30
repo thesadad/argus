@@ -868,6 +868,8 @@ def files_in(text: str) -> list[tuple[str, int, int]]:
         rest = text[m.start():m.start() + 400].split("\n")[0]
         ends = [c.start() for c in re.finditer(r"[\s,;:!?\"'”’“)\]}]|\.(?=\s|$)", rest)] + [len(rest)]
         for end in reversed(ends):
+            if rest[:end].endswith((".", " ")):  # Windows opens "a.txt." as "a.txt": the full stop ends your sentence
+                continue
             f = Path(os.path.expanduser(rest[:end].replace("\\ ", " ")))
             try:
                 if end > 2 and f.is_file():
