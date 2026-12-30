@@ -280,6 +280,8 @@ include breaking changes.
 - **"Hey Argus" does everything Argus can.** Spoken requests for research, your team, goals, inbox, reminders and new documents
   were tried in the app that happened to be in front. They now go to Argus itself. Thorough work gets the time it needs: you
   hear the main finding, and the full answer is on screen.
+- **Deep research is much quicker.** Its searches and pages are read at the same time, one slow site no longer holds up the
+  rest, and it doesn't wait for a slow local model to plan them.
 - macOS 27 calls the Accessibility page "Device Control and Data Access". Argus now uses the name your Mac shows.
 - The website, the update check and all links use the project's address on GitHub, github.com/thesadad/argus. The website is
   new, with a comparison with ChatGPT Skydive and a guide to voice control.

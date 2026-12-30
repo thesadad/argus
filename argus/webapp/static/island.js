@@ -6,7 +6,7 @@
   const { post, label, card: askCard, question } = window.ArgusAsk;
 
   const GOES_ON = 600e3;  // for ten minutes the next request belongs to the same chat: "and now make it bigger"
-  const READ = 350;       // characters of an answer that are read out; the rest is on screen
+  const READ = 500;       // characters of an answer that are read out; the rest is on screen
   const ON_IT = 1200;     // no sign of life after this many ms: it says "On it"
   const NEWS = 15e3;      // nothing said for this long while it works: it says that it's still at it
   const FRESH = 4500;     // news keeps the island open this long; then it's one line again
@@ -42,9 +42,10 @@
     t = end > max / 3 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, "") + ".";
     return max < READ ? t : `${t} The rest is on screen.`;
   }
-  function short(me, text) { // thorough work: its first paragraph is said, the whole of it is on screen
-    const parts = me && me.deep ? text.split(/\n\s*\n/) : [];
-    return parts.length > 1 && !/^\s*[#|>*-]/.test(parts[0]) ? `${parts[0].trim()} The full answer is on screen.` : text;
+  function short(me, text) { // thorough work: the summary it opens with is said, the whole of it is on screen
+    if (!me || !me.deep) return text;
+    const parts = text.split(/\n\s*\n/), n = parts.findIndex((p) => /^\s*(?:#|\||>|[*-]\s|\d+[.)]\s|---|```)/.test(p));
+    return n > 0 ? `${parts.slice(0, n).join(" ").trim()} The full answer is on screen.` : text;
   }
   const say = (text, more) => tell("say", Object.assign({ text: aloud(text, more && more.update ? 160 : READ) }, more));
 

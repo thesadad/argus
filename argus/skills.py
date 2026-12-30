@@ -12,6 +12,7 @@ and untrusted-content fencing. Always call skills through `call_skill` to get th
 
 from __future__ import annotations
 
+import contextvars
 import base64
 import inspect
 import io
@@ -22,6 +23,8 @@ import re
 import tempfile
 import typing
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from datetime import datetime
 from pathlib import Path
 
@@ -310,38 +313,63 @@ def _plan_queries(question: str, n: int, known: str = "") -> list[str]:
     return variants[:n]
 
 
+PLAN_WAIT, READ_WAIT = 12.0, 25.0  # seconds for planning the searches of a round, and for its searches and pages each
+
+
+def _together(jobs: list, wait: float) -> list:
+    """What each job (a function without arguments) returns, all running at the same time; None for one that failed or isn't done
+    after `wait` seconds. One slow site doesn't hold up the rest."""
+    if not jobs:
+        return []
+    pool = ThreadPoolExecutor(max_workers=min(8, len(jobs)), thread_name_prefix="research")
+    futures = [pool.submit(contextvars.copy_context().run, job) for job in jobs]
+    done, _ = futures_wait(futures, timeout=wait)
+    pool.shutdown(wait=False, cancel_futures=True)
+    return [f.result() if f in done and not f.exception() else None for f in futures]
+
+
 @skill
-def deep_search(question: str, breadth: int = 4, rounds: int = 2, pages_per_query: int = 2) -> str:
-    """DeepSearch: multi-round research. Plans several searches, reads the top pages, plans follow-ups,
+def deep_search(question: str, queries: str = "", breadth: int = 4, rounds: int = 2, pages_per_query: int = 2) -> str:
+    """DeepSearch: multi-round research. Runs several searches at once, reads the top pages, plans follow-ups,
     and returns a numbered evidence pack with sources for you to synthesise into a cited answer.
 
     Args:
         question: the research question
+        queries: 3 to 6 different web searches to start with, one per line; write them yourself, it's much quicker
         breadth: searches per round (1-8)
         rounds: research rounds (1-3)
         pages_per_query: pages to read per search (0-4)
     """
     breadth, rounds, pages_per_query = max(1, min(breadth, 8)), max(1, min(rounds, 3)), max(0, min(pages_per_query, 4))
+    own = [q.strip(" -\t\"'")[:200] for q in str(queries or "").splitlines() if len(q.strip()) > 3 and not security.find_secret(q)][:8]
     seen: dict[str, dict] = {}
     log: list[str] = []
     notes = ""
     for rnd in range(1, rounds + 1):
-        queries = _plan_queries(question, breadth, notes)
-        log.append(f"Round {rnd} queries: " + " | ".join(queries))
-        for q in queries:
-            try:
-                results = _ddgs().text(q, max_results=5)
-            except Exception as e:
-                log.append(f"search failed for {q!r}: {e}")
+        if rnd == 1 and own:
+            qs = own
+        else:
+            known = notes
+            qs = _together([lambda: _plan_queries(question, breadth, known)], PLAN_WAIT)[0]
+            if not qs:  # no quick model to plan with
+                if rnd > 1:
+                    break
+                qs = [question, f"{question} latest", f"{question} review OR comparison", f"{question} data statistics"][:breadth]
+        log.append(f"Round {rnd} queries: " + " | ".join(qs))
+        found = _together([lambda q=q: _ddgs().text(q, max_results=5 + pages_per_query) for q in qs], READ_WAIT)
+        read = []
+        for q, results in zip(qs, found):
+            if results is None:
+                log.append(f"search failed for {q!r}")
                 continue
-            fresh = [r for r in _clean(results) if r.get("href") and r["href"] not in seen]
+            fresh = [r for r in _clean(results) if str(r.get("href") or "").startswith("http") and r["href"] not in seen][:5]
             for i, r in enumerate(fresh):
-                entry = {"title": r.get("title", ""), "url": r["href"], "snippet": r.get("body", ""), "text": ""}
+                seen[r["href"]] = {"title": r.get("title", ""), "url": r["href"], "snippet": r.get("body", ""), "text": ""}
                 if i < pages_per_query:
-                    page = fetch_url(r["href"], max_chars=3500)
-                    if not page.startswith(("fetch_url failed", "fetch_url blocked")):
-                        entry["text"] = page
-                seen[r["href"]] = entry
+                    read.append(r["href"])
+        for url, page in zip(read, _together([lambda u=u: fetch_url(u, max_chars=3500) for u in read], READ_WAIT)):
+            if page and not page.startswith(("fetch_url failed", "fetch_url blocked")):
+                seen[url]["text"] = page
         notes = "\n".join(f"- {e['title']}" for e in seen.values())
     out = [f"# DeepSearch evidence for: {question}", *log, f"\n{len(seen)} sources.\n"]
     for i, e in enumerate(seen.values(), 1):
