@@ -277,6 +277,8 @@ include breaking changes.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **Windows:** files you name by their path (`C:\Users\…`) are found, the media tools check such paths against the folders
+  Argus may use, and saved files keep plain line endings.
 - **"Hey Argus" does everything Argus can.** Spoken requests for research, your team, goals, inbox, reminders and new documents
   were tried in the app that happened to be in front. They now go to Argus itself. Thorough work gets the time it needs: you
   hear the main finding, and the full answer is on screen.
