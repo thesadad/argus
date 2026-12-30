@@ -823,11 +823,11 @@ def _write_new(folder: Path, name: str, text: str, correct: bool = False) -> Pat
         path = None
     if path:
         part = path.with_name(f".{path.name}.part")
-        part.write_text(text, encoding="utf-8")
+        part.write_text(text, encoding="utf-8", newline="\n")
         part.replace(path)
     else:
         path = _unique(folder / name)
-        with open(path, "x", encoding="utf-8") as f:  # "x": never replaces a file, even one made a moment ago
+        with open(path, "x", encoding="utf-8", newline="\n") as f:  # "x": never replaces a file, even one made a moment ago
             f.write(text)
         draft = None
     _DRAFTS[path] = {"name": draft["name"] if draft else name, "text": text, "n": draft["n"] + 1 if draft else 1, "at": time.monotonic(),

@@ -109,8 +109,7 @@ def test_claude_looks_at_a_photo_itself(call, isolated, monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.skills, "configure", lambda cfg=None: skills.CONFIG)
     text, pictures = call("describe_image", path=str(photo), question="Where is this?")
     assert "Where is this?" in text and _size(pictures[0]) == (1568, 1176) and asked == []
-    assert call("describe_image", path="/etc/hosts") == ("describe_image blocked: /etc/hosts is outside allowed file_roots "
-                                                         f"['{tmp_path}']", [])
+    assert call("describe_image", path=__file__) == (f"describe_image blocked: {__file__} is outside allowed file_roots {[str(tmp_path)]}", [])
     note = tmp_path / "note.png"
     note.write_text("not a picture")
     assert "couldn't open that as a picture" in call("describe_image", path=str(note))[0]

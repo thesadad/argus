@@ -63,7 +63,7 @@ def test_an_app_that_wont_open_is_left_to_the_model(desk, isolated, monkeypatch)
 def test_you_see_how_far_a_longer_script_is(desk, isolated, monkeypatch):  # noqa: F811
     seen, clock = [], [1000.0]
     monkeypatch.setattr(overlay, "writing", lambda app, lines, code=False: seen.append((app, lines, code)))
-    monkeypatch.setattr(pilot, "COUNTS", 0)
+    monkeypatch.setattr(pilot, "COUNTS", -1)  # not 0: Windows' clock can stand still
     pieces = [f"{x}\n" for x in ("say Here comes a fox.", "type <<<", *FOX.split("\n"), ">>>", "done Drawn.")]
     ask(desk, isolated, monkeypatch, "In the Memo app, draw a fox", pieces)
     assert seen == [("Memo", 3, True), ("Memo", 4, True), ("Memo", 5, True)] and FOX in desk.text and clock

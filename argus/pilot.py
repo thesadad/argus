@@ -854,7 +854,7 @@ def find_field(app: str, label: str) -> str:
     return "".join(hit)
 
 
-_PATH = re.compile(r"(?<![\w/~.:])(?:~/|/)(?=[^\s/])")
+_PATH = re.compile(r"(?<![\w/~.:\\])(?:~[/\\]|/|[A-Za-z]:[/\\])(?=[^\s/\\])")  # /Users/…, ~/… and C:\Users\…
 _OUTPUT = re.compile(r"\b(?:export|sav|convert|render|print|mov|copy|renam|duplicat)\w*\b[^\n.;]{0,80}\b(?:as|to|into|called|named|at|in)\s+[\"“']?$", re.I)
 
 

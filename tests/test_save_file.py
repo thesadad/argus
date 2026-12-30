@@ -15,6 +15,7 @@ def home(tmp_path, monkeypatch):
     for f in ("Downloads", "Desktop", "Documents"):
         (h / f).mkdir(parents=True)
     monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))  # Windows
     skills.configure({**skills._cfg(), "output_dir": str(tmp_path / "out")})
     return h
 
@@ -32,7 +33,7 @@ def home(tmp_path, monkeypatch):
 def test_saves_where_the_user_asked(home, folder, filename, where):
     out = documents.save_file(filename, GAME, folder=folder)
     assert (home / where / "bouncing-ball.html").read_text() == GAME
-    assert f"Saved a web page ({len(GAME)} bytes): ~/{where}/bouncing-ball.html" in out
+    assert f"Saved a web page ({len(GAME)} bytes): ~/{where}/bouncing-ball.html" in out.replace("\\", "/")
     assert "double-click the file" in out and "/api/files/" not in out  # the web app only serves Argus' folder
 
 

@@ -362,7 +362,7 @@ def test_upload_then_put_into_page(api, isolated):
     ok = api.post(f"/bip/v1/sessions/{sid}/act", json={"action": "upload", "args": {"ref": 5, "file": "cv.pdf"}}, headers=auth(token))
     assert ok.status_code == 200
     path = FakeBIP.world["acts"][-1][3]["path"]
-    assert path.endswith(f"bip/uploads/{sid}/cv.pdf")
+    assert path.replace("\\", "/").endswith(f"bip/uploads/{sid}/cv.pdf")
     bad = api.post(f"/bip/v1/sessions/{sid}/act", json={"action": "upload", "args": {"ref": 5, "file": "../../../etc/passwd"}}, headers=auth(token))
     assert bad.status_code == 400
 

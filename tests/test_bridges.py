@@ -26,6 +26,17 @@ def area(isolated, tmp_path, monkeypatch):
     return root
 
 
+def test_windows_paths_are_checked_too():
+    import subprocess
+    import sys
+
+    code = ("import sys; sys.platform = 'win32'; import re; src = open(sys.argv[1], encoding='utf-8').read(); "
+            "exec('\\n'.join(l for l in src.splitlines() if l.startswith(('_PATH_START =', '_PATH_IN =')))); "
+            r"print([_PATH_IN.findall(a) for a in (r'C:\v\a.mp4', r'movie=D:/x.mp4', r'movie=\\nas\x.mp4', r'movie=C\:/x.mp4', 'scale=10:10')])")
+    out = subprocess.run([sys.executable, "-c", code, bridges.__file__], capture_output=True, text=True)
+    assert out.stdout.strip() == repr([[r"C:\v\a.mp4"], ["D:/x.mp4"], [r"\\nas\x.mp4"], ["/x.mp4"], []]), out.stderr
+
+
 def test_arguments_are_checked_before_anything_runs(area):
     a = str(area / "a.mp4")
     clean, reads, out = bridges.check_args("ffmpeg", ["-ss", "2", "-i", a, "-vf", f"subtitles={area}/a.srt,scale=1280:-2"],
@@ -34,7 +45,7 @@ def test_arguments_are_checked_before_anything_runs(area):
     bad = [
         ("ffmpeg", ["-i", "https://example.com/v.mp4"], "protocols"),
         ("ffmpeg", ["-i", "concat:" + a], "protocols"),
-        ("ffmpeg", ["-i", a, "-vf", "movie=/etc/passwd"], "outside"),
+        ("ffmpeg", ["-i", a, "-vf", "movie=/etc/passwd"], "outside|cannot access"),
         ("ffmpeg", ["-i", a, "-filter_complex_script", a], "isn't allowed"),
         ("magick", ["|cat /etc/passwd", "x.png"], "pipes"),
         ("magick", ["msl:" + a], "protocols"),

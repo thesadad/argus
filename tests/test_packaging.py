@@ -77,6 +77,5 @@ def test_signs_nested_code_once_and_frameworks_before_the_app(tmp_path):
     except OSError:
         pytest.skip("this system can't make symlinks")
     files, bundles = build._nested_code(tmp_path / "Argus.app")
-    assert sorted(files) == [app / "Frameworks" / "Python.framework" / "Versions" / "3.12" / "Python",
-                             app / "Frameworks" / "lib.so"]
+    assert len(files) == 2 and set(files) == {fw / "Versions" / "3.12" / "Python", app / "Frameworks" / "lib.so"}
     assert bundles == [fw / "Versions" / "3.12"]

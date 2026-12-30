@@ -53,7 +53,8 @@ _PROTO = re.compile(r"(?i)(?<![\w])(https?|rtmpt?[es]?|rtsp|rtp|srtp?|tcp|udp|tl
                     r"concat|subfile|data|file|crypto|async|cache|hls|icecast|mmsh?|zmq|ipfs|ipns|libssh|amqp|bluray|"
                     r"msl|ephemeral|url|mvg|inline|text|label|caption|fd|tee|lavfi-movie)\s*:")
 # A path written inside an argument (also inside filter strings like subtitles=/path/a.srt).
-_PATH_IN = re.compile(r"(?:(?<=^)|(?<=[=:,;'\"\s(]))(~?/[^\s:,;'\"()\[\]=]+)")
+_PATH_START = r"(?:[A-Za-z]:[/\\]|\\\\|~?[/\\])" if sys.platform == "win32" else "~?/"  # C:\… and \\server\… on Windows
+_PATH_IN = re.compile(r"(?:(?<=^)|(?<=[=:,;'\"\s(]))(" + _PATH_START + r"[^\s:,;'\"()\[\]=]+)")
 
 
 class BridgeError(RuntimeError):

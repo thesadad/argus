@@ -426,7 +426,7 @@ def test_a_small_model_thinking_out_loud_gives_no_commands_by_accident(isolated,
 
 
 def test_a_model_that_takes_minutes_says_so(desk, isolated, monkeypatch):
-    monkeypatch.setattr(pilot, "LOCAL_WAIT", 0)
+    monkeypatch.setattr(pilot, "LOCAL_WAIT", -1)  # not 0: Windows' clock can stand still between two pieces
     slow = _local(isolated, monkeypatch, "Hmm", ", let me think")
     monkeypatch.setattr(pilot, "_brain", lambda agent, model, chat, effort="low": slow)
     answer = "".join(e["text"] for e in Agent({**isolated, "model": "ollama_chat/qwen3:4b", "understand": "off"}).chat("In the Memo app add eggs")
@@ -664,6 +664,13 @@ def test_files_in_a_request_are_found_and_opened_where_it_says(desk, tmp_path):
     assert opens(f"write the total of {d}/sales.txt into {d}/my answer.txt") == opens(f"into {d}/my answer.txt put {d}/sales.txt")
     assert opens(f"check {d}/sales.txt in Memo against {d}/guide.pdf in Postbox") == [("Postbox", "guide.pdf"), ("Memo", "sales.txt")]
     assert opens(f"export it as {d}/guide.pdf") == [] and opens(f"open {d}/run.command") == []  # about to be written; a program
+
+
+def test_paths_are_spotted_as_mac_and_windows_write_them():
+    starts = lambda t: [t[m.start():].split()[0] for m in pilot._PATH.finditer(t)]
+    assert starts(r"look at C:\Users\me\a.txt, D:/b.txt and ~\c.txt") == [r"C:\Users\me\a.txt,", "D:/b.txt", r"~\c.txt"]
+    assert starts("look at /tmp/a.txt and ~/b.txt") == ["/tmp/a.txt", "~/b.txt"]
+    assert starts("https://example.com/a.txt, 3/4 and a: b") == []
 
 
 def test_the_documents_are_open_before_the_model_is_asked(desk, isolated, monkeypatch, tmp_path):
