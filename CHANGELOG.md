@@ -4,9 +4,7 @@ All notable changes to Argus are listed here. The format follows [Keep a Changel
 and versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`. Before 1.0, minor versions may
 include breaking changes.
 
-## [0.6.0] - 2026-12-27
-
-It also brings everything from 0.5.1 below, which never came out as a download.
+## [0.5.1] - 2026-12-30
 
 ### Added
 - **A real conversation.** After an answer, Argus keeps listening for eight seconds, so you can go on without "Hey Argus".
@@ -200,6 +198,42 @@ It also brings everything from 0.5.1 below, which never came out as a download.
 - **Save, Export and Open dialogs work the same in every Mac app.** Argus types the full path of the file, which goes to
   the folder and fills in the name, and reads only the dialog in front instead of the window behind it. A folder that
   doesn't exist is said before anything is pressed. Hidden and system folders need your OK.
+- **Commands without an AI:** Argus understands everyday requests in English, Bangla and Banglish with no model
+  (dates, periods, amounts, invoice lines, names), runs what it is sure of through the usual approvals, answers
+  offline when no AI can be reached, asks for anything missing, and learns phrasings the AI handled. Settings
+  `understand`, `understand_learn`, `date_order`.
+- Connected apps can describe their MCP tools for the offline engine with `_meta["argus/intent"]`.
+- CI can send an `argus-updated` event to the repositories in `ARGUS_DOWNSTREAM_REPOS` when `main` passes its tests.
+- **Browser API** (Settings > Browser API, docs/BROWSER_API.md): your own code and other AI tools can use Argus'
+  browsers through an MCP server at `/mcp` and a REST API at `/bip/v1`, with keys that have scopes (click and type;
+  buy/send/submit; links; DevTools), limits (browsers at once, hours a day) and allowed saved sign-ins. Includes
+  extract, scrape, crawl (follows robots.txt), search, file uploads and downloads. The same rules as Argus' own
+  browsing apply, and every key action is in the audit log.
+- **CAPTCHAs and bot checks go to a person:** Argus detects reCAPTCHA, hCaptcha, Cloudflare and other human checks,
+  pauses the session and notifies you. You (or someone you send a link to) take control, solve it and hand it back.
+  Argus never solves or works around these itself.
+- **Shared-browser links:** a link to watch a session live, or for someone to sign in or finish a step in it without
+  an Argus account. Links expire, are stored hashed and end when used. Live view has a new **Share** button.
+- **Pace per site and backoff** (Settings > Browser): one page load per site per second by default, and a pause when a
+  site answers 429 or 503, for as long as its Retry-After asks. No proxies.
+- **DevTools sessions:** keys with the DevTools scope can drive a session of their own with Playwright or raw CDP.
+- **Signed agent identity (Web Bot Auth):** Argus' browsers can sign every request with an Ed25519 key (RFC 9421), and
+  Argus serves the public key at `/.well-known/http-message-signatures-directory`, so sites and CDNs such as
+  Cloudflare can recognise and allow it on purpose. Off by default; Settings > Browser, with a Check button.
+- **Low-memory reading mode:** one-off reads skip images, video, fonts and other sites' requests (BBC News: about
+  386 MB down to 89 MB per browser) and read again in full if almost nothing came through. `"lite"` on sessions.
+- **Memory to keep free** (Settings > Browser, 700 MB by default): Argus pauses the idlest browser or says no instead
+  of slowing the computer down. Up to 200 browsers at once (was 30), also via `ARGUS_MAX_SESSIONS`.
+- **Workers:** more Argus servers for more browsers. Sessions and one-off reads move to the roomiest worker when the
+  main Argus is full; keys, limits and the audit log stay on the main one. Settings > Browser API > Workers,
+  `ARGUS_POOL_WORKERS`, `ARGUS_WORKER_KEY`, and `deploy/docker/compose.pool.yaml`.
+- **Keep a browser ready** (Settings > Browser) and a Docker setup for servers (`deploy/docker/`).
+- **Page outcomes:** every page load says whether it got the content, a human check, a refusal, "too many requests",
+  not found or a site error, even when Chrome shows its own error page. Extract and crawl return the outcome instead of
+  an error page's text; crawls stop at the first refusal. The Browser page has a per-site table.
+- **Structured data by CSS selector:** `fields` on `extract` and a `fields` action, no AI model needed.
+- **Sessions that end by themselves** (`ttl_minutes`) and **safe retries** (`Idempotency-Key` when opening a session).
+  Temporary sessions now close after 30 minutes even if a request dies. Page bytes are counted per key.
 
 ### Changed
 - **Claude answers sooner.** With **Effort** on Auto, Claude Code used to think as hard as you've set it for your own
@@ -243,6 +277,9 @@ It also brings everything from 0.5.1 below, which never came out as a download.
   other fields, with rounded corners and a small chevron, instead of the square macOS box.
 
 ### Fixed
+- **"Hey Argus" does everything Argus can.** Spoken requests for research, your team, goals, inbox, reminders and new documents
+  were tried in the app that happened to be in front. They now go to Argus itself. Thorough work gets the time it needs: you
+  hear the main finding, and the full answer is on screen.
 - macOS 27 calls the Accessibility page "Device Control and Data Access". Argus now uses the name your Mac shows.
 - The website, the update check and all links use the project's address on GitHub, github.com/thesadad/argus. The website is
   new, with a comparison with ChatGPT Skydive and a guide to voice control.
@@ -409,49 +446,6 @@ It also brings everything from 0.5.1 below, which never came out as a download.
 - Messages about turning on desktop control pointed at "Autopilot → Apps", which no longer exists. They now say
   Settings → Desktop apps, say that only you can turn it on, and name the app macOS lists (Argus, or the terminal or
   Python it was started from).
-
-## [0.5.1] - 2026-12-20
-
-### Added
-- **Commands without an AI:** Argus understands everyday requests in English, Bangla and Banglish with no model
-  (dates, periods, amounts, invoice lines, names), runs what it is sure of through the usual approvals, answers
-  offline when no AI can be reached, asks for anything missing, and learns phrasings the AI handled. Settings
-  `understand`, `understand_learn`, `date_order`.
-- Connected apps can describe their MCP tools for the offline engine with `_meta["argus/intent"]`.
-- CI can send an `argus-updated` event to the repositories in `ARGUS_DOWNSTREAM_REPOS` when `main` passes its tests.
-- **Browser API** (Settings > Browser API, docs/BROWSER_API.md): your own code and other AI tools can use Argus'
-  browsers through an MCP server at `/mcp` and a REST API at `/bip/v1`, with keys that have scopes (click and type;
-  buy/send/submit; links; DevTools), limits (browsers at once, hours a day) and allowed saved sign-ins. Includes
-  extract, scrape, crawl (follows robots.txt), search, file uploads and downloads. The same rules as Argus' own
-  browsing apply, and every key action is in the audit log.
-- **CAPTCHAs and bot checks go to a person:** Argus detects reCAPTCHA, hCaptcha, Cloudflare and other human checks,
-  pauses the session and notifies you. You (or someone you send a link to) take control, solve it and hand it back.
-  Argus never solves or works around these itself.
-- **Shared-browser links:** a link to watch a session live, or for someone to sign in or finish a step in it without
-  an Argus account. Links expire, are stored hashed and end when used. Live view has a new **Share** button.
-- **Pace per site and backoff** (Settings > Browser): one page load per site per second by default, and a pause when a
-  site answers 429 or 503, for as long as its Retry-After asks. No proxies.
-- **DevTools sessions:** keys with the DevTools scope can drive a session of their own with Playwright or raw CDP.
-- **Signed agent identity (Web Bot Auth):** Argus' browsers can sign every request with an Ed25519 key (RFC 9421), and
-  Argus serves the public key at `/.well-known/http-message-signatures-directory`, so sites and CDNs such as
-  Cloudflare can recognise and allow it on purpose. Off by default; Settings > Browser, with a Check button.
-- **Low-memory reading mode:** one-off reads skip images, video, fonts and other sites' requests (BBC News: about
-  386 MB down to 89 MB per browser) and read again in full if almost nothing came through. `"lite"` on sessions.
-- **Memory to keep free** (Settings > Browser, 700 MB by default): Argus pauses the idlest browser or says no instead
-  of slowing the computer down. Up to 200 browsers at once (was 30), also via `ARGUS_MAX_SESSIONS`.
-- **Workers:** more Argus servers for more browsers. Sessions and one-off reads move to the roomiest worker when the
-  main Argus is full; keys, limits and the audit log stay on the main one. Settings > Browser API > Workers,
-  `ARGUS_POOL_WORKERS`, `ARGUS_WORKER_KEY`, and `deploy/docker/compose.pool.yaml`.
-- **Keep a browser ready** (Settings > Browser) and a Docker setup for servers (`deploy/docker/`).
-- **Page outcomes:** every page load says whether it got the content, a human check, a refusal, "too many requests",
-  not found or a site error, even when Chrome shows its own error page. Extract and crawl return the outcome instead of
-  an error page's text; crawls stop at the first refusal. The Browser page has a per-site table.
-- **Structured data by CSS selector:** `fields` on `extract` and a `fields` action, no AI model needed.
-- **Sessions that end by themselves** (`ttl_minutes`) and **safe retries** (`Idempotency-Key` when opening a session).
-  Temporary sessions now close after 30 minutes even if a request dies. Page bytes are counted per key.
-
-### Fixed
-
 - A crawl that stopped at a human check returned the session for a person to solve, but had already closed it.
 - Installs that weren't editable (Docker, `pip install .`) were missing the browser host (`argus.bip`) and the
   offline understanding engine (`argus.understand`).
@@ -692,9 +686,8 @@ First public release.
 - No telemetry; LiteLLM's model list is read from the bundled copy.
 - About 200 security, behaviour and web tests.
 
-[Unreleased]: https://github.com/thesadad/argus/compare/v0.6.0...HEAD
-[0.6.0]: https://github.com/thesadad/argus/compare/v0.5.0...v0.6.0
-[0.5.1]: https://github.com/thesadad/argus/compare/v0.5.0...052e8cb3c0f2fb2a649e1f15358f9532c8d45215
+[Unreleased]: https://github.com/thesadad/argus/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/thesadad/argus/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/thesadad/argus/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/thesadad/argus/compare/v0.4.1...v0.4.3
 [0.4.1]: https://github.com/thesadad/argus/compare/v0.4.0...v0.4.1

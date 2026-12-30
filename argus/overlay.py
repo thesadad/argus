@@ -413,15 +413,21 @@ def save_settings(patch: dict) -> dict:
 HOOKS: list = []
 
 
-def bar_prompt(mode: str, app: str, aloud: bool = False) -> str:
+def bar_prompt(mode: str, app: str, aloud: bool = False, deep: bool = False) -> str:
     """What the AI is told when you ask from the bar, or out loud with "Hey Argus"."""
     if app and desktopctl.blocked(app):  # a terminal, a password manager, …
         return (f"The user {'said this to Argus' if aloud else 'opened the Argus bar'} while {app} was in front. Argus has to leave that app alone: "
                 "don't look at it or work in it. They want this done, not explained, with whatever else fits.")
+    if aloud and deep:
+        return (f"The user said this to Argus out loud{f' while {app} was in front' if app else ''}. It asks for thorough work, so take the steps it "
+                "needs with every tool that fits: deep_search and the web, files and documents, their notes and inbox, the team (delegate, "
+                "start_goal). Look at the app in front only if they mean what is on their screen. Answer in two parts. First, one paragraph "
+                "of two or three short, friendly everyday sentences with what you found or did: only this part is read out loud. Then an "
+                "empty line and the complete answer for the screen, well structured, with sources where you used any.")
     if aloud:
         return (f"The user said this to Argus while {f'{app} was' if app else 'another app was'} in front, and wants it done, not explained. "
                 f"If it's about what is on their screen, look at that app first (desktop_look{f'({app!r})' if app else ''}) and do it "
-                "there with desktop_do; otherwise leave that app alone and use what fits. Your answer is read out loud in a conversation: "
+                "there with desktop_do; otherwise leave that app alone and use what fits: the web, files, reminders, their inbox, the team. Your answer is read out loud in a conversation: "
                 "talk like a warm, friendly person, in one to three short everyday sentences, without lists, symbols or stiff phrases.")
     where = f"over {app}" if app else "from another app"
     if mode == "show":

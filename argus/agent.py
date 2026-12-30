@@ -94,7 +94,7 @@ class Agent:
             return "low" if handoff else ""
         if creative and not handoff:
             return "high" if self.cfg.get("think") else "medium"
-        return "low" if handoff or self.cfg.get("aloud") else "high" if self.cfg.get("think") else "medium"
+        return "low" if handoff or self.cfg.get("aloud") and not self.cfg.get("deep_work") else "high" if self.cfg.get("think") else "medium"
 
     def action_model(self) -> str:
         """The faster model that carries out a plan you approved ("" = the main model does it all). Settings →

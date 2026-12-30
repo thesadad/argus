@@ -196,6 +196,8 @@ def test_an_app_argus_leaves_alone_is_never_shown_as_being_worked_in(screen):
     prompt = overlay.bar_prompt("do", "Terminal")
     assert "leave that app alone" in prompt and "desktop_look" not in prompt
     assert "said this to Argus" in overlay.bar_prompt("do", "Terminal", aloud=True)
+    thorough = overlay.bar_prompt("do", "Preview", aloud=True, deep=True)
+    assert "deep_search" in thorough and "complete answer" in thorough and "one to three" not in thorough
     out_loud = overlay.bar_prompt("do", "Preview", aloud=True)
     assert "desktop_look('Preview')" in out_loud and "leave that app alone and use what fits" in out_loud
 

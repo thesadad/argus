@@ -774,3 +774,28 @@ def test_a_press_is_judged_by_what_the_control_says(desk):
         "0.3": _i("0.3", "AXTextField", value="Delete me")}}
     assert desktopctl.press_label("Memo", "0.1") == "Delete" and desktopctl.press_label("Memo", "0.2") == ""  # a message, not a button
     assert desktopctl.label_of("Memo", "0.2").startswith("Please delete") and desktopctl.label_of("Memo", "0.3") == ""
+
+
+@pytest.mark.parametrize("text", ["Prepare a report on my three biggest competitors", "Ask the sales teammate to draft an offer", "Do deep research on fusion energy",
+                                  "Check my inbox and sort it", "Start a goal to find 20 leads", "Remind me at nine to call Anna", "Make an image of a fox",
+                                  "Give me my daily brief", "Analyse the market for electric bikes", "Write a business plan for a bakery",
+                                  "Find cheap flights to Lisbon", "Plan my week", "Write a python script that sorts files", "Research this company"])
+def test_what_argus_does_itself_isnt_tried_in_the_app_in_front(monkeypatch, text):
+    monkeypatch.setattr(pilot, "allowed", lambda agent: True)
+    agent = type("A", (), {"cfg": {"bar": {"app": "Safari"}, "aloud": True}, "app_work": {}})()
+    assert pilot.target(agent, text) is None
+
+
+@pytest.mark.parametrize("text", ["Make this bold", "Scroll down", "Close the tab", "Analyse this sheet", "Add a row for rent", "Find and replace red with blue",
+                                  "Reply to this email", "Draw a red circle", "Summarise this page", "Go back"])
+def test_what_is_about_the_window_stays_there(monkeypatch, text):
+    monkeypatch.setattr(pilot, "allowed", lambda agent: True)
+    agent = type("A", (), {"cfg": {"bar": {"app": "Safari"}, "aloud": True}, "app_work": {}})()
+    assert pilot.target(agent, text) == "Safari"
+
+
+def test_thorough_work_is_told_from_a_quick_question():
+    for text in ("Do deep research on fusion energy", "Compare the three best e-bikes", "Analyse my competitors", "Write a report on solar power"):
+        assert pilot.deep(text), text
+    for text in ("What time is it?", "What's the latest news about Apple?", "Make this bold", "Remind me at nine", "Ask the research team for an update"):
+        assert not pilot.deep(text), text

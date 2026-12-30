@@ -929,6 +929,7 @@ async def chat(request: Request):
             conv["purpose"] = item["id"]
     persona = str(body.get("persona") or CFG["persona"])
     bar = bool(body.get("bar")) and me.get("id", "owner") == "owner"  # asked from the bar over another app
+    deep_work = bar and bool(body.get("aloud")) and body.get("mode") != "show" and pilot.deep(text)  # said out loud, but no quick thing
     bar_mode = "show" if body.get("mode") == "show" else "do"
     front_app = re.sub(r"[^\w .&'()+-]", "", str(body.get("front_app") or ""))[:60].strip()
     if body.get("deep"):
@@ -980,7 +981,8 @@ async def chat(request: Request):
         cfg["aloud"] = bool(body.get("aloud")) and bar  # … with "Hey Argus": you hear the answer and how it's going
         if bar:
             cfg["bar"] = {"mode": bar_mode, "app": front_app}
-            cfg["purpose"] = (purpose + "\n\n" if purpose else "") + overlay.bar_prompt(bar_mode, front_app, cfg["aloud"])
+            cfg["purpose"] = (purpose + "\n\n" if purpose else "") + overlay.bar_prompt(bar_mode, front_app, cfg["aloud"], deep_work)
+            cfg["deep_work"] = deep_work
             if bar_mode == "show":  # "Show me": Argus may look and point, never click or type
                 cfg["only_tools"] = [t for t in (cfg.get("only_tools") or skills.enabled_skills(cfg))
                                      if security.TOOL_RISK.get(t) != "desktop"]
@@ -1000,7 +1002,7 @@ async def chat(request: Request):
         user_turn = {"role": "user", "content": str(body.get("message", "")), "files": [Path(a).name.split("-", 1)[-1] for a in attachments],
                      "deep": bool(body.get("deep"))}
         turn = {"role": "assistant", "content": "", "steps": [], "images": [], "model": model}
-        q.put({"type": "conversation", "id": conv["id"], "title": conv["title"]})
+        q.put({"type": "conversation", "id": conv["id"], "title": conv["title"], "deep": deep_work})
         try:
             events = agent.chat(text, attachments)
             for ev in overlay.follow(events, conv["id"], via, user_turn["content"]) if me.get("id", "owner") == "owner" else events:

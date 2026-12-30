@@ -1436,6 +1436,38 @@ _OPEN_DOC = re.compile(r"\b(?:(?:open|opened|current|existing)\s+(?:\w+\s+){0,3}
                        r"document|doc|letter|proposal|spreadsheet|sheet|table|budget|invoice|file)\b", re.I)
 
 
+# What Argus does itself, whatever app happens to be in front when you say it: its team, goals, inbox, research, files.
+_OWN = re.compile(r"\b(?:(?:ask|tell|have|get|let|give|hand|delegate)\b.{0,40}\b(?:team|teammates?|agents?|researcher|chief)|teammates?|delegate|"
+                  r"(?:start|set|create|make|new|my|the) (?:a |new |up a )*goals?|goal status|team reports?|inbox|agenda|remind(?:ers?| me)|remember (?:that|my|to)|"
+                  r"(?:daily|morning) brief(?:ing)?|brief(?:ing)? me|my (?:day|week|leads|knowledge|memor(?:y|ies))|leads?|crm|watch (?:for|out)|"
+                  r"(?:image|picture|photo) of|(?:script|program|code) (?:that|to|for|which)|github|reddit|slack|stripe)\b", re.I)
+# Work that needs thought and many steps, rather than a quick answer.
+_DEEP = re.compile(r"\b(?:deep(?:ly|er)?[ -]?(?:research|search|dive|work|analysis|look|think)\w*|(?:do|some|more|your|thorough|proper) research|research(?:ing)?\b(?! (?:app|team|agent|teammate))|"
+                   r"investigat\w+|analy[sz]e|analysis|in depth|in detail|thorough(?:ly)?|step by step plan|(?:business|marketing|launch|project) plan|"
+                   r"strategy|competitors?|market (?:size|study|overview)|pros and cons|compar(?:e|ison)|report (?:on|about))\b", re.I)
+_LOOK_UP = re.compile(r"^\W*(?:(?:please|can you|could you)\W+)*(?:find|search|look)\b(?!.*\b(?:replace|next|previous)\b).*\b(?:cheap\w*|best|good|online|web|internet|"
+                      r"flights?|hotels?|restaurants?|companies|people|jobs?|prices?|deals?|articles?|studies|sources)\b", re.I)
+
+
+def deep(text: str) -> bool:
+    """Whether this asks for thorough work, which may take minutes: research, an analysis, a plan."""
+    return bool(_DEEP.search(text))
+
+
+def beyond_app(text: str, front: str) -> bool:
+    """Said out loud without naming an app: whether it's for Argus itself (research, its team, a new document) and not for the app
+    that happens to be in front. "Analyse this sheet" is about the window; "analyse the market for e-bikes" isn't."""
+    from .agent import MAKER_APPS
+
+    if _OWN.search(text) or _RESEARCH.search(text):
+        return True
+    if _HERE.search(re.sub(_MAKE, "", text)):
+        return False
+    if _DEEP.search(text) or _LOOK_UP.search(text):
+        return True
+    return bool(_MAKE.search(text)) and not any(desktopctl._key(front) in kinds for kinds in MAKER_APPS.values())
+
+
 def is_order(text: str, app: str) -> bool:
     """Whether this plainly asks for something to be done in this app, so that it can be opened right away: "draw a house in Blender",
     "use Numbers for my budget". Not a question, and not a document about it."""
@@ -1463,7 +1495,7 @@ def target(agent, text: str) -> str | None:
     bar, named, aloud = agent.cfg.get("bar") or {}, desktopctl.named_apps(text), agent.cfg.get("aloud")
     front = str(bar.get("app") or "")
     if bar and (front or not aloud) and (not named or desktopctl._key(named[0]) == desktopctl._key(front)):  # asked over an app
-        if aloud and not named and (_RESEARCH.search(text) or _ASKS.search(text) and not _HERE.search(text)):
+        if aloud and not named and (beyond_app(text, front) or _ASKS.search(text) and not _HERE.search(text)):
             return None
         return None if front and desktopctl.blocked(front) else front
     if _NOT_APPS.search(text) or _RESEARCH.search(text):

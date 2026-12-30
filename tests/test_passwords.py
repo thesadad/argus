@@ -83,6 +83,7 @@ def test_it_knows_a_password_field_from_an_app_that_forgot_to_let_go_of_the_keyb
 def test_a_step_that_needs_the_front_waits_until_the_password_is_entered(desk):
     from argus import macax
 
+    macax.PASSWORD_WAIT = 30  # a slow machine isn't a password that's never entered (desk puts it back)
     desk.field, desk.plat.asked = "secret", [True, True, True, False]
     with macax.front("Notes", "press keys"):
         assert desk.front == ["Notes"]

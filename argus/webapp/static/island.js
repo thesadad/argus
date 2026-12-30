@@ -42,6 +42,10 @@
     t = end > max / 3 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, "") + ".";
     return max < READ ? t : `${t} The rest is on screen.`;
   }
+  function short(me, text) { // thorough work: its first paragraph is said, the whole of it is on screen
+    const parts = me && me.deep ? text.split(/\n\s*\n/) : [];
+    return parts.length > 1 && !/^\s*[#|>*-]/.test(parts[0]) ? `${parts[0].trim()} The full answer is on screen.` : text;
+  }
   const say = (text, more) => tell("say", Object.assign({ text: aloud(text, more && more.update ? 160 : READ) }, more));
 
   // … and what it looks like: the words, without the marks around them.
@@ -109,7 +113,7 @@
     if (run && run.stopped && !over) return { ...doing(run.steps, false), look: "line", line: { id: "stop", kind: "", text: "Stopping…" }, mood: "rest", app: "", glyph: "stop", turning: false, waiting: true };
     if (run) {
       const said = says ? tidy(ear.saying.text) : "", own = tidy(run.buf) || tidy(run.news);
-      const text = note || (said && said !== "On it." && !same(own, said) ? said : own); // what it says is what you see
+      const text = note || (said && !said.startsWith("On it.") && !same(own, said) ? said : own); // what it says is what you see
       const look = over ? "open" : quiet === run ? "dot" : says || now - run.at < FRESH || !run.steps.length ? "pill" : "line";
       return { ...doing(run.steps, !run.buf.trim()), look, lane, since: run.began, request: run.text, text: text || (look === "open" ? "On it…" : run.text), waiting: look === "open" && !text, next, hint: "Say “stop”, or press Esc twice" };
     }
@@ -151,7 +155,7 @@
   function handle(me, ev) {
     me.alive = true;
     switch (ev.type) {
-      case "conversation": me.alive = false; me.cid = cid = ev.id; break;
+      case "conversation": me.alive = false; me.cid = cid = ev.id; me.deep = !!ev.deep; break;
       case "text": if (ev.say) news(me, ev.text); else me.buf += ev.text; break;
       case "writing": { // a long text on its way into a tool: one step that counts up
         const id = `w${me.count}`, i = me.steps.findIndex((s) => s.id === id), one = { id, kind: "write", text: writingText(ev), app: "" };
@@ -201,7 +205,7 @@
     draw();
     tell("busy", { on: true }); tell("show");
     let gap = NEWS;
-    const early = setTimeout(() => { if (run === me && !me.alive) say("On it.", { update: true }); }, ON_IT);
+    const early = setTimeout(() => { if (run === me && !me.alive) say(me.deep ? "On it. This can take a few minutes." : "On it.", { update: true }); }, ON_IT);
     const still = setInterval(() => {
       const at = me.steps[me.steps.length - 1];
       if (at && at.kind === "wait" && /\byou\b/.test(at.text)) me.said = Date.now(); // it waits for you, to let go of the mouse or unlock the Mac
@@ -233,10 +237,10 @@
     const text = me.buf.trim();
     if (me.stopped) { note = "Stopped."; if (!later.length) say("Stopped."); }
     else if (me.error) { note = me.error; bad = true; say(`That didn’t work. ${me.error}`, { listen: TALK, follow: true }); }
-    else { note = ""; say(text || empty(me), later.length ? {} : /\?\W*$/.test(text) ? { listen: ANSWER } : { listen: TALK, follow: true }); }
+    else { note = ""; say(short(me, text) || empty(me), later.length ? {} : /\?\W*$/.test(text) ? { listen: ANSWER } : { listen: TALK, follow: true }); }
     if (later.length) {
       const n = later.shift();
-      if (!me.stopped && !me.error) told.push({ me, words: aloud(text || empty(me)), at: Date.now(), heard: false });
+      if (!me.stopped && !me.error) told.push({ me, words: aloud(short(me, text) || empty(me)), at: Date.now(), heard: false });
       start(n.text, n.app, n.language);
       return;
     }
